@@ -1,0 +1,255 @@
+# База данных
+
+PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
+
+> Статус: **проект схемы.** Имена и типы уточняются при первой миграции; после изменения схемы этот файл обновляется.
+
+## ER-диаграмма
+
+```mermaid
+erDiagram
+    users ||--|| user_settings : has
+    users ||--o{ tasks : owns
+    users ||--o{ projects : owns
+    users ||--o{ recipients : owns
+    users ||--o{ scheduled_events : owns
+    users ||--o{ dialog_messages : owns
+    users ||--o{ action_log : owns
+    users ||--o{ pending_actions : owns
+    users ||--o{ notion_outbox : owns
+    categories ||--o{ tasks : classifies
+    categories ||--o{ projects : "default for"
+    tasks ||--o{ task_projects : ""
+    projects ||--o{ task_projects : ""
+    tasks ||--o{ reminders : has
+    tasks ||--o| tasks : "recurs from"
+```
+
+## Перечисления
+
+| Тип | Значения | В интерфейсе |
+| --- | --- | --- |
+| `task_status` | `todo`, `in_progress`, `done`, `cancelled` | К выполнению, В работе, Выполнено, Отменено |
+| `task_priority` | `high`, `medium`, `low` | Высокий, Средний, Низкий |
+| `task_kind` | `task`, `meeting` | Задача, Встреча |
+| `task_source` | `text`, `voice`, `forwarded` | Текст, Голос, Пересланное |
+| `project_status` | `active`, `archived` | Активен, В архиве |
+| `recipient_kind` | `person`, `group` | Человек, Группа |
+| `event_kind` | `reminder`, `briefing_morning`, `briefing_evening`, `report_weekly`, `report_monthly`, `delayed_message` | — |
+
+## Таблицы
+
+### users
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `telegram_id` | `bigint` UNIQUE NOT NULL | Белый список в MVP — только владелец |
+| `created_at` | `timestamptz` NOT NULL default `now()` | |
+
+### user_settings
+
+| Колонка | Тип | По умолчанию |
+| --- | --- | --- |
+| `user_id` | `bigint` PK FK → users | |
+| `timezone` | `text` | `Asia/Dushanbe` |
+| `storage_language` | `text` | `ru` |
+| `morning_briefing_enabled` | `boolean` | `true` |
+| `morning_briefing_time` | `time` | `08:00` |
+| `evening_briefing_enabled` | `boolean` | `true` |
+| `evening_briefing_time` | `time` | `20:00` |
+| `weekly_report_enabled` | `boolean` | `true` |
+| `weekly_report_time` | `time` | вечер воскресенья (уточнить) |
+| `monthly_report_enabled` | `boolean` | `true` |
+| `monthly_report_time` | `time` | `09:00` |
+| `default_reminder_minutes` | `int` | `30` |
+| `notion_enabled` | `boolean` | `false` |
+| `notion_tasks_db_id` | `text` | |
+| `notion_projects_db_id` | `text` | |
+| `notion_reports_page_id` | `text` | |
+| `notion_last_sync_at` | `timestamptz` | |
+
+### categories
+
+Засеваются миграцией: Teaching, Team Management, Development, Education Projects, Startup & Business, Family, Finance, Health & Fitness, Self-development, Personal.
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `serial` PK | |
+| `user_id` | `bigint` NULL FK → users | `NULL` = системная категория MVP |
+| `name` | `text` NOT NULL | Английское название |
+| `description` | `text` | Русское описание, передаётся модели |
+| `sort_order` | `int` | |
+
+### projects
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL FK | |
+| `name` | `text` NOT NULL | |
+| `aliases` | `text[]` default `'{}'` | «Софтклаб» для «SoftClub Online» |
+| `default_category_id` | `int` FK → categories | |
+| `status` | `project_status` default `active` | |
+| `description` | `text` | |
+| `notion_page_id` | `text` | |
+| `created_at`, `updated_at` | `timestamptz` | |
+
+Уникальность: `(user_id, lower(name))`.
+
+### tasks
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL FK | |
+| `title` | `text` NOT NULL | |
+| `description` | `text` | Исходный текст или расшифровка |
+| `status` | `task_status` default `todo` | |
+| `priority` | `task_priority` default `medium` | |
+| `kind` | `task_kind` default `task` | `meeting` требует `due_has_time = true` |
+| `due_at` | `timestamptz` | Для даты без времени — конец дня в TZ пользователя |
+| `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени |
+| `category_id` | `int` NOT NULL FK → categories | Ровно одна |
+| `recurrence_rule` | `text` | RRULE (RFC 5545): `FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,WE`, `FREQ=MONTHLY;BYMONTHDAY=15` |
+| `recurrence_parent_id` | `bigint` FK → tasks | Предыдущий экземпляр повтора |
+| `source` | `task_source` default `text` | |
+| `source_ref` | `text` | Ссылка/описание источника пересылки |
+| `created_at` | `timestamptz` default `now()` | |
+| `completed_at` | `timestamptz` | |
+| `updated_at` | `timestamptz` | Для разрешения конфликтов с Notion |
+| `archived_at` | `timestamptz` | Мягкое удаление |
+| `notion_page_id` | `text` | |
+| `search_vector` | `tsvector` GENERATED | `to_tsvector('russian', title || ' ' || coalesce(description,''))` |
+
+Индексы:
+
+- `GIN (search_vector)`
+- `(user_id, status, due_at) WHERE archived_at IS NULL`
+- `(user_id, updated_at)` — для синхронизации
+- `UNIQUE (notion_page_id) WHERE notion_page_id IS NOT NULL`
+
+«Просрочено» вычисляется: `due_at < now() AND status NOT IN ('done','cancelled') AND archived_at IS NULL`.
+
+### task_projects
+
+| Колонка | Тип |
+| --- | --- |
+| `task_id` | `bigint` FK → tasks ON DELETE CASCADE |
+| `project_id` | `bigint` FK → projects ON DELETE CASCADE |
+
+PK: `(task_id, project_id)`.
+
+### reminders
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `task_id` | `bigint` FK → tasks ON DELETE CASCADE | |
+| `remind_at` | `timestamptz` NOT NULL | |
+| `is_explicit` | `boolean` | `true` — пользователь сказал «напомни…», перекрывает правила |
+| `sent_at` | `timestamptz` | |
+
+### recipients
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `name` | `text` NOT NULL | |
+| `aliases` | `text[]` | «жена», «команда SoftClub» |
+| `kind` | `recipient_kind` | |
+| `username` | `text` | Без `@` |
+| `link` | `text` | Ссылка на чат, если есть |
+
+Хранятся только эти поля — никаких сообщений и контактов из чатов.
+
+### scheduled_events
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `kind` | `event_kind` | |
+| `run_at` | `timestamptz` | Для разовых |
+| `payload` | `jsonb` | Например, текст отложенного сообщения и получатель |
+| `status` | `text` | `scheduled`, `done`, `cancelled` |
+
+Сами задания APScheduler хранятся в его таблице `apscheduler_jobs`.
+
+### dialog_messages
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `role` | `text` | `user` / `assistant` / `tool` |
+| `content` | `text` | |
+| `created_at` | `timestamptz` | |
+
+В контекст модели попадают не больше 10 последних сообщений за 30 минут; старые удаляются периодическим заданием.
+
+### action_log
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `action` | `text` | `create_task`, `update_task`, … |
+| `entity_type` | `text` | `task`, `project`, `settings`, … |
+| `entity_id` | `bigint` | |
+| `before` | `jsonb` | Снимок для отмены |
+| `after` | `jsonb` | |
+| `origin` | `text` | `telegram`, `notion`, `scheduler` |
+| `undone_at` | `timestamptz` | |
+| `created_at` | `timestamptz` | |
+
+### pending_actions
+
+Действия, ожидающие подтверждения кнопкой (удаление, массовые изменения > 5 задач, создание проекта).
+
+| Колонка | Тип |
+| --- | --- |
+| `id` | `uuid` PK |
+| `user_id` | `bigint` NOT NULL |
+| `tool_name` | `text` |
+| `arguments` | `jsonb` |
+| `expires_at` | `timestamptz` |
+| `resolved_at` | `timestamptz` |
+
+### notion_outbox
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `id` | `bigserial` PK | |
+| `user_id` | `bigint` NOT NULL | |
+| `entity_type` | `text` | `task`, `project`, `report` |
+| `entity_id` | `bigint` | |
+| `operation` | `text` | `upsert`, `archive` |
+| `attempts` | `int` default 0 | |
+| `next_attempt_at` | `timestamptz` | Экспоненциальная задержка |
+| `last_error` | `text` | |
+| `created_at` | `timestamptz` | |
+
+## Соответствие полей Notion
+
+| Поле в Notion (база «Задачи») | Тип в Notion | Колонка |
+| --- | --- | --- |
+| Название | Title | `title` |
+| Описание | Rich text | `description` |
+| Статус | Select | `status` |
+| Приоритет | Select | `priority` |
+| Тип | Select | `kind` |
+| Категория | Select | `category_id` → `categories.name` |
+| Проекты | Relation → «Проекты» | `task_projects` |
+| Дедлайн | Date | `due_at`, `due_has_time` |
+| Источник | Select | `source` |
+| Создана | Created time | `created_at` |
+| Выполнена | Date | `completed_at` |
+
+База «Проекты»: Название (Title), Псевдонимы (Rich text), Категория (Select), Статус (Select), Описание (Rich text), Задачи (Relation).
+
+## Бэкапы
+
+Ежедневный `pg_dump` в формате custom, шифрование, копия вне сервера, хранение 14 дней. Процедура восстановления — [SETUP.md](SETUP.md#бэкапы-и-восстановление).

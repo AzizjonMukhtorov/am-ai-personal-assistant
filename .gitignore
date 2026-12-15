@@ -1,0 +1,32 @@
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+dist/
+build/
+
+# Backups and local data
+*.dump
+*.dump.gpg
+*.sql
+*.ogg
+*.oga
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store

@@ -1,0 +1,143 @@
+# Запуск и настройка
+
+> Код ещё не написан (см. [PROJECT_STATE.md](PROJECT_STATE.md)). Команды ниже описывают целевой процесс и уточняются по мере реализации этапа M0.
+
+## Что понадобится
+
+| Что | Где взять |
+| --- | --- |
+| Токен бота | [@BotFather](https://t.me/BotFather) → `/newbot` |
+| Ваш Telegram ID | Например, [@userinfobot](https://t.me/userinfobot) |
+| Ключ Groq | [console.groq.com](https://console.groq.com) |
+| Ключ Gemini | [aistudio.google.com](https://aistudio.google.com) |
+| Токен Notion | [notion.so/my-integrations](https://www.notion.so/my-integrations) → внутренняя интеграция; затем дать ей доступ к странице, где бот создаст базы |
+| Для продакшена | VPS (около $4–6/мес), домен, указывающий на VPS |
+
+## Переменные окружения
+
+Файл `.env` в корне (права `600`, в Git не попадает). Шаблон — `.env.example`.
+
+| Переменная | Обязательна | Описание |
+| --- | --- | --- |
+| `TELEGRAM_BOT_TOKEN` | да | Токен бота |
+| `TELEGRAM_WEBHOOK_SECRET` | да | Случайная строка 32+ символа для заголовка `X-Telegram-Bot-Api-Secret-Token` |
+| `TELEGRAM_WEBHOOK_URL` | прод | `https://<домен>/telegram/webhook` |
+| `OWNER_TELEGRAM_ID` | да | Единственный разрешённый пользователь |
+| `GROQ_API_KEY` | да | Whisper и основная LLM |
+| `GEMINI_API_KEY` | да | Запасная LLM |
+| `LLM_MODEL` | нет | Модель Groq для разбора |
+| `FALLBACK_MODEL` | нет | Модель Gemini |
+| `STT_MODEL` | нет | По умолчанию `whisper-large-v3` |
+| `NOTION_TOKEN` | нет | Без него бот работает без Notion |
+| `NOTION_PARENT_PAGE_ID` | нет | Страница, где бот создаст базы |
+| `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | да | Для контейнера PostgreSQL |
+| `DATABASE_URL` | да | `postgresql+asyncpg://user:pass@db:5432/assistant` |
+| `DEFAULT_TIMEZONE` | нет | По умолчанию `Asia/Dushanbe` |
+| `LOG_LEVEL` | нет | `INFO` |
+
+Сгенерировать секрет:
+
+```bash
+openssl rand -hex 32
+```
+
+## Локальная разработка
+
+Локально удобнее long polling, без домена и HTTPS.
+
+```bash
+cp .env.example .env            # заполнить значения
+docker compose up -d db         # только PostgreSQL
+python -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head
+python -m app.main --polling
+```
+
+Тесты и проверки:
+
+```bash
+pytest
+ruff check . && ruff format --check .
+mypy app
+```
+
+## Продакшен на VPS
+
+### 1. Подготовка сервера
+
+- Создать пользователя с sudo, добавить SSH-ключ.
+- В `/etc/ssh/sshd_config`: `PasswordAuthentication no`, `PermitRootLogin no`.
+- Установить fail2ban.
+- Firewall: открыть только 22 и 443 (и 80 — на время выпуска сертификата, если нужно для ACME).
+- Установить Docker и Docker Compose.
+
+### 2. Развёртывание
+
+```bash
+git clone <repo> assistant
+cd assistant
+cp .env.example .env
+chmod 600 .env                  # заполнить значения
+docker compose up -d --build
+docker compose exec app alembic upgrade head
+```
+
+PostgreSQL слушает только внутреннюю сеть Docker — порт наружу не публикуется. HTTPS обеспечивает Caddy или Nginx + Let's Encrypt (выбор — открытый вопрос в [PROJECT_STATE.md](PROJECT_STATE.md)).
+
+### 3. Webhook
+
+Приложение регистрирует webhook при старте с `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET`. Проверить:
+
+```bash
+curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
+```
+
+### 4. Notion
+
+В боте: `/settings` → «Подключить Notion». Бот создаст базы «Задачи» и «Проекты» на странице `NOTION_PARENT_PAGE_ID` и проверит схему. Не переименовывайте поля этих баз вручную — синхронизация сломается, бот сообщит, что не так.
+
+### 5. Проверка
+
+```bash
+curl -s https://<домен>/health
+docker compose logs -f app
+```
+
+Напишите боту «завтра в 10 проверить бота» — должна прийти карточка задачи.
+
+## Обновление
+
+```bash
+git pull
+docker compose up -d --build
+docker compose exec app alembic upgrade head
+```
+
+Регулярно обновляйте систему (`apt upgrade`) и базовые образы Docker.
+
+## Бэкапы и восстановление
+
+Ежедневный бэкап по cron, хранение 14 дней, шифрование, копия вне сервера (место хранения — открытый вопрос).
+
+```bash
+# бэкап
+docker compose exec -T db pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" \
+  | gpg --symmetric --cipher-algo AES256 -o "backup-$(date +%F).dump.gpg"
+```
+
+```bash
+# восстановление
+gpg -d backup-YYYY-MM-DD.dump.gpg \
+  | docker compose exec -T db pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean
+```
+
+Проверяйте восстановление хотя бы раз в месяц.
+
+## Если секрет утёк
+
+1. Токен бота — `/revoke` в BotFather, новый токен в `.env`, перезапуск.
+2. Ключи Groq / Gemini / Notion — отозвать в консоли провайдера, выпустить новые.
+3. Сменить `TELEGRAM_WEBHOOK_SECRET`.
+4. `docker compose up -d` для применения.

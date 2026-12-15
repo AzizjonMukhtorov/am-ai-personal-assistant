@@ -1,0 +1,166 @@
+# API
+
+У проекта два интерфейса:
+
+1. **Слой функций** (`app/services`) — внутренний API, который вызывают бот, планировщик, синхронизация и модель ИИ через function calling. Позже на нём строятся MCP-сервер и веб-кабинет.
+2. **HTTP (FastAPI)** — webhook Telegram и служебные эндпоинты.
+
+> Статус: **проект контракта.** Сигнатуры уточняются при реализации; после изменения этот файл обновляется.
+
+## Общие правила слоя функций
+
+- Каждая функция принимает `user_id` первым аргументом; модель его не передаёт — его подставляет бот.
+- Все аргументы от модели проходят валидацию (Pydantic-схемы): существующие ID, допустимые enum-значения, даты в разумных пределах (не раньше 1 года назад и не позже 5 лет вперёд).
+- Каждое изменение пишется в `action_log` и ставится в очередь `notion_outbox`.
+- Действия, требующие подтверждения, возвращают `PendingAction` вместо выполнения.
+- Даты от модели приходят в ISO 8601 с учётом часового пояса пользователя; дата без времени — `YYYY-MM-DD`.
+
+### Общие типы
+
+```python
+class Result(BaseModel):
+    ok: bool
+    message: str                     # короткий текст для карточки
+    entity_ids: list[int] = []
+    action_log_id: int | None = None # для кнопки «Отменить»
+
+class PendingAction(BaseModel):
+    id: UUID
+    tool_name: str
+    summary: str                     # «Удалить задачу „Логотип“?»
+    expires_at: datetime
+
+class Ambiguous(BaseModel):
+    candidates: list[TaskBrief]      # несколько совпадений → кнопки выбора
+```
+
+## Функции для ИИ (function calling)
+
+### `create_task`
+
+Создаёт задачу или встречу. Одно сообщение может породить несколько вызовов.
+
+| Аргумент | Тип | Обязательно | Примечание |
+| --- | --- | --- | --- |
+| `title` | string | да | На русском |
+| `description` | string | нет | Исходный текст добавляется автоматически |
+| `due` | string (ISO date или datetime) | нет | Нет даты → бот один раз спросит «к какому сроку?» |
+| `kind` | `task` \| `meeting` | нет | `meeting` требует время |
+| `priority` | `high` \| `medium` \| `low` | нет | По умолчанию `medium` |
+| `category` | string | нет | Название из 10 категорий; по умолчанию от проекта |
+| `projects` | string[] | нет | Имена или псевдонимы; неизвестный → кнопки выбора |
+| `reminders` | string[] (ISO datetime) | нет | Явные «напомни…» |
+| `recurrence` | string (RRULE) | нет | |
+
+Возвращает `Result` или `PendingAction` (если нужно создать новый проект).
+
+### `update_task`
+
+| Аргумент | Тип | Примечание |
+| --- | --- | --- |
+| `task_ref` | `{id}` или `{query}` | Текстовый запрос ищется по задачам; несколько совпадений → `Ambiguous` |
+| `changes` | объект | Любые поля из `create_task` + `status` |
+
+Массовые изменения (> 5 задач) → `PendingAction`.
+
+### `complete_task`
+
+| Аргумент | Тип |
+| --- | --- |
+| `task_ref` | `{id}` или `{query}` |
+
+Ставит `status = done`, `completed_at = now()`. Для повторяющейся задачи создаёт следующий экземпляр по `recurrence_rule`.
+
+### `delete_task`
+
+| Аргумент | Тип |
+| --- | --- |
+| `task_ref` | `{id}` или `{query}` |
+
+Всегда возвращает `PendingAction`. После подтверждения — мягкое удаление (`archived_at`).
+
+### `search_tasks`
+
+Модель переводит вопрос в фильтр; база выполняет полнотекстовый поиск (`russian`).
+
+| Аргумент | Тип | Примечание |
+| --- | --- | --- |
+| `period` | `{from, to}` | ISO-даты |
+| `status` | string[] | Включая псевдо-значение `overdue` |
+| `projects` | string[] | |
+| `categories` | string[] | |
+| `keywords` | string | Для `tsquery` |
+| `kind` | `task` \| `meeting` | |
+| `limit` | int | По умолчанию 20 |
+
+Возвращает список задач с дедлайнами и статусом; бот добавляет кнопки «Выполнено / Перенести».
+
+### `create_project`
+
+| Аргумент | Тип |
+| --- | --- |
+| `name` | string |
+| `aliases` | string[] |
+| `default_category` | string |
+| `description` | string |
+
+Всегда через подтверждение кнопкой.
+
+### `draft_message`
+
+| Аргумент | Тип | Примечание |
+| --- | --- | --- |
+| `recipient` | string | Имя или псевдоним из справочника |
+| `intent` | string | Что сообщить |
+| `verbatim` | bool | «дословно» → текст не переформулируется |
+| `send_at` | string (ISO datetime) | Для отложенных |
+
+Возвращает текст и ссылку для кнопки: `https://t.me/<username>?text=...` при наличии username, иначе `https://t.me/share/url?url=&text=...`. Бот ничего не отправляет сам.
+
+### `update_settings`
+
+| Аргумент | Тип |
+| --- | --- |
+| `morning_briefing_time` / `_enabled` | `HH:MM` / bool |
+| `evening_briefing_time` / `_enabled` | `HH:MM` / bool |
+| `weekly_report_time` / `_enabled` | `HH:MM` / bool |
+| `monthly_report_time` / `_enabled` | `HH:MM` / bool |
+| `timezone` | IANA, например `Asia/Dushanbe` |
+| `storage_language` | `ru` (MVP) |
+
+## Внутренние функции (не для ИИ)
+
+| Функция | Кто вызывает | Назначение |
+| --- | --- | --- |
+| `confirm_pending(user_id, pending_id)` | Бот (callback) | Выполнить подтверждённое действие |
+| `undo(user_id, action_log_id)` | Бот (кнопка «Отменить») | Восстановить снимок `before` |
+| `add_recipient(user_id, name, username?, aliases?)` | Бот (пересылка, фраза «добавь…») | Пополнить справочник |
+| `build_ai_context(user_id)` | Бот | Дата, TZ, проекты с псевдонимами, категории, получатели, история |
+| `morning_briefing(user_id)` / `evening_briefing(user_id)` | Планировщик | Тексты брифингов |
+| `weekly_report(user_id)` / `monthly_report(user_id)` | Планировщик | Отчёты + страница в Notion |
+| `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |
+| `connect_notion(user_id)` | `/settings` | Создать базы и проверить схему |
+
+## HTTP-эндпоинты
+
+| Метод | Путь | Назначение | Защита |
+| --- | --- | --- | --- |
+| `POST` | `/telegram/webhook` | Приём апдейтов Telegram | Заголовок `X-Telegram-Bot-Api-Secret-Token`; неверный → `403` без обработки |
+| `GET` | `/health` | Проверка живости: приложение, БД, планировщик | Без данных пользователя |
+
+Других публичных эндпоинтов в MVP нет. Веб-кабинет и MCP-сервер добавляются на следующих этапах поверх слоя функций.
+
+## Callback-данные кнопок Telegram
+
+| Префикс | Действие |
+| --- | --- |
+| `undo:<action_log_id>` | Отменить |
+| `edit:<task_id>` | Изменить задачу |
+| `confirm:<pending_id>` / `reject:<pending_id>` | Подтвердить / отклонить действие |
+| `pick:<task_id>` | Выбор из нескольких совпадений |
+| `done:<task_id>` | Выполнено |
+| `move:<task_id>:tomorrow` / `move:<task_id>:pick` | Перенести на завтра / выбрать дату |
+| `proj:new:<pending_id>` / `proj:pick` / `proj:none` | Неизвестный проект |
+| `set:<key>` | Пункты `/settings` |
+
+Длина callback-данных в Telegram — не больше 64 байт; длинные данные хранятся в `pending_actions`.
