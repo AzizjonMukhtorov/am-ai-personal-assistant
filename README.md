@@ -38,6 +38,7 @@ docker compose exec app alembic upgrade head
 | [API.md](docs/API.md) | Слой функций и HTTP-эндпоинты |
 | [CHANGELOG.md](docs/CHANGELOG.md) | История изменений |
 | [DECISIONS.md](docs/DECISIONS.md) | Технические решения (ADR) |
+| [PLAN.md](docs/PLAN.md) | Поэтапный план: каждая функция с тестами и критерием приёмки |
 | [TASKS.md](docs/TASKS.md) | Текущие и будущие задачи |
 | [CONVENTIONS.md](docs/CONVENTIONS.md) | Стандарты написания кода |
 | [SETUP.md](docs/SETUP.md) | Запуск и настройка |

@@ -9,7 +9,7 @@ AM AI Personal Assistant — Telegram-бот, который по одному �
 ## С чего начинать каждую сессию
 
 1. Прочитать [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md) — текущее состояние, что сделано, что в работе.
-2. Прочитать [docs/TASKS.md](docs/TASKS.md) — взять задачу или уточнить текущую.
+2. Открыть [docs/PLAN.md](docs/PLAN.md) — взять первую неотмеченную функцию (F-NN). Обзор этапов — [docs/TASKS.md](docs/TASKS.md).
 3. По теме задачи открыть нужный документ:
 
 | Вопрос | Документ |
@@ -52,7 +52,7 @@ AM AI Personal Assistant — Telegram-бот, который по одному �
 
 - Убедиться, что все тесты пройдены, а фича закоммичена и запушена в GitHub.
 - Обновить [docs/PROJECT_STATE.md](docs/PROJECT_STATE.md): что изменилось, что дальше.
-- Отметить задачу в [docs/TASKS.md](docs/TASKS.md).
+- Отметить функцию в [docs/PLAN.md](docs/PLAN.md) и обновить таблицу «Прогресс»; когда этап закрыт целиком — отметить его в [docs/TASKS.md](docs/TASKS.md).
 - Добавить запись в [docs/CHANGELOG.md](docs/CHANGELOG.md) в раздел «Unreleased».
 - Если принято новое техническое решение — добавить ADR в [docs/DECISIONS.md](docs/DECISIONS.md).
 - Если изменилась схема базы или функции — обновить [docs/DATABASE.md](docs/DATABASE.md) / [docs/API.md](docs/API.md).
