@@ -8,6 +8,7 @@
 
 ### Added
 
+- F-01: инструменты проекта — `pyproject.toml`, ruff, `mypy --strict`, pytest, pre-commit с проверкой секретов (detect-secrets), структура пакета `app/`.
 - Комплект документации: `README.md`, `AGENTS.md`, `docs/SPECIFICATION.md`, `docs/PROJECT_STATE.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/API.md`, `docs/DECISIONS.md`, `docs/TASKS.md`, `docs/CONVENTIONS.md`, `docs/SETUP.md`, `docs/CHANGELOG.md`.
 - Правило разработки через тесты: сначала тесты (коммит и push), тесты не меняются, фича принята при прохождении всех тестов, каждая функция коммитится и пушится — `AGENTS.md`, `docs/CONVENTIONS.md`, ADR-010.
 - `docs/PLAN.md` — план MVP по отдельным функциям (F-01 – F-57) с тестами и критериями приёмки.

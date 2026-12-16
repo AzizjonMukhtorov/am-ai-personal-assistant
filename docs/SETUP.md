@@ -51,6 +51,7 @@ docker compose up -d db         # только PostgreSQL
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
+pre-commit install              # хуки: ruff, проверка секретов
 alembic upgrade head
 python -m app.main --polling
 ```

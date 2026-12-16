@@ -11,7 +11,7 @@
 | Тесты | `pytest`, `pytest-asyncio` |
 | Модели данных | Pydantic v2 |
 | ORM и миграции | SQLAlchemy 2.0 (async) + Alembic |
-| Проверка секретов | pre-commit с gitleaks или detect-secrets |
+| Проверка секретов | pre-commit с detect-secrets (базовый файл `.secrets.baseline`) |
 
 Перед коммитом фичи: `ruff check . && ruff format --check . && mypy app && pytest`. Исключение — коммит с новыми тестами до реализации: там новые тесты падают (см. [Порядок работы](#порядок-работы-tdd)), поэтому `pytest` не ставится в pre-commit-хук.
 
