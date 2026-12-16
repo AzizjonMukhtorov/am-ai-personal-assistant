@@ -8,6 +8,7 @@
 
 ### Added
 
+- ADR-011: архитектура слоя сервисов (Unit of Work, репозитории с `user_id`, модули по предметным областям); раздел «Устройство слоя сервисов» в `ARCHITECTURE.md`; в `PLAN.md` — F-10 «Unit of Work и общие типы».
 - F-04: пользователи, настройки по умолчанию и 10 системных категорий (миграция `0002`); `get_or_create_user`, `list_categories`.
 - F-03: подключение к PostgreSQL (`app/db/session.py`), миграции Alembic, `Dockerfile` и `docker-compose.yml`; база доступна только внутри сети Docker.
 - F-02: конфигурация из окружения (`app/config.py`) и шаблон `.env.example`; токены, ключи и `DATABASE_URL` скрыты в `SecretStr`.

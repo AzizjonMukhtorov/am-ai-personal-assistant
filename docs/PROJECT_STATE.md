@@ -27,6 +27,7 @@
 - 2026-12-16 — F-02: `app/config.py` (pydantic-settings, секреты в `SecretStr`, Notion необязателен), `.env.example`.
 - 2026-12-16 — F-03: `app/db/session.py` (async SQLAlchemy), Alembic с пустой базовой миграцией `0001`, `Dockerfile`, `docker-compose.yml` (порт PostgreSQL наружу не открыт). Тесты БД поднимают PostgreSQL через testcontainers.
 - 2026-12-16 — F-04: таблицы `users`, `user_settings`, `categories` (миграция `0002`, 10 системных категорий), сервис `get_or_create_user` и `list_categories`. Недельный отчёт по умолчанию — воскресенье 19:00 (меняется в настройках).
+- 2026-12-16 — Принята архитектура слоя сервисов: Unit of Work, репозитории с `user_id`, модули по предметным областям ([ADR-011](DECISIONS.md#adr-011-слой-сервисов--unit-of-work-репозитории-с-user_id-модули-по-предметным-областям)). В план добавлена F-10 «Unit of Work», функции начиная с прежней F-10 сдвинуты на один номер (всего 58).
 
 ## В работе
 

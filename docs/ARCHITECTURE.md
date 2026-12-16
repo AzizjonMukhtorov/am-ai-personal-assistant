@@ -72,6 +72,48 @@ sequenceDiagram
     B->>T: карточка + кнопки «Отменить / Изменить»
 ```
 
+## Устройство слоя сервисов
+
+Решение и альтернативы — [ADR-011](DECISIONS.md#adr-011-слой-сервисов--unit-of-work-репозитории-с-user_id-модули-по-предметным-областям).
+
+```mermaid
+flowchart LR
+    IN[Точка входа<br/>бот / планировщик / MCP] -->|user_id| UOW[Unit of Work]
+    IN -->|Pydantic-вход| SVC[create_task и др.]
+    UOW --> SVC
+    SVC --> REPO[Репозитории<br/>фильтр по user_id]
+    SVC -->|uow.record| LOG[action_log + notion_outbox]
+    REPO --> DB[(PostgreSQL)]
+    LOG --> DB
+    IN -->|uow.commit| DB
+```
+
+```python
+# Точка входа — одинаково для бота, планировщика и MCP
+async with uow_factory(user_id) as uow:
+    result = await create_task(uow, CreateTaskInput.model_validate(args))
+    await uow.commit()
+
+
+# Сценарий — чистая логика, без Telegram и без commit
+async def create_task(uow: UnitOfWork, data: CreateTaskInput) -> Result:
+    task = Task(user_id=uow.user_id, title=data.title, due_at=data.due)
+    uow.tasks.add(task)
+    log_id = await uow.record("create_task", task, before=None)
+    return Result(ok=True, message="Задача создана", entity_ids=[task.id], action_log_id=log_id)
+```
+
+Правила:
+
+- **Подпапка на предметную область:** `schemas.py` — входы и выходы (Pydantic), `repository.py` — запросы к БД, `service.py` — функции сценариев.
+- **`user_id` задаётся один раз** при создании UoW. Репозитории `uow.tasks`, `uow.projects` и другие фильтруют по нему сами; в сценариях фильтр не пишется.
+- **Изменение + журнал + outbox — одна транзакция.** Любое изменение данных сопровождается `uow.record(...)`.
+- **Коммитит только точка входа.** Сценарии не вызывают `commit()`; если точка входа его не вызвала, не сохраняется ничего.
+- **Схемы входа — единый источник** для проверки аргументов, описаний функций для ИИ и инструментов MCP.
+- **Время — только из `uow.clock`.**
+- **Ошибки — типизированные исключения** из `errors.py`; текст для пользователя пишет бот.
+- **Исключение:** `get_or_create_user` вызывается до появления `user_id`, принимает сессию и коммитит сам.
+
 ## Ключевые потоки
 
 ### Голос
@@ -131,15 +173,20 @@ APScheduler с `SQLAlchemyJobStore` в той же базе. Задания:
 │   │   ├── handlers/        # text, voice, forward, callbacks, settings
 │   │   ├── keyboards.py
 │   │   └── render.py        # карточки задач, списки, брифинги
-│   ├── services/            # слой функций (без aiogram)
-│   │   ├── tasks.py
-│   │   ├── projects.py
-│   │   ├── search.py
-│   │   ├── messages.py      # черновики, получатели
-│   │   ├── settings.py
-│   │   ├── reports.py
-│   │   ├── undo.py
-│   │   └── tools.py         # реестр функций для function calling
+│   ├── services/            # слой функций (без aiogram), см. «Устройство слоя сервисов»
+│   │   ├── uow.py           # Unit of Work: транзакция, репозитории, журнал, outbox
+│   │   ├── results.py       # Result, PendingAction, Ambiguous
+│   │   ├── errors.py        # NotFound, InvalidInput, ConfirmationRequired
+│   │   ├── clock.py         # «сейчас», подменяется в тестах
+│   │   ├── tools.py         # реестр функций для function calling и MCP
+│   │   ├── users.py         # get_or_create_user, list_categories (до появления user_id)
+│   │   ├── tasks/           # schemas.py, repository.py, service.py
+│   │   ├── projects/
+│   │   ├── search/
+│   │   ├── messages/        # черновики, получатели
+│   │   ├── settings/
+│   │   ├── reports/
+│   │   └── undo/
 │   ├── ai/
 │   │   ├── client.py        # Groq + fallback Gemini
 │   │   ├── stt.py           # Whisper
