@@ -6,6 +6,7 @@ from logging.config import fileConfig
 from alembic import context
 from sqlalchemy.engine import Connection
 
+from app.db.models import Base
 from app.db.session import create_engine
 
 config = context.config
@@ -13,8 +14,7 @@ config = context.config
 if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# Models register their tables here once they exist (F-04+).
-target_metadata = None
+target_metadata = Base.metadata
 
 
 def database_url() -> str:

@@ -1,0 +1,36 @@
+"""Users, their settings and the categories they can use."""
+
+from collections.abc import Sequence
+
+from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Category, User, UserSettings
+
+
+async def get_or_create_user(session: AsyncSession, telegram_id: int) -> User:
+    """Return the user for a Telegram ID, creating it with default settings."""
+    await session.execute(
+        insert(User)
+        .values(telegram_id=telegram_id)
+        .on_conflict_do_nothing(index_elements=[User.telegram_id])
+    )
+    user = (await session.execute(select(User).where(User.telegram_id == telegram_id))).scalar_one()
+    await session.execute(
+        insert(UserSettings)
+        .values(user_id=user.id)
+        .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+    )
+    await session.commit()
+    return user
+
+
+async def list_categories(session: AsyncSession, user_id: int) -> Sequence[Category]:
+    """System categories plus the user's own, in display order."""
+    result = await session.execute(
+        select(Category)
+        .where(or_(Category.user_id.is_(None), Category.user_id == user_id))
+        .order_by(Category.sort_order, Category.id)
+    )
+    return result.scalars().all()
