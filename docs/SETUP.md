@@ -56,7 +56,7 @@ alembic upgrade head
 python -m app.main --polling
 ```
 
-Тесты и проверки:
+Тесты и проверки. Тестам с БД нужен запущенный Docker: они сами поднимают одноразовый `postgres:16-alpine`. Вместо этого можно указать свою тестовую базу: `TEST_DATABASE_URL=postgresql+asyncpg://...`.
 
 ```bash
 pytest

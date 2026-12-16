@@ -9,11 +9,11 @@
 | | |
 | --- | --- |
 | Этап | MVP — M0, каркас |
-| Код | Каркас пакета `app/`, инструменты, конфигурация (F-01, F-02) |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker (F-01 – F-03) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-03 «База данных и миграции» — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-04 «Пользователь, настройки, категории» — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -25,6 +25,7 @@
 - 2026-12-16 — Репозиторий подключён к GitHub, `main` запушен.
 - 2026-12-16 — F-01: `pyproject.toml` (ruff, `mypy --strict`, pytest), пустые пакеты `app/`, pre-commit с ruff и detect-secrets. Смоук-тест проходит.
 - 2026-12-16 — F-02: `app/config.py` (pydantic-settings, секреты в `SecretStr`, Notion необязателен), `.env.example`.
+- 2026-12-16 — F-03: `app/db/session.py` (async SQLAlchemy), Alembic с пустой базовой миграцией `0001`, `Dockerfile`, `docker-compose.yml` (порт PostgreSQL наружу не открыт). Тесты БД поднимают PostgreSQL через testcontainers.
 
 ## В работе
 
@@ -34,6 +35,7 @@
 
 | Вопрос | Где решать |
 | --- | --- |
+| `tests/conftest.py` даёт предупреждение: `testcontainers.postgres` устарел, новый путь — `testcontainers.community.postgres`. Тест менять можно только с согласия владельца | Владелец |
 | Какие модели Groq и Gemini ставить по умолчанию | [DECISIONS.md](DECISIONS.md) при старте M2 |
 | Библиотека разбора русских дат (свои правила + `dateparser`?) | При старте M2 |
 | Caddy или Nginx для HTTPS | При старте M7 |
@@ -49,5 +51,5 @@
 
 ## Заметки для следующей сессии
 
-- Начинать с [PLAN.md](PLAN.md): первая неотмеченная функция — F-03.
+- Начинать с [PLAN.md](PLAN.md): первая неотмеченная функция — F-04.
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).
