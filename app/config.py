@@ -1,0 +1,50 @@
+"""Application settings read from the environment and `.env`.
+
+Secrets are only read here and kept as `SecretStr`, so they never show up in
+logs or reprs. See docs/SETUP.md for the variable list.
+"""
+
+from functools import lru_cache
+
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+
+    # Telegram
+    telegram_bot_token: SecretStr
+    telegram_webhook_secret: SecretStr
+    telegram_webhook_url: str | None = None
+    owner_telegram_id: int
+
+    # AI
+    groq_api_key: SecretStr
+    gemini_api_key: SecretStr
+    llm_model: str | None = None
+    fallback_model: str | None = None
+    stt_model: str = "whisper-large-v3"
+
+    # Notion (optional: the bot works without it)
+    notion_token: SecretStr | None = None
+    notion_parent_page_id: str | None = None
+
+    # Database
+    postgres_user: str
+    postgres_password: SecretStr
+    postgres_db: str
+    database_url: SecretStr
+
+    # General
+    default_timezone: str = "Asia/Dushanbe"
+    log_level: str = "INFO"
+
+    @property
+    def notion_enabled(self) -> bool:
+        return self.notion_token is not None and bool(self.notion_parent_page_id)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()  # type: ignore[call-arg]  # required fields come from the environment
