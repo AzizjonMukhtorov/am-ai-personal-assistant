@@ -132,6 +132,8 @@ class Ambiguous(BaseModel):
 
 | Функция | Кто вызывает | Назначение |
 | --- | --- | --- |
+| `get_or_create_user(telegram_id)` | Бот (каждый апдейт владельца) | Найти пользователя или создать с настройками по умолчанию |
+| `list_categories(user_id)` | Контекст ИИ, `/settings` | Системные категории и категории пользователя по порядку |
 | `confirm_pending(user_id, pending_id)` | Бот (callback) | Выполнить подтверждённое действие |
 | `undo(user_id, action_log_id)` | Бот (кнопка «Отменить») | Восстановить снимок `before` |
 | `add_recipient(user_id, name, username?, aliases?)` | Бот (пересылка, фраза «добавь…») | Пополнить справочник |

@@ -59,8 +59,10 @@ erDiagram
 | `evening_briefing_enabled` | `boolean` | `true` |
 | `evening_briefing_time` | `time` | `20:00` |
 | `weekly_report_enabled` | `boolean` | `true` |
-| `weekly_report_time` | `time` | вечер воскресенья (уточнить) |
+| `weekly_report_weekday` | `smallint` | `7` (ISO, воскресенье) |
+| `weekly_report_time` | `time` | `19:00` |
 | `monthly_report_enabled` | `boolean` | `true` |
+| `monthly_report_day` | `smallint` | `1` (от 1 до 28) |
 | `monthly_report_time` | `time` | `09:00` |
 | `default_reminder_minutes` | `int` | `30` |
 | `notion_enabled` | `boolean` | `false` |
@@ -71,12 +73,12 @@ erDiagram
 
 ### categories
 
-Засеваются миграцией: Teaching, Team Management, Development, Education Projects, Startup & Business, Family, Finance, Health & Fitness, Self-development, Personal.
+Засеваются миграцией `0002` как системные (`user_id = NULL`): Teaching, Team Management, Development, Education Projects, Startup & Business, Family, Finance, Health & Fitness, Self-development, Personal.
 
 | Колонка | Тип | Примечание |
 | --- | --- | --- |
 | `id` | `serial` PK | |
-| `user_id` | `bigint` NULL FK → users | `NULL` = системная категория MVP |
+| `user_id` | `bigint` NULL | `NULL` = системная категория MVP. Внешнего ключа пока нет, чтобы удаление пользователей не задевало системные категории; появится вместе со своими категориями (SaaS) |
 | `name` | `text` NOT NULL | Английское название |
 | `description` | `text` | Русское описание, передаётся модели |
 | `sort_order` | `int` | |

@@ -8,6 +8,7 @@
 
 ### Added
 
+- F-04: пользователи, настройки по умолчанию и 10 системных категорий (миграция `0002`); `get_or_create_user`, `list_categories`.
 - F-03: подключение к PostgreSQL (`app/db/session.py`), миграции Alembic, `Dockerfile` и `docker-compose.yml`; база доступна только внутри сети Docker.
 - F-02: конфигурация из окружения (`app/config.py`) и шаблон `.env.example`; токены, ключи и `DATABASE_URL` скрыты в `SecretStr`.
 - F-01: инструменты проекта — `pyproject.toml`, ruff, `mypy --strict`, pytest, pre-commit с проверкой секретов (detect-secrets), структура пакета `app/`.
