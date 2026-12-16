@@ -18,7 +18,7 @@
 
 Внешние сервисы (Telegram, Groq, Gemini, Notion) в тестах мокаются. Тесты с БД идут на тестовой PostgreSQL.
 
-**Перед началом:** создан репозиторий на GitHub и подключён `origin` — см. [PROJECT_STATE.md](PROJECT_STATE.md).
+Репозиторий: [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant).
 
 ## Прогресс
 
