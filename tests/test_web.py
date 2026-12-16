@@ -56,9 +56,7 @@ async def test_health_ok(client: httpx.AsyncClient) -> None:
 
 
 async def test_health_reports_database_down(recorder: Recorder) -> None:
-    app = create_app(
-        webhook_secret=SECRET, handle_update=recorder, check_database=database_down()
-    )
+    app = create_app(webhook_secret=SECRET, handle_update=recorder, check_database=database_down())
     transport = httpx.ASGITransport(app=app)
     async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
         response = await client.get("/health")
