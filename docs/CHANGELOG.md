@@ -8,6 +8,7 @@
 
 ### Added
 
+- F-02: конфигурация из окружения (`app/config.py`) и шаблон `.env.example`; токены, ключи и `DATABASE_URL` скрыты в `SecretStr`.
 - F-01: инструменты проекта — `pyproject.toml`, ruff, `mypy --strict`, pytest, pre-commit с проверкой секретов (detect-secrets), структура пакета `app/`.
 - Комплект документации: `README.md`, `AGENTS.md`, `docs/SPECIFICATION.md`, `docs/PROJECT_STATE.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE.md`, `docs/API.md`, `docs/DECISIONS.md`, `docs/TASKS.md`, `docs/CONVENTIONS.md`, `docs/SETUP.md`, `docs/CHANGELOG.md`.
 - Правило разработки через тесты: сначала тесты (коммит и push), тесты не меняются, фича принята при прохождении всех тестов, каждая функция коммитится и пушится — `AGENTS.md`, `docs/CONVENTIONS.md`, ADR-010.
