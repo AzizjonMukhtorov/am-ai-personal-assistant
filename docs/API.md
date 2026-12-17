@@ -110,6 +110,18 @@ class Ambiguous(BaseModel):
 
 Сейчас (F-13) принимает только ID задачи; поиск по `query` — F-35, повторы — F-38. `completed_at` и `updated_at` — из `uow.clock`. Пишется `action_log` (`complete_task`) и `notion_outbox`. Если задача уже выполнена, ничего не меняется: `Result(ok=True, message="Задача уже выполнена", action_log_id=None)`. Чужая, несуществующая или архивная задача → `NotFound`. `Result.message` — «Задача выполнена» / «Встреча выполнена».
 
+### Подтверждения (F-14)
+
+`app/services/pending/service.py`, вызываются из callback `confirm:<id>` / `reject:<id>`:
+
+| Функция | Поведение |
+| --- | --- |
+| `create_pending(uow, tool_name, arguments, *, summary)` | Сохраняет действие в `pending_actions` с TTL `PENDING_TTL_MINUTES` (15 мин) и возвращает `PendingAction`. Неизвестный `tool_name` → `InvalidInput`. Ничего не выполняется. `summary` не хранится, он нужен только для текста кнопки |
+| `confirm_pending(uow, pending_id) -> Result` | Выполняет сохранённое действие в той же транзакции и ставит `resolved_at`. Повторно — `Result(ok=True, "Действие уже выполнено")` без запуска. Просроченное (`expires_at <= now`) → `PendingExpired`. Чужое, несуществующее или отклонённое → `NotFound`. Ошибка исполнителя откатывает всё, запись остаётся неразрешённой |
+| `reject_pending(uow, pending_id) -> Result` | Удаляет невыполненную запись без запуска (в том числе просроченную). Уже выполненную не трогает. Чужое или несуществующее → `NotFound` |
+
+Исполнители регистрируются через `register_tool(tool_name, fn)`, `fn(uow, arguments) -> Result`; аргументы из базы исполнитель проверяет заново.
+
 ### `delete_task`
 
 | Аргумент | Тип |

@@ -19,6 +19,7 @@
 
 ### Added
 
+- F-14: сервис подтверждений `app/services/pending/` — `create_pending`, `confirm_pending`, `reject_pending`, реестр исполнителей `register_tool`. Действие выполняется один раз, просроченное (`PENDING_TTL_MINUTES = 15`) не выполняется (`PendingExpired`), отклонённое удаляется, чужое — `NotFound`. Новое: `uow.pending`, `PendingRepository`.
 - F-13: сервис `complete_task(uow, task_id)` — ставит `done` и `completed_at`, пишет `action_log` и `notion_outbox`; повторный вызов ничего не меняет (без записи в журнал); чужая, несуществующая или архивная задача — `NotFound`.
 - F-12: сервис `update_task(uow, task_id, UpdateTaskData)` — меняет только переданные поля, `null` очищает необязательные, `project_ids` заменяет связи; итог проверяется вместе с текущими значениями задачи; `status = done` ставит `completed_at` один раз, уход из `done` его очищает; чужая, несуществующая или архивная задача — `NotFound`. Новое: `uow.snapshot()`, `TaskRepository.get_active` (с блокировкой строки), `project_ids`, `replace_projects`.
 

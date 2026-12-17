@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач», 5 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task` (F-01 – F-13) |
+| Этап | MVP — M1 «Ядро задач», 6 / 11 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения (F-01 – F-14) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-14 «Подтверждения» — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-15 `delete_task` — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -53,6 +53,8 @@
 
 - 2026-12-17 — F-13: `complete_task(uow, task_id)` — `status = done`, `completed_at` и `updated_at` из `uow.clock`, запись в `action_log` и `notion_outbox`. Повторное выполнение ничего не меняет: `Result(ok=True)` «уже выполнена», без записи в журнал (`action_log_id=None`) и без новой отправки в Notion. Чужая, несуществующая, архивная задача и ID вне `BIGINT` → `NotFound`. Повторы по RRULE — F-38. Тесты — `tests/test_complete_task.py`.
 
+- 2026-12-17 — F-14: `app/services/pending/` — `create_pending(uow, tool_name, arguments, summary=...)`, `confirm_pending(uow, pending_id)`, `reject_pending(uow, pending_id)`. Реестр исполнителей `EXECUTORS` / `register_tool(name, fn)`: `fn(uow, arguments) -> Result` (F-15 и F-16 регистрируют свои). TTL — `PENDING_TTL_MINUTES = 15` в `config.py`. Подтверждение выполняет действие в той же транзакции и ставит `resolved_at`; повторное — `Result(ok=True, "Действие уже выполнено")` без запуска; просроченное — `PendingExpired`; чужое, несуществующее или отклонённое — `NotFound`; сбой исполнителя оставляет запись неразрешённой. Отклонение удаляет строку (уже выполненную не трогает). `summary` в таблице не хранится — он нужен только при показе кнопки. Строка блокируется `FOR UPDATE`. Тесты — `tests/test_pending.py`. Схема БД не менялась.
+
 ## В работе
 
 Ничего.
@@ -88,5 +90,5 @@
 
 ## Заметки для следующей сессии
 
-- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-14 «Подтверждения». Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-15 `delete_task` (регистрирует исполнителя в `EXECUTORS`). Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).
