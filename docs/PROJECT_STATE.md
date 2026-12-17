@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач», 2 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work (F-01 – F-10) |
+| Этап | MVP — M1 «Ядро задач», 3 / 11 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task` (F-01 – F-11) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-11 `create_task` — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | Ревью F-11, затем F-12 `update_task` — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -42,6 +42,8 @@
 - 2026-12-17 — Ревью F-09, миграция `0004`: CHECK «нет времени без даты» и «встреча только с датой и временем»; составные внешние ключи `(id, user_id)` для `task_projects`, `reminders`, `recurrence_parent_id` — связь с записью чужого пользователя отклоняет база ([ADR-012](DECISIONS.md#adr-012-связи-между-записями-только-в-пределах-одного-пользователя)). В `task_projects` добавлен `user_id`, триггер заполняет его из задачи. Тесты — `tests/test_task_integrity.py`.
 
 - 2026-12-17 — F-10: `app/services/uow.py`, `clock.py`, `results.py`, `errors.py`, репозитории `services/tasks/repository.py` и `services/projects/repository.py`. `UnitOfWork(session_factory, user_id, origin=..., clock=...)` — асинхронный контекстный менеджер; при выходе всё незафиксированное откатывается. `uow.record(action, entity, before=...)` делает flush, пишет `action_log` (снимок «после» без `search_vector`) и `notion_outbox` с временем из `clock`, возвращает ID записи журнала. Репозиторий отказывает в `add` записи с чужим `user_id`. Тесты — `tests/test_uow.py`.
+
+- 2026-12-17 — F-11: `create_task(uow, CreateTaskData)` в `app/services/tasks/service.py`, схема входа — `tasks/schemas.py`. Вход — ID и aware-даты (разбор имён и строк — M2). Форма проверяется схемой (`extra="forbid"`, встреча только с датой и временем, naive-дата отклоняется), контекст — сервисом (`InvalidInput`: дата вне окна «год назад — 5 лет вперёд», чужая или несуществующая категория/проект, нет категории ни в аргументах, ни у проектов). Категория по умолчанию — первого проекта, у которого она задана. Новое: `uow.categories` (`services/categories/repository.py`), `TaskRepository.link_projects`, константы `DUE_MAX_PAST_DAYS`/`DUE_MAX_FUTURE_DAYS` в `config.py`. Тесты — `tests/test_create_task.py`.
 
 ## В работе
 
@@ -74,5 +76,5 @@
 
 ## Заметки для следующей сессии
 
-- Начинать с [PLAN.md](PLAN.md): первая неотмеченная функция — F-11. Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Ревью F-11 запущено отдельной сессией; его находки разобрать до F-12. Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-12. Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).

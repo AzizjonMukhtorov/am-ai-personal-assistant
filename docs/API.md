@@ -63,6 +63,24 @@ class Ambiguous(BaseModel):
 
 Возвращает `Result` или `PendingAction` (если нужно создать новый проект).
 
+**Сервис (F-11).** `create_task(uow, data: CreateTaskData) -> Result` в `app/services/tasks/service.py`. Вход — уже разобранные аргументы: имена проектов и категорий заменены на ID, даты — на aware-`datetime` (разбор строк — F-21 / F-22). Поля `CreateTaskData` (`app/services/tasks/schemas.py`, лишние поля запрещены):
+
+| Поле | Тип | По умолчанию | Проверка |
+| --- | --- | --- | --- |
+| `title` | str | — | Обрезаются пробелы, не пустая |
+| `description` | str \| None | `None` | |
+| `due_at` | aware datetime \| None | `None` | Без TZ — ошибка схемы; хранится в UTC; не раньше `now − 365 дней` и не позже `now + 5×365 дней` (`DUE_MAX_PAST_DAYS`, `DUE_MAX_FUTURE_DAYS` в `config.py`), иначе `InvalidInput` |
+| `due_has_time` | bool | `false` | `true` без `due_at` — ошибка схемы |
+| `kind` | `TaskKind` | `task` | `meeting` без `due_at` и `due_has_time` — ошибка схемы |
+| `priority` | `TaskPriority` | `medium` | |
+| `category_id` | int \| None | `None` | Системная или своя категория, иначе `InvalidInput`. `None` → категория первого проекта, у которого она задана; нет такой → `InvalidInput` |
+| `project_ids` | int[] | `[]` | Только свои проекты, иначе `InvalidInput`; дубли связываются один раз |
+| `recurrence_rule` | str \| None | `None` | RRULE пока не проверяется |
+| `source` | `TaskSource` | `text` | |
+| `source_ref` | str \| None | `None` | |
+
+Статус новой задачи — `todo`. Пишется `action_log` (`create_task`, `before = null`) и `notion_outbox` (`upsert`). `Result.message` — «Задача создана» / «Встреча создана», `entity_ids = [id задачи]`, `action_log_id` — для кнопки «Отменить». Явные напоминания (`reminders`) в F-11 не создаются.
+
 ### `update_task`
 
 | Аргумент | Тип | Примечание |

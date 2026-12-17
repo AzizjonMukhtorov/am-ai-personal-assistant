@@ -18,6 +18,7 @@
 
 ### Added
 
+- F-11: сервис `create_task(uow, CreateTaskData)` (`app/services/tasks/service.py`, `schemas.py`) — задача или встреча с проектами; встреча без даты и времени и naive-даты отклоняются схемой, дата дальше года назад или пяти лет вперёд, чужие или несуществующие категории и проекты — `InvalidInput`; категория по умолчанию берётся из первого проекта, у которого она задана. Добавлены `uow.categories` (системные и свои категории) и `TaskRepository.link_projects`.
 - F-10: слой сервисов — `UnitOfWork` (`app/services/uow.py`: одна транзакция на действие, репозитории `tasks`/`projects` с фильтром по `user_id`, `record()` пишет `action_log` и `notion_outbox` вместе с изменением), `clock.py` (`SystemClock`, `FixedClock`), `results.py` (`Result`, `PendingAction`, `Ambiguous`), `errors.py` (`NotFound`, `InvalidInput`, `ConfirmationRequired`).
 - F-09: схема задач — миграция `0003` и модели `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; перечисления PostgreSQL, генерируемый `search_vector` (русский), проверка «встреча только со временем».
 - F-08: архитектурный тест границы слоя функций (`tests/test_layer_boundary.py`) — `app/services` не импортирует `aiogram`, `fastapi`, `starlette`, `app.bot`, `app.web` ни напрямую, ни транзитивно.
