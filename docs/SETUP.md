@@ -56,7 +56,14 @@ alembic upgrade head
 python -m app.main --polling
 ```
 
-Тесты и проверки. Тестам с БД нужен запущенный Docker: они сами поднимают одноразовый `postgres:16-alpine`. Вместо этого можно указать свою тестовую базу: `TEST_DATABASE_URL=postgresql+asyncpg://...`.
+Тесты и проверки. Тестам с БД нужна PostgreSQL. Рекомендуемый способ — постоянная тестовая база `db-test` из `docker-compose.yml` (профиль `test`): данные в памяти, порт только на `127.0.0.1:5433`, образ не скачивается (`pull_policy: never`). Тесты очищают и откатывают эту базу, поэтому `TEST_DATABASE_URL` никогда не должен указывать на рабочую базу.
+
+```bash
+docker compose --profile test up -d --wait db-test   # один раз; переживает перезапуск Docker
+export TEST_DATABASE_URL=postgresql+asyncpg://test:test@127.0.0.1:5433/test  # pragma: allowlist secret
+```
+
+`pytest` не читает `.env`, поэтому переменную нужно экспортировать в оболочке (или добавить строку `export` в `~/.bashrc`). Без `TEST_DATABASE_URL` тесты сами поднимают одноразовый контейнер через testcontainers — медленнее, и после простоя Docker Desktop прогон может зависнуть (см. PROJECT_STATE).
 
 ```bash
 pytest

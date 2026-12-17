@@ -23,5 +23,27 @@ services:
     restart: unless-stopped
     # No "ports": PostgreSQL is reachable only inside the Docker network.
 
+  # Throwaway database for pytest (TEST_DATABASE_URL), started only with
+  # `--profile test`. Data lives in memory; tests wipe it, so never point
+  # it at real data.
+  db-test:
+    image: postgres:16-alpine
+    pull_policy: never
+    profiles: ["test"]
+    environment:
+      POSTGRES_USER: test
+      POSTGRES_PASSWORD: test  # pragma: allowlist secret (local test DB only)
+      POSTGRES_DB: test
+    ports:
+      - "127.0.0.1:5433:5432"
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U test -d test"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    restart: unless-stopped
+
 volumes:
   pgdata:
