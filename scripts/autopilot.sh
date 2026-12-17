@@ -74,6 +74,12 @@ run_claude() {
   jq -r 'select(.type == "result") | .session_id' "$log" 2>/dev/null | tail -n1
 }
 
+# Prints the error of the last Claude turn in the log, if that turn failed.
+last_error() {
+  jq -rs 'map(select(.type == "result")) | last // {} |
+    if .is_error then (.result // .subtype // "unknown error") else empty end' "$1" 2>/dev/null
+}
+
 feature_prompt() {
   local f=$1
   cat <<EOF
@@ -109,12 +115,18 @@ next_feature() {
 }
 
 do_feature() {
-  local f=$1 log=$LOGS/$f-$(date +%Y%m%d-%H%M%S).jsonl sid answer choice
+  local f=$1 log=$LOGS/$f-$(date +%Y%m%d-%H%M%S).jsonl sid answer choice err
   rm -f "$QUESTION"
   say "${c_bold}=== $f: новая сессия ===${c_off}"
   sid=$(run_claude "$(feature_prompt "$f")" "$log")
 
   while :; do
+    err=$(last_error "$log")
+    if [ -n "$err" ]; then
+      say "${c_red}Claude завершился с ошибкой: $err${c_off}"
+      say "Лог: $log${sid:+ | продолжить вручную: claude --resume $sid}"
+      exit 1
+    fi
     if [ -z "$sid" ]; then
       say "${c_red}Не удалось получить id сессии. Лог: $log${c_off}"
       return 1
@@ -127,7 +139,7 @@ do_feature() {
       say ""
       answer=$(ask_owner "Ваш ответ (или 'стоп' — прервать автопилот):")
       rm -f "$QUESTION"
-      case "${answer%$'\n'}" in
+      case "${answer,,}" in
         стоп|stop|q) say "Остановлено. Продолжить сессию вручную: claude --resume $sid"; exit 1 ;;
       esac
       sid=$(run_claude "Ответ владельца:
@@ -149,7 +161,7 @@ $answer
     fi
     say "Лог: $log | сессия: $sid"
     choice=$(ask_owner "Что делать? 'дальше' — пусть агент доделает, 'стоп' — прервать, или напишите указание агенту:")
-    case "${choice%$'\n'}" in
+    case "${choice,,}" in
       стоп|stop|q) say "Остановлено. Продолжить вручную: claude --resume $sid"; exit 1 ;;
       дальше|continue|c) choice="Фича $f не закрыта или тесты красные. Разберись и доведи до конца." ;;
     esac
@@ -161,6 +173,11 @@ $choice
 
 command -v claude >/dev/null || { say "Не найден claude CLI"; exit 1; }
 command -v jq >/dev/null || { say "Не найден jq"; exit 1; }
+
+if ! claude auth status 2>/dev/null | jq -e '.loggedIn' >/dev/null; then
+  say "${c_red}CLI claude не авторизован. Выполните: claude auth login (или claude, затем /login)${c_off}"
+  exit 1
+fi
 
 if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   say "${c_red}Рабочее дерево не чистое — закоммитьте или уберите изменения перед автопилотом.${c_off}"
