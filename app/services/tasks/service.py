@@ -84,6 +84,24 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
 
 
+async def complete_task(uow: UnitOfWork, task_id: int) -> Result:
+    """Mark the user's task done; completing a done task again changes nothing."""
+    task = await uow.tasks.get_active(task_id) if 0 < task_id <= TASK_ID_MAX else None
+    if task is None:
+        raise NotFound(f"task {task_id}")
+    noun = "Встреча" if task.kind == TaskKind.MEETING else "Задача"
+    if task.status == TaskStatus.DONE:
+        return Result(ok=True, message=f"{noun} уже выполнена", entity_ids=[task.id])
+    before = await uow.snapshot(task)
+    now = uow.clock.now()
+    task.status = TaskStatus.DONE
+    task.completed_at = now
+    task.updated_at = now
+    log_id = await uow.record("complete_task", task, before=before)
+    message = "Встреча выполнена" if task.kind == TaskKind.MEETING else "Задача выполнена"
+    return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
 def _check_due_range(due_at: datetime, now: datetime) -> None:
     earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
     latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
