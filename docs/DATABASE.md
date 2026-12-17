@@ -2,7 +2,7 @@
 
 PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
 
-> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`) созданы. `recipients`, `scheduled_events`, `dialog_messages` — проект. После изменения схемы этот файл обновляется.
+> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя) созданы. `recipients`, `scheduled_events`, `dialog_messages` — проект. После изменения схемы этот файл обновляется.
 >
 > Во всех таблицах схемы задач `user_id` — `bigint NOT NULL FK → users ON DELETE CASCADE`. Перечисления — нативные типы PostgreSQL, в коде — `StrEnum` в `app/db/models.py`.
 
@@ -99,7 +99,7 @@ erDiagram
 | `notion_page_id` | `text` | |
 | `created_at`, `updated_at` | `timestamptz` | |
 
-Уникальность: `(user_id, lower(name))` — индекс `uq_projects_user_lower_name`.
+Уникальность: `(user_id, lower(name))` — индекс `uq_projects_user_lower_name`; `(id, user_id)` — цель составных внешних ключей.
 
 ### tasks
 
@@ -111,12 +111,12 @@ erDiagram
 | `description` | `text` | Исходный текст или расшифровка |
 | `status` | `task_status` default `todo` | |
 | `priority` | `task_priority` default `medium` | |
-| `kind` | `task_kind` default `task` | `meeting` требует `due_has_time = true` (CHECK `meeting_has_time`) |
+| `kind` | `task_kind` default `task` | `meeting` требует `due_at` и `due_has_time = true` (CHECK `meeting_has_time`) |
 | `due_at` | `timestamptz` | Для даты без времени — конец дня в TZ пользователя |
-| `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени |
+| `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени; `true` только при заданном `due_at` (CHECK `due_time_needs_date`) |
 | `category_id` | `int` NOT NULL FK → categories | Ровно одна |
 | `recurrence_rule` | `text` | RRULE (RFC 5545): `FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,WE`, `FREQ=MONTHLY;BYMONTHDAY=15` |
-| `recurrence_parent_id` | `bigint` FK → tasks ON DELETE SET NULL | Предыдущий экземпляр повтора |
+| `recurrence_parent_id` | `bigint`, FK `(recurrence_parent_id, user_id)` → tasks `(id, user_id)` ON DELETE SET NULL (`recurrence_parent_id`) | Предыдущий экземпляр повтора того же пользователя |
 | `source` | `task_source` default `text` | |
 | `source_ref` | `text` | Ссылка/описание источника пересылки |
 | `created_at` | `timestamptz` default `now()` | |
@@ -128,6 +128,7 @@ erDiagram
 
 Индексы:
 
+- `UNIQUE (id, user_id)` — цель составных внешних ключей ([ADR-012](DECISIONS.md#adr-012-связи-между-записями-только-в-пределах-одного-пользователя))
 - `GIN (search_vector)`
 - `(user_id, status, due_at) WHERE archived_at IS NULL`
 - `(user_id, updated_at)` — для синхронизации
@@ -139,10 +140,11 @@ erDiagram
 
 | Колонка | Тип |
 | --- | --- |
-| `task_id` | `bigint` FK → tasks ON DELETE CASCADE |
-| `project_id` | `bigint` FK → projects ON DELETE CASCADE |
+| `task_id` | `bigint`, FK `(task_id, user_id)` → tasks `(id, user_id)` ON DELETE CASCADE |
+| `project_id` | `bigint`, FK `(project_id, user_id)` → projects `(id, user_id)` ON DELETE CASCADE |
+| `user_id` | `bigint` NOT NULL; если не передан, заполняется триггером `task_projects_fill_user_id` из задачи |
 
-PK: `(task_id, project_id)`.
+PK: `(task_id, project_id)`. Составные ключи не дают связать задачу с проектом другого пользователя.
 
 ### reminders
 
@@ -150,7 +152,7 @@ PK: `(task_id, project_id)`.
 | --- | --- | --- |
 | `id` | `bigserial` PK | |
 | `user_id` | `bigint` NOT NULL | |
-| `task_id` | `bigint` NOT NULL FK → tasks ON DELETE CASCADE | |
+| `task_id` | `bigint` NOT NULL, FK `(task_id, user_id)` → tasks `(id, user_id)` ON DELETE CASCADE | Пользователь напоминания совпадает с пользователем задачи |
 | `remind_at` | `timestamptz` NOT NULL | |
 | `is_explicit` | `boolean` default `false` | `true` — пользователь сказал «напомни…», перекрывает правила |
 | `sent_at` | `timestamptz` | |

@@ -39,6 +39,8 @@
 
 - 2026-12-17 — F-09: миграция `0003` и модели схемы задач (`tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`). Перечисления — нативные enum PostgreSQL и `StrEnum` в `app/db/models.py`. `user_id` во всех новых таблицах — FK на `users` с `ON DELETE CASCADE`. В базе есть CHECK «встреча только с точным временем» и генерируемый `search_vector` на русской морфологии. Тесты — `tests/test_task_schema.py`. Ручная сверка autogenerate: модели и миграции совпадают.
 
+- 2026-12-17 — Ревью F-09, миграция `0004`: CHECK «нет времени без даты» и «встреча только с датой и временем»; составные внешние ключи `(id, user_id)` для `task_projects`, `reminders`, `recurrence_parent_id` — связь с записью чужого пользователя отклоняет база ([ADR-012](DECISIONS.md#adr-012-связи-между-записями-только-в-пределах-одного-пользователя)). В `task_projects` добавлен `user_id`, триггер заполняет его из задачи. Тесты — `tests/test_task_integrity.py`.
+
 ## В работе
 
 Ничего.
