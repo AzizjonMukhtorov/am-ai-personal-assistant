@@ -12,8 +12,8 @@ from app.services.uow import UnitOfWork
 
 async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     """Create a task or meeting linked to the given projects."""
+    now = uow.clock.now()
     if data.due_at is not None:
-        now = uow.clock.now()
         earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
         latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
         if not earliest <= data.due_at <= latest:
@@ -33,6 +33,8 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
         recurrence_rule=data.recurrence_rule,
         source=data.source,
         source_ref=data.source_ref,
+        created_at=now,
+        updated_at=now,
     )
     uow.tasks.add(task)
     await uow.tasks.link_projects(task, [project.id for project in projects])
@@ -43,13 +45,12 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
 
 async def _load_projects(uow: UnitOfWork, project_ids: list[int]) -> list[Project]:
     """The user's projects in the given order, duplicates dropped."""
-    projects = []
-    for project_id in dict.fromkeys(project_ids):
-        project = await uow.projects.get(project_id)
-        if project is None:
-            raise InvalidInput(f"unknown project {project_id}")
-        projects.append(project)
-    return projects
+    wanted = list(dict.fromkeys(project_ids))
+    found = {project.id: project for project in await uow.projects.get_many(wanted)}
+    missing = [project_id for project_id in wanted if project_id not in found]
+    if missing:
+        raise InvalidInput(f"unknown projects {missing}")
+    return [found[project_id] for project_id in wanted]
 
 
 async def _resolve_category(
