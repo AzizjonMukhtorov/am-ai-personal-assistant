@@ -1,11 +1,13 @@
 """Task scenarios. The entry point commits; see ADR-011."""
 
 from datetime import datetime, timedelta
+from typing import Any
 
 from app.config import DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
 from app.db.models import Project, Task, TaskKind, TaskStatus
 from app.services.errors import InvalidInput, NotFound
-from app.services.results import Result
+from app.services.pending.service import create_pending, register_tool
+from app.services.results import PendingAction, Result
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.uow import UnitOfWork
 
@@ -100,6 +102,40 @@ async def complete_task(uow: UnitOfWork, task_id: int) -> Result:
     log_id = await uow.record("complete_task", task, before=before)
     message = "Встреча выполнена" if task.kind == TaskKind.MEETING else "Задача выполнена"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+async def delete_task(uow: UnitOfWork, task_id: int) -> PendingAction:
+    """Ask to archive the user's task; nothing changes until the action is confirmed."""
+    task = await _active_task(uow, task_id)
+    noun = "встречу" if task.kind == TaskKind.MEETING else "задачу"
+    return await create_pending(
+        uow, "delete_task", {"task_id": task.id}, summary=f"Удалить {noun} «{task.title}»?"
+    )
+
+
+async def _archive_task(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
+    """Pending executor: soft delete. Arguments are checked again, the task may have changed."""
+    task_id = arguments.get("task_id")
+    if not isinstance(task_id, int) or isinstance(task_id, bool):
+        raise InvalidInput("task_id must be an integer")
+    task = await _active_task(uow, task_id)
+    before = await uow.snapshot(task)
+    now = uow.clock.now()
+    task.archived_at = now
+    task.updated_at = now
+    log_id = await uow.record("delete_task", task, before=before)
+    message = "Встреча удалена" if task.kind == TaskKind.MEETING else "Задача удалена"
+    return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+register_tool("delete_task", _archive_task)
+
+
+async def _active_task(uow: UnitOfWork, task_id: int) -> Task:
+    task = await uow.tasks.get_active(task_id) if 0 < task_id <= TASK_ID_MAX else None
+    if task is None:
+        raise NotFound(f"task {task_id}")
+    return task
 
 
 def _check_due_range(due_at: datetime, now: datetime) -> None:
