@@ -10,6 +10,8 @@ def create_dispatcher(
     *, owner_telegram_id: int, session_factory: async_sessionmaker[AsyncSession]
 ) -> Dispatcher:
     dispatcher = Dispatcher()
+    # Handlers receive it as an argument; routers are included by the application assembly.
+    dispatcher.workflow_data["session_factory"] = session_factory
     # Order matters: strangers are stopped before anything touches the database.
     dispatcher.update.outer_middleware(OwnerOnlyMiddleware(owner_telegram_id))
     dispatcher.update.outer_middleware(UserMiddleware(session_factory))

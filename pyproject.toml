@@ -54,6 +54,8 @@ files = ["app"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# Lets tests import helpers from each other (`from tests.test_whitelist import ...`).
+pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 addopts = "-ra"
