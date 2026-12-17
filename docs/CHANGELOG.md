@@ -19,6 +19,7 @@
 
 ### Added
 
+- F-13: сервис `complete_task(uow, task_id)` — ставит `done` и `completed_at`, пишет `action_log` и `notion_outbox`; повторный вызов ничего не меняет (без записи в журнал); чужая, несуществующая или архивная задача — `NotFound`.
 - F-12: сервис `update_task(uow, task_id, UpdateTaskData)` — меняет только переданные поля, `null` очищает необязательные, `project_ids` заменяет связи; итог проверяется вместе с текущими значениями задачи; `status = done` ставит `completed_at` один раз, уход из `done` его очищает; чужая, несуществующая или архивная задача — `NotFound`. Новое: `uow.snapshot()`, `TaskRepository.get_active` (с блокировкой строки), `project_ids`, `replace_projects`.
 
 ### Changed

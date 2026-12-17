@@ -108,6 +108,8 @@ class Ambiguous(BaseModel):
 
 Ставит `status = done`, `completed_at = now()`. Для повторяющейся задачи создаёт следующий экземпляр по `recurrence_rule`.
 
+Сейчас (F-13) принимает только ID задачи; поиск по `query` — F-35, повторы — F-38. `completed_at` и `updated_at` — из `uow.clock`. Пишется `action_log` (`complete_task`) и `notion_outbox`. Если задача уже выполнена, ничего не меняется: `Result(ok=True, message="Задача уже выполнена", action_log_id=None)`. Чужая, несуществующая или архивная задача → `NotFound`. `Result.message` — «Задача выполнена» / «Встреча выполнена».
+
 ### `delete_task`
 
 | Аргумент | Тип |

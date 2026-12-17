@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач», 4 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task` (F-01 – F-12) |
+| Этап | MVP — M1 «Ядро задач», 5 / 11 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task` (F-01 – F-13) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-13 `complete_task` — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-14 «Подтверждения» — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -51,6 +51,8 @@
 
 - 2026-12-17 — F-12: `update_task(uow, task_id, UpdateTaskData)`. Меняются только переданные поля (`model_fields_set`), `null` очищает необязательные, у обязательных запрещён схемой. Итог проверяется вместе с текущими значениями задачи (встреча только с датой и временем); очистка `due_at` сбрасывает `due_has_time`. Чужая, несуществующая, архивная задача и ID вне `BIGINT` → `NotFound`. `updated_at` — из `uow.clock`. Новое: `uow.snapshot()` (снимок с `project_ids`, им же пользуется `record`), `TaskRepository.get_active` (`SELECT … FOR UPDATE`), `project_ids`, `replace_projects`. Тесты — `tests/test_update_task.py`.
 
+- 2026-12-17 — F-13: `complete_task(uow, task_id)` — `status = done`, `completed_at` и `updated_at` из `uow.clock`, запись в `action_log` и `notion_outbox`. Повторное выполнение ничего не меняет: `Result(ok=True)` «уже выполнена», без записи в журнал (`action_log_id=None`) и без новой отправки в Notion. Чужая, несуществующая, архивная задача и ID вне `BIGINT` → `NotFound`. Повторы по RRULE — F-38. Тесты — `tests/test_complete_task.py`.
+
 ## В работе
 
 Ничего.
@@ -86,5 +88,5 @@
 
 ## Заметки для следующей сессии
 
-- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-13 `complete_task`. Правило `completed_at` уже есть в `update_task` — `complete_task` может переиспользовать его и добавить повторы (RRULE — F-38). `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-14 «Подтверждения». Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).
