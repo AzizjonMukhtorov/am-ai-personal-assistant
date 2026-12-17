@@ -19,6 +19,12 @@
 
 ### Added
 
+- F-12: сервис `update_task(uow, task_id, UpdateTaskData)` — меняет только переданные поля, `null` очищает необязательные, `project_ids` заменяет связи; итог проверяется вместе с текущими значениями задачи; `status = done` ставит `completed_at` один раз, уход из `done` его очищает; чужая, несуществующая или архивная задача — `NotFound`. Новое: `uow.snapshot()`, `TaskRepository.get_active` (с блокировкой строки), `project_ids`, `replace_projects`.
+
+### Changed
+
+- Снимки задачи в `action_log` (`before`/`after`) содержат `project_ids` — для отмены связей с проектами ([ADR-013](DECISIONS.md#adr-013-проекты-задачи-в-снимке-action_log)). Касается и `create_task`.
+
 - F-11: сервис `create_task(uow, CreateTaskData)` (`app/services/tasks/service.py`, `schemas.py`) — задача или встреча с проектами; встреча без даты и времени и naive-даты отклоняются схемой, дата дальше года назад или пяти лет вперёд, чужие или несуществующие категории и проекты — `InvalidInput`; категория по умолчанию берётся из первого проекта, у которого она задана. Добавлены `uow.categories` (системные и свои категории) и `TaskRepository.link_projects`.
 - F-10: слой сервисов — `UnitOfWork` (`app/services/uow.py`: одна транзакция на действие, репозитории `tasks`/`projects` с фильтром по `user_id`, `record()` пишет `action_log` и `notion_outbox` вместе с изменением), `clock.py` (`SystemClock`, `FixedClock`), `results.py` (`Result`, `PendingAction`, `Ambiguous`), `errors.py` (`NotFound`, `InvalidInput`, `ConfirmationRequired`).
 - F-09: схема задач — миграция `0003` и модели `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; перечисления PostgreSQL, генерируемый `search_vector` (русский), проверка «встреча только со временем».

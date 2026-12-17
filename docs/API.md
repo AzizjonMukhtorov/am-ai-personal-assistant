@@ -90,6 +90,16 @@ class Ambiguous(BaseModel):
 
 Массовые изменения (> 5 задач) → `PendingAction`.
 
+**Вызов по ID (F-12):** `update_task(uow, task_id, UpdateTaskData) -> Result`. Поиск по `{query}` и `Ambiguous` — в M2.
+
+| Поле `UpdateTaskData` | Примечание |
+| --- | --- |
+| `title`, `due_has_time`, `kind`, `priority`, `category_id`, `status` | `null` запрещён |
+| `description`, `due_at`, `recurrence_rule` | `null` или пустая строка очищает поле |
+| `project_ids` | Заменяет набор проектов целиком; `[]` отвязывает все. Категория при этом не меняется |
+
+Меняются только переданные поля; пустой набор, лишние поля (`source`, `user_id`, `completed_at`, `archived_at` …) и naive-даты отклоняет схема (`ValidationError`). Сервис проверяет итог вместе с текущими значениями задачи (`InvalidInput`): встреча только с датой и временем, `due_has_time` только с датой, новая `due_at` — в окне «год назад — 5 лет вперёд», категория и проекты — свои или системные. Очистка `due_at` сбрасывает и `due_has_time`. `status = done` ставит `completed_at = clock.now()`, если он пуст; другой статус очищает `completed_at`. Повторы по RRULE создаёт только `complete_task`. Чужая, несуществующая или архивная задача → `NotFound`, ничего не меняется. `updated_at` — из `uow.clock`. Пишется `action_log` (`update_task`, `before` — снимок до изменения, с `project_ids`) и `notion_outbox` (`upsert`). `Result.message` — «Задача изменена» / «Встреча изменена».
+
 ### `complete_task`
 
 | Аргумент | Тип |

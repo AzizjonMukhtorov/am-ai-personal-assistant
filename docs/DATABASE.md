@@ -207,7 +207,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `action` | `text` | `create_task`, `update_task`, … |
 | `entity_type` | `text` | `task`, `project`, `settings`, … |
 | `entity_id` | `bigint` | |
-| `before` | `jsonb` | Снимок для отмены |
+| `before` | `jsonb` | Снимок для отмены. Снимок задачи — все колонки, кроме `search_vector`, плюс `project_ids` (по возрастанию) |
 | `after` | `jsonb` | |
 | `origin` | `text` | `telegram`, `notion`, `scheduler` |
 | `undone_at` | `timestamptz` | |
