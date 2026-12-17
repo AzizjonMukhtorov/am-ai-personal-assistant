@@ -8,16 +8,16 @@
 
 ### M0. Каркас репозитория
 
-- [ ] Git-репозиторий и удалённый репозиторий на GitHub (все этапы идут по порядку TDD из [CONVENTIONS.md](CONVENTIONS.md#порядок-работы-tdd))
-- [ ] `pyproject.toml` (Python 3.12+), ruff, mypy, pytest
-- [ ] Структура `app/` по [ARCHITECTURE.md](ARCHITECTURE.md)
-- [ ] `config.py` на pydantic-settings, `.env.example`
-- [ ] `Dockerfile`, `docker-compose.yml` (app + postgres)
-- [ ] `.gitignore`, pre-commit с проверкой секретов (gitleaks или detect-secrets)
-- [ ] Alembic, первая миграция: `users`, `user_settings`, `categories` с 10 категориями
-- [ ] FastAPI: `POST /telegram/webhook` с проверкой секретного токена, `GET /health`
-- [ ] aiogram: middleware белого списка, ответ «бот закрыт» чужим
-- [ ] Структурированное логирование без секретов
+- [x] Git-репозиторий и удалённый репозиторий на GitHub (все этапы идут по порядку TDD из [CONVENTIONS.md](CONVENTIONS.md#порядок-работы-tdd))
+- [x] `pyproject.toml` (Python 3.12+), ruff, mypy, pytest
+- [x] Структура `app/` по [ARCHITECTURE.md](ARCHITECTURE.md)
+- [x] `config.py` на pydantic-settings, `.env.example`
+- [x] `Dockerfile`, `docker-compose.yml` (app + postgres)
+- [x] `.gitignore`, pre-commit с проверкой секретов (gitleaks или detect-secrets)
+- [x] Alembic, первая миграция: `users`, `user_settings`, `categories` с 10 категориями
+- [x] FastAPI: `POST /telegram/webhook` с проверкой секретного токена, `GET /health`
+- [x] aiogram: middleware белого списка, ответ «бот закрыт» чужим
+- [x] Структурированное логирование без секретов
 
 ### M1. Ядро задач (без ИИ)
 

@@ -17,6 +17,7 @@
 
 ### Added
 
+- F-08: архитектурный тест границы слоя функций (`tests/test_layer_boundary.py`) — `app/services` не импортирует `aiogram`, `fastapi`, `starlette`, `app.bot`, `app.web` ни напрямую, ни транзитивно.
 - F-07: белый список владельца и загрузка пользователя из БД — middleware aiogram (`app/bot/middlewares.py`, `app/bot/dispatcher.py`).
 - F-06: HTTP-эндпоинты `GET /health` и `POST /telegram/webhook` с проверкой секретного заголовка (`app/web.py`).
 - F-05: структурированные JSON-логи (`app/log.py`) с маскировкой секретов, включая трассировки исключений.
