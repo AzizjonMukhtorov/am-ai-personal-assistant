@@ -19,6 +19,7 @@
 
 ### Added
 
+- F-17: сервис `undo(uow, action_log_id)` в `app/services/undo/` — отмена создания архивирует задачу, отмена изменения, выполнения и удаления восстанавливает снимок `before` (поля и проекты), ставит `undone_at` и запись в `notion_outbox`. Повторная отмена ничего не делает, чужая или несуществующая запись — `NotFound`. Новое: `uow.action_log`, `ActionLogRepository`, `TaskRepository.get_for_update`.
 - F-16: сервис `update_tasks(uow, task_ids, UpdateTaskData)` — одно изменение для нескольких задач: до 5 задач выполняется сразу, больше (`BULK_CONFIRM_THRESHOLD`) — возвращает `PendingAction`, исполнитель `update_tasks` применяет изменение ко всем в одной транзакции. Чужая или архивная задача отменяет всю пачку (`NotFound`).
 - F-15: сервис `delete_task(uow, task_id)` — возвращает `PendingAction`, задачу не меняет; после подтверждения исполнитель `delete_task` мягко архивирует её (`archived_at`), пишет `action_log` и `notion_outbox`. Архивная задача не находится обычными операциями.
 - F-14: сервис подтверждений `app/services/pending/` — `create_pending`, `confirm_pending`, `reject_pending`, реестр исполнителей `register_tool`. Действие выполняется один раз, просроченное (`PENDING_TTL_MINUTES = 15`) не выполняется (`PendingExpired`), отклонённое удаляется, чужое — `NotFound`. Новое: `uow.pending`, `PendingRepository`.

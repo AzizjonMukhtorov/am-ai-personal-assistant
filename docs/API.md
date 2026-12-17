@@ -188,7 +188,7 @@ class Ambiguous(BaseModel):
 | `get_or_create_user(telegram_id)` | Бот (каждый апдейт владельца) | Найти пользователя или создать с настройками по умолчанию |
 | `list_categories(user_id)` | Контекст ИИ, `/settings` | Системные категории и категории пользователя по порядку |
 | `confirm_pending(user_id, pending_id)` | Бот (callback) | Выполнить подтверждённое действие |
-| `undo(user_id, action_log_id)` | Бот (кнопка «Отменить») | Восстановить снимок `before` |
+| `undo(uow, action_log_id)` | Бот (кнопка «Отменить») | Восстановить снимок `before`; создание — архивировать; повтор ничего не делает; чужая запись — `NotFound` |
 | `add_recipient(user_id, name, username?, aliases?)` | Бот (пересылка, фраза «добавь…») | Пополнить справочник |
 | `build_ai_context(user_id)` | Бот | Дата, TZ, проекты с псевдонимами, категории, получатели, история |
 | `morning_briefing(user_id)` / `evening_briefing(user_id)` | Планировщик | Тексты брифингов |
