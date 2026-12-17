@@ -12,10 +12,12 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     SmallInteger,
     Text,
+    UniqueConstraint,
     func,
     text,
 )
@@ -121,6 +123,7 @@ class Project(Base):
     __tablename__ = "projects"
     __table_args__ = (
         Index("uq_projects_user_lower_name", "user_id", func.lower(text("name")), unique=True),
+        UniqueConstraint("id", "user_id", name="uq_projects_id_user"),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -142,7 +145,18 @@ class Project(Base):
 class Task(Base):
     __tablename__ = "tasks"
     __table_args__ = (
-        CheckConstraint("kind <> 'meeting' OR due_has_time", name="meeting_has_time"),
+        CheckConstraint(
+            "kind <> 'meeting' OR (due_at IS NOT NULL AND due_has_time)", name="meeting_has_time"
+        ),
+        CheckConstraint("NOT due_has_time OR due_at IS NOT NULL", name="due_time_needs_date"),
+        UniqueConstraint("id", "user_id", name="uq_tasks_id_user"),
+        # Composite keys keep links within one user; see ADR-012.
+        ForeignKeyConstraint(
+            ["recurrence_parent_id", "user_id"],
+            ["tasks.id", "tasks.user_id"],
+            name="fk_tasks_recurrence_parent",
+            ondelete="SET NULL (recurrence_parent_id)",
+        ),
         Index("ix_tasks_search_vector", "search_vector", postgresql_using="gin"),
         Index(
             "ix_tasks_user_status_due",
@@ -179,9 +193,7 @@ class Task(Base):
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
     # RFC 5545 RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE.
     recurrence_rule: Mapped[str | None] = mapped_column(Text)
-    recurrence_parent_id: Mapped[int | None] = mapped_column(
-        BigInteger, ForeignKey("tasks.id", ondelete="SET NULL")
-    )
+    recurrence_parent_id: Mapped[int | None] = mapped_column(BigInteger)
     source: Mapped[TaskSource] = mapped_column(
         pg_enum(TaskSource, "task_source"), server_default=TaskSource.TEXT.value
     )
@@ -204,24 +216,42 @@ class Task(Base):
 
 class TaskProject(Base):
     __tablename__ = "task_projects"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["task_id", "user_id"],
+            ["tasks.id", "tasks.user_id"],
+            name="fk_task_projects_task",
+            ondelete="CASCADE",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "user_id"],
+            ["projects.id", "projects.user_id"],
+            name="fk_task_projects_project",
+            ondelete="CASCADE",
+        ),
+    )
 
-    task_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
-    )
-    project_id: Mapped[int] = mapped_column(
-        BigInteger, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
-    )
+    task_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    project_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # Filled from the task by a trigger when omitted (migration 0004).
+    user_id: Mapped[int] = mapped_column(BigInteger)
 
 
 class Reminder(Base):
     __tablename__ = "reminders"
     __table_args__ = (
         Index("ix_reminders_due", "remind_at", postgresql_where=text("sent_at IS NULL")),
+        ForeignKeyConstraint(
+            ["task_id", "user_id"],
+            ["tasks.id", "tasks.user_id"],
+            name="fk_reminders_task",
+            ondelete="CASCADE",
+        ),
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
-    task_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"))
+    task_id: Mapped[int] = mapped_column(BigInteger)
     remind_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # True when the user asked explicitly ("напомни..."); overrides reminder rules.
     is_explicit: Mapped[bool] = mapped_column(server_default=text("false"))
