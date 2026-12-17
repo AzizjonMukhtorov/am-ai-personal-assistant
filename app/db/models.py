@@ -1,13 +1,73 @@
 """SQLAlchemy models. Schema reference: docs/DATABASE.md."""
 
+import uuid
 from datetime import datetime, time
+from enum import StrEnum
+from typing import Any
 
-from sqlalchemy import BigInteger, DateTime, ForeignKey, SmallInteger, Text, func, text
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    Computed,
+    DateTime,
+    Enum,
+    ForeignKey,
+    Index,
+    Integer,
+    SmallInteger,
+    Text,
+    func,
+    text,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB, TSVECTOR, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
 class Base(DeclarativeBase):
     pass
+
+
+class TaskStatus(StrEnum):
+    TODO = "todo"
+    IN_PROGRESS = "in_progress"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
+class TaskPriority(StrEnum):
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class TaskKind(StrEnum):
+    TASK = "task"
+    MEETING = "meeting"
+
+
+class TaskSource(StrEnum):
+    TEXT = "text"
+    VOICE = "voice"
+    FORWARDED = "forwarded"
+
+
+class ProjectStatus(StrEnum):
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+
+
+def pg_enum(enum: type[StrEnum], name: str) -> Enum:
+    """Native PostgreSQL enum stored by value; the type is created by migrations."""
+    return Enum(
+        enum,
+        name=name,
+        values_callable=lambda members: [member.value for member in members],
+        create_type=False,
+    )
+
+
+def user_fk() -> ForeignKey:
+    return ForeignKey("users.id", ondelete="CASCADE")
 
 
 class User(Base):
@@ -55,3 +115,162 @@ class Category(Base):
     name: Mapped[str] = mapped_column(Text)
     description: Mapped[str | None] = mapped_column(Text)
     sort_order: Mapped[int] = mapped_column(server_default=text("0"))
+
+
+class Project(Base):
+    __tablename__ = "projects"
+    __table_args__ = (
+        Index("uq_projects_user_lower_name", "user_id", func.lower(text("name")), unique=True),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    name: Mapped[str] = mapped_column(Text)
+    aliases: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    default_category_id: Mapped[int | None] = mapped_column(ForeignKey("categories.id"))
+    status: Mapped[ProjectStatus] = mapped_column(
+        pg_enum(ProjectStatus, "project_status"), server_default=ProjectStatus.ACTIVE.value
+    )
+    description: Mapped[str | None] = mapped_column(Text)
+    notion_page_id: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class Task(Base):
+    __tablename__ = "tasks"
+    __table_args__ = (
+        CheckConstraint("kind <> 'meeting' OR due_has_time", name="meeting_has_time"),
+        Index("ix_tasks_search_vector", "search_vector", postgresql_using="gin"),
+        Index(
+            "ix_tasks_user_status_due",
+            "user_id",
+            "status",
+            "due_at",
+            postgresql_where=text("archived_at IS NULL"),
+        ),
+        Index("ix_tasks_user_updated", "user_id", "updated_at"),
+        Index(
+            "uq_tasks_notion_page_id",
+            "notion_page_id",
+            unique=True,
+            postgresql_where=text("notion_page_id IS NOT NULL"),
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    title: Mapped[str] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    status: Mapped[TaskStatus] = mapped_column(
+        pg_enum(TaskStatus, "task_status"), server_default=TaskStatus.TODO.value
+    )
+    priority: Mapped[TaskPriority] = mapped_column(
+        pg_enum(TaskPriority, "task_priority"), server_default=TaskPriority.MEDIUM.value
+    )
+    kind: Mapped[TaskKind] = mapped_column(
+        pg_enum(TaskKind, "task_kind"), server_default=TaskKind.TASK.value
+    )
+    # A date without a time is stored as the end of that day in the user's TZ.
+    due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    due_has_time: Mapped[bool] = mapped_column(server_default=text("false"))
+    category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
+    # RFC 5545 RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE.
+    recurrence_rule: Mapped[str | None] = mapped_column(Text)
+    recurrence_parent_id: Mapped[int | None] = mapped_column(
+        BigInteger, ForeignKey("tasks.id", ondelete="SET NULL")
+    )
+    source: Mapped[TaskSource] = mapped_column(
+        pg_enum(TaskSource, "task_source"), server_default=TaskSource.TEXT.value
+    )
+    source_ref: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    notion_page_id: Mapped[str | None] = mapped_column(Text)
+    search_vector: Mapped[str] = mapped_column(
+        TSVECTOR,
+        Computed(
+            "to_tsvector('russian'::regconfig, title || ' ' || coalesce(description, ''))",
+            persisted=True,
+        ),
+    )
+
+
+class TaskProject(Base):
+    __tablename__ = "task_projects"
+
+    task_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"), primary_key=True
+    )
+    project_id: Mapped[int] = mapped_column(
+        BigInteger, ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+
+
+class Reminder(Base):
+    __tablename__ = "reminders"
+    __table_args__ = (
+        Index("ix_reminders_due", "remind_at", postgresql_where=text("sent_at IS NULL")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    task_id: Mapped[int] = mapped_column(BigInteger, ForeignKey("tasks.id", ondelete="CASCADE"))
+    remind_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # True when the user asked explicitly ("напомни..."); overrides reminder rules.
+    is_explicit: Mapped[bool] = mapped_column(server_default=text("false"))
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ActionLog(Base):
+    __tablename__ = "action_log"
+    __table_args__ = (Index("ix_action_log_user_created", "user_id", "created_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    action: Mapped[str] = mapped_column(Text)
+    entity_type: Mapped[str] = mapped_column(Text)
+    entity_id: Mapped[int | None] = mapped_column(BigInteger)
+    # Any: JSON snapshots of arbitrary entities.
+    before: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    after: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    origin: Mapped[str] = mapped_column(Text)
+    undone_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PendingAction(Base):
+    __tablename__ = "pending_actions"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()
+    )
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    tool_name: Mapped[str] = mapped_column(Text)
+    # Any: validated tool arguments, shape depends on tool_name.
+    arguments: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class NotionOutbox(Base):
+    __tablename__ = "notion_outbox"
+    __table_args__ = (Index("ix_notion_outbox_next_attempt", "next_attempt_at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    entity_type: Mapped[str] = mapped_column(Text)
+    entity_id: Mapped[int] = mapped_column(BigInteger)
+    operation: Mapped[str] = mapped_column(Text)
+    attempts: Mapped[int] = mapped_column(Integer, server_default=text("0"))
+    next_attempt_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    last_error: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
