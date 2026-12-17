@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач» закрыт, 11 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task`, `update_tasks`, `undo`, карточка задачи, обработка кнопок (F-01 – F-19) |
+| Этап | MVP — M1 закрыт (11 / 11); M2 «ИИ» начат, 1 / 13 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task`, `update_tasks`, `undo`, карточка задачи, обработка кнопок, ИИ-клиент (F-01 – F-20) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-20 (начало M2) — см. [PLAN.md](PLAN.md); перед ней выбрать модели Groq и Gemini и записать ADR |
+| Следующий шаг | F-21 — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -64,6 +64,7 @@
 - 2026-12-17 — F-18: `app/bot/render.py` и `keyboards.py`. `render_task_card(task, category=, timezone=, projects=())` — HTML-текст карточки: заголовок (задача/встреча), срок по-русски в часовом поясе пользователя («пятница, 18 декабря 2026, 15:00»; без времени — только дата; нет срока — «без срока»), категория, проекты, приоритет, статус (если не «к выполнению»); пользовательский текст экранируется — отправлять с `parse_mode=HTML`. `task_card_keyboard(task_id=, action_log_id=)` — «Отменить» (`undo:<action_log_id>`, только если есть что отменять) и «Изменить» (`edit:<task_id>`). Тесты — `tests/test_task_card.py`. Схема БД не менялась.
 
 - 2026-12-17 — F-19: `app/bot/handlers/callbacks.py`. Кнопки `undo:`, `done:`, `confirm:`, `reject:` вызывают `undo`, `complete_task`, `confirm_pending`, `reject_pending` в одном `UnitOfWork` (`origin="telegram"`, `user.id` из middleware) и коммитят после успеха. `NotFound` / `PendingExpired` и неверные данные кнопки — ответ на callback без вызова сервиса; префиксы `edit:`, `pick:`, `move:` и прочие игнорируются (их делают F-36 и дальше); после успеха кнопки под сообщением убираются. Роутер создаётся `create_router()` (aiogram подключает роутер только к одному родителю) — приложение при сборке должно сделать `dispatcher.include_router(create_router())`; `session_factory` берётся из `workflow_data` диспетчера. С согласия владельца в закоммиченном тесте заменено `callbacks.router` на `callbacks.create_router()`. Тесты — `tests/test_callbacks.py`. Схема БД не менялась.
+- 2026-12-17 — F-20: `app/ai/client.py` — `AIClient(groq_api_key=, gemini_api_key=, llm_model=, fallback_model=, http=httpx.AsyncClient, clock=)`, `await complete(messages, tools) -> AIReply(ok, provider, text, tool_calls[ToolCall(name, arguments)], error)`. Формат OpenAI-совместимый, одинаков для Groq и Gemini ([ADR-014](DECISIONS.md#adr-014-ии-клиент-httpx-к-openai-совместимым-эндпоинтам)). Fallback на ошибку, таймаут, не-200 и кривой ответ; обе модели недоступны — `ok=False`, без исключений; лимит 30/мин (скользящее окно, fallback не считается дважды). `httpx` — основная зависимость; модели по умолчанию в `config.py`: `llama-3.3-70b-versatile` и `gemini-2.5-flash`. Тесты — `tests/test_ai_client.py`. Клиент пока нигде не собирается (создание `httpx.AsyncClient` и `AIClient` из `Settings` — при сборке приложения / F-24).
 
 ## В работе
 
@@ -83,7 +84,7 @@
 | Ревью F-11: можно ли привязывать задачу к архивному проекту | Владелец |
 | Ревью F-11: `CreateTaskData` принимает ID и aware-даты, а ИИ присылает имена и строки — нужна вторая схема для ИИ; уточнить формулировку ADR-011 о «едином источнике» | До F-21 |
 | Ревью F-11: усилить закоммиченные тесты `tests/test_create_task.py` — точные границы окна дат, текст `Result.message`, полный снимок `action_log.after`, `outbox.next_attempt_at`. Нужно согласие владельца | Владелец |
-| Какие модели Groq и Gemini ставить по умолчанию | [DECISIONS.md](DECISIONS.md) при старте M2 |
+| Проверить, что модели по умолчанию (ADR-014) доступны на бесплатных тарифах Groq и Gemini: на вопрос о моделях владелец ответил «Да», названия выбраны мной | Владелец, перед первым запуском |
 | Библиотека разбора русских дат (свои правила + `dateparser`?) | При старте M2 |
 | Caddy или Nginx для HTTPS | При старте M7 |
 | Куда копировать зашифрованные бэкапы вне сервера | При старте M7 |
@@ -100,5 +101,5 @@
 
 ## Заметки для следующей сессии
 
-- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-20 (сначала ADR по моделям). Роутер кнопок подключать через `create_router()`. Карточку рисовать так: `render_task_card(...)` + `task_card_keyboard(...)`, `parse_mode=HTML`; название категории и проектов хендлер берёт из БД, часовой пояс — из `user_settings`. Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-21. Роутер кнопок подключать через `create_router()`. Карточку рисовать так: `render_task_card(...)` + `task_card_keyboard(...)`, `parse_mode=HTML`; название категории и проектов хендлер берёт из БД, часовой пояс — из `user_settings`. Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).

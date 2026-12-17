@@ -27,8 +27,8 @@
 | `OWNER_TELEGRAM_ID` | да | Единственный разрешённый пользователь |
 | `GROQ_API_KEY` | да | Whisper и основная LLM |
 | `GEMINI_API_KEY` | да | Запасная LLM |
-| `LLM_MODEL` | нет | Модель Groq для разбора |
-| `FALLBACK_MODEL` | нет | Модель Gemini |
+| `LLM_MODEL` | нет | Модель Groq для разбора (по умолчанию `llama-3.3-70b-versatile`) |
+| `FALLBACK_MODEL` | нет | Модель Gemini (по умолчанию `gemini-2.5-flash`) |
 | `STT_MODEL` | нет | По умолчанию `whisper-large-v3` |
 | `NOTION_TOKEN` | нет | Без него бот работает без Notion |
 | `NOTION_PARENT_PAGE_ID` | нет | Страница, где бот создаст базы |
