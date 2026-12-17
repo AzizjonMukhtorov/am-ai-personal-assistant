@@ -12,6 +12,7 @@
 
 ### Added
 
+- F-07: белый список владельца и загрузка пользователя из БД — middleware aiogram (`app/bot/middlewares.py`, `app/bot/dispatcher.py`).
 - F-06: HTTP-эндпоинты `GET /health` и `POST /telegram/webhook` с проверкой секретного заголовка (`app/web.py`).
 - F-05: структурированные JSON-логи (`app/log.py`) с маскировкой секретов, включая трассировки исключений.
 - ADR-011: архитектура слоя сервисов (Unit of Work, репозитории с `user_id`, модули по предметным областям); раздел «Устройство слоя сервисов» в `ARCHITECTURE.md`; в `PLAN.md` — F-10 «Unit of Work и общие типы».
