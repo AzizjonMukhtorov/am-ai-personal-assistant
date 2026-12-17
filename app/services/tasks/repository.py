@@ -34,6 +34,13 @@ class TaskRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_for_update(self, task_id: int) -> Task | None:
+        """The user's task, archived ones included; locked until the transaction ends."""
+        result = await self._session.execute(
+            select(Task).where(Task.id == task_id, Task.user_id == self._user_id).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
     async def project_ids(self, task_id: int) -> list[int]:
         """IDs of the task's projects, ascending."""
         result = await self._session.scalars(

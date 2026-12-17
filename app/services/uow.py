@@ -18,6 +18,7 @@ from app.services.clock import Clock, SystemClock
 from app.services.pending.repository import PendingRepository
 from app.services.projects.repository import ProjectRepository
 from app.services.tasks.repository import TaskRepository
+from app.services.undo.repository import ActionLogRepository
 
 Origin = Literal["telegram", "notion", "scheduler"]
 OutboxOperation = Literal["upsert", "archive"]
@@ -47,6 +48,7 @@ class UnitOfWork:
         self.projects = ProjectRepository(self.session, self.user_id)
         self.categories = CategoryRepository(self.session, self.user_id)
         self.pending = PendingRepository(self.session, self.user_id)
+        self.action_log = ActionLogRepository(self.session, self.user_id)
         return self
 
     async def __aexit__(
