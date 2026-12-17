@@ -18,6 +18,7 @@
 
 ### Added
 
+- F-10: слой сервисов — `UnitOfWork` (`app/services/uow.py`: одна транзакция на действие, репозитории `tasks`/`projects` с фильтром по `user_id`, `record()` пишет `action_log` и `notion_outbox` вместе с изменением), `clock.py` (`SystemClock`, `FixedClock`), `results.py` (`Result`, `PendingAction`, `Ambiguous`), `errors.py` (`NotFound`, `InvalidInput`, `ConfirmationRequired`).
 - F-09: схема задач — миграция `0003` и модели `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; перечисления PostgreSQL, генерируемый `search_vector` (русский), проверка «встреча только со временем».
 - F-08: архитектурный тест границы слоя функций (`tests/test_layer_boundary.py`) — `app/services` не импортирует `aiogram`, `fastapi`, `starlette`, `app.bot`, `app.web` ни напрямую, ни транзитивно.
 - F-07: белый список владельца и загрузка пользователя из БД — middleware aiogram (`app/bot/middlewares.py`, `app/bot/dispatcher.py`).

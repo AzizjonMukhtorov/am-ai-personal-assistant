@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач», 1 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач (F-01 – F-09) |
+| Этап | MVP — M1 «Ядро задач», 2 / 11 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work (F-01 – F-10) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-10 «Unit of Work и общие типы» — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-11 `create_task` — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -40,6 +40,8 @@
 - 2026-12-17 — F-09: миграция `0003` и модели схемы задач (`tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`). Перечисления — нативные enum PostgreSQL и `StrEnum` в `app/db/models.py`. `user_id` во всех новых таблицах — FK на `users` с `ON DELETE CASCADE`. В базе есть CHECK «встреча только с точным временем» и генерируемый `search_vector` на русской морфологии. Тесты — `tests/test_task_schema.py`. Ручная сверка autogenerate: модели и миграции совпадают.
 
 - 2026-12-17 — Ревью F-09, миграция `0004`: CHECK «нет времени без даты» и «встреча только с датой и временем»; составные внешние ключи `(id, user_id)` для `task_projects`, `reminders`, `recurrence_parent_id` — связь с записью чужого пользователя отклоняет база ([ADR-012](DECISIONS.md#adr-012-связи-между-записями-только-в-пределах-одного-пользователя)). В `task_projects` добавлен `user_id`, триггер заполняет его из задачи. Тесты — `tests/test_task_integrity.py`.
+
+- 2026-12-17 — F-10: `app/services/uow.py`, `clock.py`, `results.py`, `errors.py`, репозитории `services/tasks/repository.py` и `services/projects/repository.py`. `UnitOfWork(session_factory, user_id, origin=..., clock=...)` — асинхронный контекстный менеджер; при выходе всё незафиксированное откатывается. `uow.record(action, entity, before=...)` делает flush, пишет `action_log` (снимок «после» без `search_vector`) и `notion_outbox` с временем из `clock`, возвращает ID записи журнала. Репозиторий отказывает в `add` записи с чужим `user_id`. Тесты — `tests/test_uow.py`.
 
 ## В работе
 
@@ -72,5 +74,5 @@
 
 ## Заметки для следующей сессии
 
-- Начинать с [PLAN.md](PLAN.md): первая неотмеченная функция — F-10. До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Начинать с [PLAN.md](PLAN.md): первая неотмеченная функция — F-11. Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).

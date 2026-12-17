@@ -30,9 +30,18 @@ class PendingAction(BaseModel):
     summary: str                     # «Удалить задачу „Логотип“?»
     expires_at: datetime
 
+class TaskBrief(BaseModel):
+    id: int
+    title: str
+    status: TaskStatus
+    due_at: datetime | None = None
+    due_has_time: bool = False
+
 class Ambiguous(BaseModel):
     candidates: list[TaskBrief]      # несколько совпадений → кнопки выбора
 ```
+
+Типы реализованы в `app/services/results.py`, ошибки — в `app/services/errors.py`: `ServiceError` и наследники `NotFound`, `InvalidInput`, `ConfirmationRequired`.
 
 ## Функции для ИИ (function calling)
 
