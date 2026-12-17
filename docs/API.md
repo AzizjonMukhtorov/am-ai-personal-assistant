@@ -68,18 +68,18 @@ class Ambiguous(BaseModel):
 | Поле | Тип | По умолчанию | Проверка |
 | --- | --- | --- | --- |
 | `title` | str | — | Обрезаются пробелы, не пустая |
-| `description` | str \| None | `None` | |
+| `description` | str \| None | `None` | Пустая строка → `None` |
 | `due_at` | aware datetime \| None | `None` | Без TZ — ошибка схемы; хранится в UTC; не раньше `now − 365 дней` и не позже `now + 5×365 дней` (`DUE_MAX_PAST_DAYS`, `DUE_MAX_FUTURE_DAYS` в `config.py`), иначе `InvalidInput` |
 | `due_has_time` | bool | `false` | `true` без `due_at` — ошибка схемы |
 | `kind` | `TaskKind` | `task` | `meeting` без `due_at` и `due_has_time` — ошибка схемы |
 | `priority` | `TaskPriority` | `medium` | |
-| `category_id` | int \| None | `None` | Системная или своя категория, иначе `InvalidInput`. `None` → категория первого проекта, у которого она задана; нет такой → `InvalidInput` |
-| `project_ids` | int[] | `[]` | Только свои проекты, иначе `InvalidInput`; дубли связываются один раз |
-| `recurrence_rule` | str \| None | `None` | RRULE пока не проверяется |
+| `category_id` | int \| None | `None` | 1 … 2³¹−1, иначе ошибка схемы. Системная или своя категория, иначе `InvalidInput`. `None` → категория первого проекта, у которого она задана; нет такой → `InvalidInput` |
+| `project_ids` | int[] | `[]` | Каждый 1 … 2⁶³−1, иначе ошибка схемы. Только свои проекты, иначе `InvalidInput`; дубли связываются один раз |
+| `recurrence_rule` | str \| None | `None` | RRULE пока не проверяется; пустая строка → `None` |
 | `source` | `TaskSource` | `text` | |
-| `source_ref` | str \| None | `None` | |
+| `source_ref` | str \| None | `None` | Пустая строка → `None` |
 
-Статус новой задачи — `todo`. Пишется `action_log` (`create_task`, `before = null`) и `notion_outbox` (`upsert`). `Result.message` — «Задача создана» / «Встреча создана», `entity_ids = [id задачи]`, `action_log_id` — для кнопки «Отменить». Явные напоминания (`reminders`) в F-11 не создаются.
+Статус новой задачи — `todo`, `created_at` и `updated_at` — из `uow.clock`. Ошибки формы — `pydantic.ValidationError`, ошибки по данным пользователя — `InvalidInput`. Пишется `action_log` (`create_task`, `before = null`) и `notion_outbox` (`upsert`). `Result.message` — «Задача создана» / «Встреча создана», `entity_ids = [id задачи]`, `action_log_id` — для кнопки «Отменить». Явные напоминания (`reminders`) в F-11 не создаются.
 
 ### `update_task`
 
