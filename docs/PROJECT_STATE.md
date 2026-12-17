@@ -8,12 +8,12 @@
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 «Ядро задач», 7 / 11 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task` (F-01 – F-15) |
+| Этап | MVP — M1 «Ядро задач», 8 / 11 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task`, `update_tasks` (F-01 – F-16) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Нет |
-| Следующий шаг | F-16 «Массовые изменения» — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-17 `undo` — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -56,6 +56,8 @@
 - 2026-12-17 — F-14: `app/services/pending/` — `create_pending(uow, tool_name, arguments, summary=...)`, `confirm_pending(uow, pending_id)`, `reject_pending(uow, pending_id)`. Реестр исполнителей `EXECUTORS` / `register_tool(name, fn)`: `fn(uow, arguments) -> Result` (F-15 и F-16 регистрируют свои). TTL — `PENDING_TTL_MINUTES = 15` в `config.py`. Подтверждение выполняет действие в той же транзакции и ставит `resolved_at`; повторное — `Result(ok=True, "Действие уже выполнено")` без запуска; просроченное — `PendingExpired`; чужое, несуществующее или отклонённое — `NotFound`; сбой исполнителя оставляет запись неразрешённой. Отклонение удаляет строку (уже выполненную не трогает). `summary` в таблице не хранится — он нужен только при показе кнопки. Строка блокируется `FOR UPDATE`. Тесты — `tests/test_pending.py`. Схема БД не менялась.
 
 - 2026-12-17 — F-15: `delete_task(uow, task_id) -> PendingAction` — только запрос подтверждения, задача не трогается; чужая, несуществующая или архивная задача → `NotFound`. Исполнитель `delete_task` регистрируется в `EXECUTORS` при импорте `app/services/tasks/service.py`: при подтверждении заново проверяет задачу, ставит `archived_at` и `updated_at` из `uow.clock`, пишет `action_log` и `notion_outbox`; задача, архивированная между запросом и подтверждением → `NotFound`. Разбор `{query}` вместо `{id}` — в M2. Тесты — `tests/test_delete_task.py`.
+
+- 2026-12-17 — F-16: `update_tasks(uow, task_ids, UpdateTaskData) -> Result | PendingAction`. Дубли ID схлопываются. До `BULK_CONFIRM_THRESHOLD = 5` (в `config.py`) задач включительно — сразу, через `update_task` на каждую (по записи в `action_log`); больше — все задачи сначала проверяются (чужая/архивная → `NotFound`, ничего не создаётся), затем `PendingAction` с исполнителем `update_tasks` (аргументы `task_ids` + `changes`, при подтверждении проверяются заново; ошибка на любой задаче откатывает всё). Пустой список → `InvalidInput`. `Result.action_log_id` у массового результата `None`: у каждой задачи своя запись журнала, отмена пачки — вопрос к F-17. Тесты — `tests/test_bulk_update.py`. Схема БД не менялась.
 
 ## В работе
 

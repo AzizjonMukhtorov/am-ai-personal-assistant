@@ -19,6 +19,7 @@
 
 ### Added
 
+- F-16: сервис `update_tasks(uow, task_ids, UpdateTaskData)` — одно изменение для нескольких задач: до 5 задач выполняется сразу, больше (`BULK_CONFIRM_THRESHOLD`) — возвращает `PendingAction`, исполнитель `update_tasks` применяет изменение ко всем в одной транзакции. Чужая или архивная задача отменяет всю пачку (`NotFound`).
 - F-15: сервис `delete_task(uow, task_id)` — возвращает `PendingAction`, задачу не меняет; после подтверждения исполнитель `delete_task` мягко архивирует её (`archived_at`), пишет `action_log` и `notion_outbox`. Архивная задача не находится обычными операциями.
 - F-14: сервис подтверждений `app/services/pending/` — `create_pending`, `confirm_pending`, `reject_pending`, реестр исполнителей `register_tool`. Действие выполняется один раз, просроченное (`PENDING_TTL_MINUTES = 15`) не выполняется (`PendingExpired`), отклонённое удаляется, чужое — `NotFound`. Новое: `uow.pending`, `PendingRepository`.
 - F-13: сервис `complete_task(uow, task_id)` — ставит `done` и `completed_at`, пишет `action_log` и `notion_outbox`; повторный вызов ничего не меняет (без записи в журнал); чужая, несуществующая или архивная задача — `NotFound`.

@@ -100,6 +100,8 @@ class Ambiguous(BaseModel):
 
 Меняются только переданные поля; пустой набор, лишние поля (`source`, `user_id`, `completed_at`, `archived_at` …) и naive-даты отклоняет схема (`ValidationError`). Сервис проверяет итог вместе с текущими значениями задачи (`InvalidInput`): встреча только с датой и временем, `due_has_time` только с датой, новая `due_at` — в окне «год назад — 5 лет вперёд», категория и проекты — свои или системные. Очистка `due_at` сбрасывает и `due_has_time`. `status = done` ставит `completed_at = clock.now()`, если он пуст; другой статус очищает `completed_at`. Повторы по RRULE создаёт только `complete_task`. Чужая, несуществующая или архивная задача → `NotFound`, ничего не меняется. `updated_at` — из `uow.clock`. Пишется `action_log` (`update_task`, `before` — снимок до изменения, с `project_ids`) и `notion_outbox` (`upsert`). `Result.message` — «Задача изменена» / «Встреча изменена».
 
+**Массовое изменение (F-16):** `update_tasks(uow, task_ids: list[int], UpdateTaskData) -> Result | PendingAction`. Дубли ID схлопываются, пустой список → `InvalidInput`. Не больше `BULK_CONFIRM_THRESHOLD` (5) задач — выполняется сразу (по `update_task` на каждую, у каждой своя запись `action_log`), `Result.entity_ids` — ID задач, `action_log_id = None`. Больше 5 — после проверки, что все задачи свои и активные (иначе `NotFound`), возвращается `PendingAction` (`tool_name = "update_tasks"`, аргументы `task_ids` и `changes`); при подтверждении все изменения применяются в одной транзакции, ошибка на любой задаче откатывает всё.
+
 ### `complete_task`
 
 | Аргумент | Тип |
