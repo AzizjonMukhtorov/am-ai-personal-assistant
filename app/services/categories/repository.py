@@ -1,0 +1,22 @@
+"""Category queries: system categories plus the user's own."""
+
+from sqlalchemy import or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import Category
+
+
+class CategoryRepository:
+    def __init__(self, session: AsyncSession, user_id: int) -> None:
+        self._session = session
+        self._user_id = user_id
+
+    async def get(self, category_id: int) -> Category | None:
+        """A system category or one of the user's; None if missing or foreign."""
+        result = await self._session.execute(
+            select(Category).where(
+                Category.id == category_id,
+                or_(Category.user_id.is_(None), Category.user_id == self._user_id),
+            )
+        )
+        return result.scalar_one_or_none()

@@ -3,7 +3,7 @@
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Task
+from app.db.models import Task, TaskProject
 
 
 class TaskRepository:
@@ -24,3 +24,13 @@ class TaskRepository:
             select(Task).where(Task.id == task_id, Task.user_id == self._user_id)
         )
         return result.scalar_one_or_none()
+
+    async def link_projects(self, task: Task, project_ids: list[int]) -> None:
+        """Link an added task to the user's projects; flushes to get the task ID."""
+        if not project_ids:
+            return
+        await self._session.flush()
+        self._session.add_all(
+            TaskProject(task_id=task.id, project_id=project_id, user_id=self._user_id)
+            for project_id in project_ids
+        )

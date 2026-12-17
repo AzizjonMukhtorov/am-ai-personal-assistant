@@ -15,6 +15,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 WEBHOOK_SECRET_MIN_LENGTH = 16
 WEBHOOK_SECRET_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{WEBHOOK_SECRET_MIN_LENGTH},256}}")
 
+# Due dates outside this window are treated as a parsing mistake and rejected.
+DUE_MAX_PAST_DAYS = 365
+DUE_MAX_FUTURE_DAYS = 5 * 365
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
