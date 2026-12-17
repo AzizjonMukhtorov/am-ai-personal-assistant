@@ -61,7 +61,7 @@ class Harness:
         self.dispatcher = create_dispatcher(
             owner_telegram_id=OWNER_ID, session_factory=session_factory
         )
-        self.dispatcher.include_router(callbacks.router)
+        self.dispatcher.include_router(callbacks.create_router())
         self._update_id = 0
 
     async def press(self, data: str) -> None:
