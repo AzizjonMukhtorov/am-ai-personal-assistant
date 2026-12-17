@@ -257,7 +257,13 @@ async def test_undo_delete_restores_task(
 ) -> None:
     user_id = await make_user(session_factory, 1)
     project = await make_project(session_factory, user_id, "Сайт")
-    task_id = await make_task(session_factory, user_id, title="Отчёт", project_ids=[project])
+    task_id = await make_task(
+        session_factory,
+        user_id,
+        title="Отчёт",
+        project_ids=[project],
+        category_id=(await system_categories(session_factory))[0],
+    )
     before = await load(session_factory, task_id)
     log_id = await do_delete(session_factory, user_id, task_id, LATER)
     assert (await load(session_factory, task_id))["archived_at"] is not None
