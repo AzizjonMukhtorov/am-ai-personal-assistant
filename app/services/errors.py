@@ -1,0 +1,17 @@
+"""Typed service errors. User-facing texts are written by the bot, not here."""
+
+
+class ServiceError(Exception):
+    """Base class for errors a service raises on purpose."""
+
+
+class NotFound(ServiceError):
+    """The entity does not exist or belongs to another user."""
+
+
+class InvalidInput(ServiceError):
+    """Arguments failed validation (unknown IDs, fields, dates out of range)."""
+
+
+class ConfirmationRequired(ServiceError):
+    """The action must be confirmed with a button before it runs."""

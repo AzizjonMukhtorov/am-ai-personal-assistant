@@ -1,0 +1,35 @@
+"""Shared return types of service functions. Contract: docs/API.md."""
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel
+
+from app.db.models import TaskStatus
+
+
+class Result(BaseModel):
+    ok: bool
+    message: str
+    entity_ids: list[int] = []
+    # Drives the "Отменить" button.
+    action_log_id: int | None = None
+
+
+class PendingAction(BaseModel):
+    id: UUID
+    tool_name: str
+    summary: str
+    expires_at: datetime
+
+
+class TaskBrief(BaseModel):
+    id: int
+    title: str
+    status: TaskStatus
+    due_at: datetime | None = None
+    due_has_time: bool = False
+
+
+class Ambiguous(BaseModel):
+    candidates: list[TaskBrief]
