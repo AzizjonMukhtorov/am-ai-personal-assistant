@@ -19,6 +19,9 @@ WEBHOOK_SECRET_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{WEBHOOK_SECRET_MIN_LENGTH
 DUE_MAX_PAST_DAYS = 365
 DUE_MAX_FUTURE_DAYS = 5 * 365
 
+# How long a pending action waits for the confirm button.
+PENDING_TTL_MINUTES = 15
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(

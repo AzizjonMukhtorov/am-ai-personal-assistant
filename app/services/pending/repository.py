@@ -1,0 +1,32 @@
+"""Pending action queries, always limited to one user."""
+
+from uuid import UUID
+
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db.models import PendingAction
+
+
+class PendingRepository:
+    def __init__(self, session: AsyncSession, user_id: int) -> None:
+        self._session = session
+        self._user_id = user_id
+
+    def add(self, row: PendingAction) -> None:
+        if row.user_id != self._user_id:
+            raise ValueError("pending action belongs to another user")
+        self._session.add(row)
+
+    async def get(self, pending_id: UUID) -> PendingAction | None:
+        """Lock the row so two confirm clicks cannot both run the action."""
+        result = await self._session.execute(
+            select(PendingAction)
+            .where(PendingAction.id == pending_id, PendingAction.user_id == self._user_id)
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def delete(self, row: PendingAction) -> None:
+        await self._session.delete(row)
+        await self._session.flush()

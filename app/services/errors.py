@@ -13,5 +13,9 @@ class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 
 
+class PendingExpired(ServiceError):
+    """The confirmation window of a pending action has passed."""
+
+
 class ConfirmationRequired(ServiceError):
     """The action must be confirmed with a button before it runs."""

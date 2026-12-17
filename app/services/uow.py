@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.models import ActionLog, NotionOutbox, Project, Task
 from app.services.categories.repository import CategoryRepository
 from app.services.clock import Clock, SystemClock
+from app.services.pending.repository import PendingRepository
 from app.services.projects.repository import ProjectRepository
 from app.services.tasks.repository import TaskRepository
 
@@ -45,6 +46,7 @@ class UnitOfWork:
         self.tasks = TaskRepository(self.session, self.user_id)
         self.projects = ProjectRepository(self.session, self.user_id)
         self.categories = CategoryRepository(self.session, self.user_id)
+        self.pending = PendingRepository(self.session, self.user_id)
         return self
 
     async def __aexit__(
