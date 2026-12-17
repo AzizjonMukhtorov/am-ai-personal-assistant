@@ -19,6 +19,7 @@
 
 ### Added
 
+- F-19: обработчик кнопок `undo:<id>`, `done:<id>`, `confirm:<uuid>`, `reject:<uuid>` — `app/bot/handlers/callbacks.py` (`create_router()`). Один Unit of Work на нажатие, коммит после успеха; `NotFound` и `PendingExpired` превращаются в ответ на кнопку, неверные данные не доходят до сервиса, неизвестные префиксы игнорируются, после успеха кнопки убираются. `create_dispatcher` кладёт `session_factory` в `workflow_data`; в `pyproject.toml` добавлен `pythonpath = ["."]`.
 - F-18: карточка задачи — `app/bot/render.py` (`render_task_card`, русские дата и день недели в часовом поясе пользователя, без времени для задач с датой без времени) и `app/bot/keyboards.py` (`task_card_keyboard`: «Отменить» `undo:<id>` и «Изменить» `edit:<id>`, callback-данные короче 64 байт).
 - F-17: сервис `undo(uow, action_log_id)` в `app/services/undo/` — отмена создания архивирует задачу, отмена изменения, выполнения и удаления восстанавливает снимок `before` (поля и проекты), ставит `undone_at` и запись в `notion_outbox`. Повторная отмена ничего не делает, чужая или несуществующая запись — `NotFound`. Новое: `uow.action_log`, `ActionLogRepository`, `TaskRepository.get_for_update`.
 - F-16: сервис `update_tasks(uow, task_ids, UpdateTaskData)` — одно изменение для нескольких задач: до 5 задач выполняется сразу, больше (`BULK_CONFIRM_THRESHOLD`) — возвращает `PendingAction`, исполнитель `update_tasks` применяет изменение ко всем в одной транзакции. Чужая или архивная задача отменяет всю пачку (`NotFound`).
