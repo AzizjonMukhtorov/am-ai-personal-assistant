@@ -55,6 +55,8 @@
 
 - 2026-12-17 — F-14: `app/services/pending/` — `create_pending(uow, tool_name, arguments, summary=...)`, `confirm_pending(uow, pending_id)`, `reject_pending(uow, pending_id)`. Реестр исполнителей `EXECUTORS` / `register_tool(name, fn)`: `fn(uow, arguments) -> Result` (F-15 и F-16 регистрируют свои). TTL — `PENDING_TTL_MINUTES = 15` в `config.py`. Подтверждение выполняет действие в той же транзакции и ставит `resolved_at`; повторное — `Result(ok=True, "Действие уже выполнено")` без запуска; просроченное — `PendingExpired`; чужое, несуществующее или отклонённое — `NotFound`; сбой исполнителя оставляет запись неразрешённой. Отклонение удаляет строку (уже выполненную не трогает). `summary` в таблице не хранится — он нужен только при показе кнопки. Строка блокируется `FOR UPDATE`. Тесты — `tests/test_pending.py`. Схема БД не менялась.
 
+- 2026-12-17 — F-15: `delete_task(uow, task_id) -> PendingAction` — только запрос подтверждения, задача не трогается; чужая, несуществующая или архивная задача → `NotFound`. Исполнитель `delete_task` регистрируется в `EXECUTORS` при импорте `app/services/tasks/service.py`: при подтверждении заново проверяет задачу, ставит `archived_at` и `updated_at` из `uow.clock`, пишет `action_log` и `notion_outbox`; задача, архивированная между запросом и подтверждением → `NotFound`. Разбор `{query}` вместо `{id}` — в M2. Тесты — `tests/test_delete_task.py`.
+
 ## В работе
 
 Ничего.
