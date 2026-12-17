@@ -4,14 +4,28 @@ Secrets are only read here and kept as `SecretStr`, so they never show up in
 logs or reprs. See docs/SETUP.md for the variable list.
 """
 
+import re
 from functools import lru_cache
 
-from pydantic import SecretStr
+from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Telegram accepts 1-256 characters of A-Z, a-z, 0-9, _ and -; the minimum length
+# keeps the secret from being guessable. `openssl rand -hex 32` gives 64 characters.
+WEBHOOK_SECRET_MIN_LENGTH = 16
+WEBHOOK_SECRET_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{WEBHOOK_SECRET_MIN_LENGTH},256}}")
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+        # `NAME=` in .env means "not set": required fields fail, optional ones get defaults.
+        env_ignore_empty=True,
+        # Validation errors must not echo rejected secret values.
+        hide_input_in_errors=True,
+    )
 
     # Telegram
     telegram_bot_token: SecretStr
@@ -39,6 +53,29 @@ class Settings(BaseSettings):
     # General
     default_timezone: str = "Asia/Dushanbe"
     log_level: str = "INFO"
+
+    @field_validator(
+        "telegram_bot_token",
+        "telegram_webhook_secret",
+        "groq_api_key",
+        "gemini_api_key",
+        "postgres_password",
+        "database_url",
+    )
+    @classmethod
+    def _not_empty(cls, value: SecretStr) -> SecretStr:
+        if not value.get_secret_value():
+            raise ValueError("must not be empty")
+        return value
+
+    @field_validator("telegram_webhook_secret")
+    @classmethod
+    def _valid_webhook_secret(cls, value: SecretStr) -> SecretStr:
+        if not WEBHOOK_SECRET_PATTERN.fullmatch(value.get_secret_value()):
+            raise ValueError(
+                f"must be {WEBHOOK_SECRET_MIN_LENGTH}-256 characters of A-Z, a-z, 0-9, _ and -"
+            )
+        return value
 
     @property
     def notion_enabled(self) -> bool:

@@ -34,6 +34,9 @@ async def ping_database(engine: AsyncEngine) -> bool:
 def create_app(
     *, webhook_secret: str, handle_update: UpdateHandler, check_database: HealthCheck
 ) -> FastAPI:
+    if not webhook_secret:
+        # An empty secret would match a request without the header.
+        raise ValueError("webhook_secret must not be empty")
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/health")
