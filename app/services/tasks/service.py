@@ -3,7 +3,7 @@
 from datetime import datetime, timedelta
 from typing import Any
 
-from app.config import DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
+from app.config import BULK_CONFIRM_THRESHOLD, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
 from app.db.models import Project, Task, TaskKind, TaskStatus
 from app.services.errors import InvalidInput, NotFound
 from app.services.pending.service import create_pending, register_tool
@@ -84,6 +84,53 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
     log_id = await uow.record("update_task", task, before=before)
     message = "Встреча изменена" if kind == TaskKind.MEETING else "Задача изменена"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+async def update_tasks(
+    uow: UnitOfWork, task_ids: list[int], data: UpdateTaskData
+) -> Result | PendingAction:
+    """Apply one change to several tasks: up to the threshold at once, more after a confirm.
+
+    All tasks are checked first, so a foreign or archived ID changes nothing.
+    """
+    ids = list(dict.fromkeys(task_ids))
+    if not ids:
+        raise InvalidInput("no tasks given")
+    if len(ids) <= BULK_CONFIRM_THRESHOLD:
+        return await _update_many(uow, ids, data)
+    for task_id in ids:
+        await _active_task(uow, task_id)
+    return await create_pending(
+        uow,
+        "update_tasks",
+        {"task_ids": ids, "changes": data.model_dump(mode="json", include=data.model_fields_set)},
+        summary=f"Изменить задач: {len(ids)}?",
+    )
+
+
+async def _update_many(uow: UnitOfWork, ids: list[int], data: UpdateTaskData) -> Result:
+    """One `update_task` per task in the caller's transaction; the first error aborts all."""
+    for task_id in ids:
+        await update_task(uow, task_id, data)
+    return Result(ok=True, message=f"Изменено задач: {len(ids)}", entity_ids=ids)
+
+
+async def _run_update_tasks(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
+    """Pending executor: arguments are validated again, they may be stale."""
+    task_ids = arguments.get("task_ids")
+    changes = arguments.get("changes")
+    if (
+        not isinstance(task_ids, list)
+        or not task_ids
+        or not all(isinstance(i, int) and not isinstance(i, bool) for i in task_ids)
+        or not isinstance(changes, dict)
+    ):
+        raise InvalidInput("bad bulk update arguments")
+    data = UpdateTaskData.model_validate(changes)
+    return await _update_many(uow, list(dict.fromkeys(task_ids)), data)
+
+
+register_tool("update_tasks", _run_update_tasks)
 
 
 async def complete_task(uow: UnitOfWork, task_id: int) -> Result:
