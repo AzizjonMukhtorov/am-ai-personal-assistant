@@ -2,7 +2,9 @@
 
 PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
 
-> Статус: **проект схемы.** Имена и типы уточняются при первой миграции; после изменения схемы этот файл обновляется.
+> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`) созданы. `recipients`, `scheduled_events`, `dialog_messages` — проект. После изменения схемы этот файл обновляется.
+>
+> Во всех таблицах схемы задач `user_id` — `bigint NOT NULL FK → users ON DELETE CASCADE`. Перечисления — нативные типы PostgreSQL, в коде — `StrEnum` в `app/db/models.py`.
 
 ## ER-диаграмма
 
@@ -97,7 +99,7 @@ erDiagram
 | `notion_page_id` | `text` | |
 | `created_at`, `updated_at` | `timestamptz` | |
 
-Уникальность: `(user_id, lower(name))`.
+Уникальность: `(user_id, lower(name))` — индекс `uq_projects_user_lower_name`.
 
 ### tasks
 
@@ -109,17 +111,17 @@ erDiagram
 | `description` | `text` | Исходный текст или расшифровка |
 | `status` | `task_status` default `todo` | |
 | `priority` | `task_priority` default `medium` | |
-| `kind` | `task_kind` default `task` | `meeting` требует `due_has_time = true` |
+| `kind` | `task_kind` default `task` | `meeting` требует `due_has_time = true` (CHECK `meeting_has_time`) |
 | `due_at` | `timestamptz` | Для даты без времени — конец дня в TZ пользователя |
 | `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени |
 | `category_id` | `int` NOT NULL FK → categories | Ровно одна |
 | `recurrence_rule` | `text` | RRULE (RFC 5545): `FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,WE`, `FREQ=MONTHLY;BYMONTHDAY=15` |
-| `recurrence_parent_id` | `bigint` FK → tasks | Предыдущий экземпляр повтора |
+| `recurrence_parent_id` | `bigint` FK → tasks ON DELETE SET NULL | Предыдущий экземпляр повтора |
 | `source` | `task_source` default `text` | |
 | `source_ref` | `text` | Ссылка/описание источника пересылки |
 | `created_at` | `timestamptz` default `now()` | |
 | `completed_at` | `timestamptz` | |
-| `updated_at` | `timestamptz` | Для разрешения конфликтов с Notion |
+| `updated_at` | `timestamptz` NOT NULL default `now()` | Для разрешения конфликтов с Notion |
 | `archived_at` | `timestamptz` | Мягкое удаление |
 | `notion_page_id` | `text` | |
 | `search_vector` | `tsvector` GENERATED | `to_tsvector('russian', title || ' ' || coalesce(description,''))` |
@@ -148,10 +150,12 @@ PK: `(task_id, project_id)`.
 | --- | --- | --- |
 | `id` | `bigserial` PK | |
 | `user_id` | `bigint` NOT NULL | |
-| `task_id` | `bigint` FK → tasks ON DELETE CASCADE | |
+| `task_id` | `bigint` NOT NULL FK → tasks ON DELETE CASCADE | |
 | `remind_at` | `timestamptz` NOT NULL | |
-| `is_explicit` | `boolean` | `true` — пользователь сказал «напомни…», перекрывает правила |
+| `is_explicit` | `boolean` default `false` | `true` — пользователь сказал «напомни…», перекрывает правила |
 | `sent_at` | `timestamptz` | |
+
+Индекс: `(remind_at) WHERE sent_at IS NULL`.
 
 ### recipients
 
@@ -207,13 +211,15 @@ PK: `(task_id, project_id)`.
 | `undone_at` | `timestamptz` | |
 | `created_at` | `timestamptz` | |
 
+Индекс: `(user_id, created_at)`.
+
 ### pending_actions
 
 Действия, ожидающие подтверждения кнопкой (удаление, массовые изменения > 5 задач, создание проекта).
 
 | Колонка | Тип |
 | --- | --- |
-| `id` | `uuid` PK |
+| `id` | `uuid` PK default `gen_random_uuid()` |
 | `user_id` | `bigint` NOT NULL |
 | `tool_name` | `text` |
 | `arguments` | `jsonb` |
@@ -230,7 +236,7 @@ PK: `(task_id, project_id)`.
 | `entity_id` | `bigint` | |
 | `operation` | `text` | `upsert`, `archive` |
 | `attempts` | `int` default 0 | |
-| `next_attempt_at` | `timestamptz` | Экспоненциальная задержка |
+| `next_attempt_at` | `timestamptz` NOT NULL default `now()` | Экспоненциальная задержка; индекс |
 | `last_error` | `text` | |
 | `created_at` | `timestamptz` | |
 

@@ -17,6 +17,7 @@
 
 ### Added
 
+- F-09: схема задач — миграция `0003` и модели `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; перечисления PostgreSQL, генерируемый `search_vector` (русский), проверка «встреча только со временем».
 - F-08: архитектурный тест границы слоя функций (`tests/test_layer_boundary.py`) — `app/services` не импортирует `aiogram`, `fastapi`, `starlette`, `app.bot`, `app.web` ни напрямую, ни транзитивно.
 - F-07: белый список владельца и загрузка пользователя из БД — middleware aiogram (`app/bot/middlewares.py`, `app/bot/dispatcher.py`).
 - F-06: HTTP-эндпоинты `GET /health` и `POST /telegram/webhook` с проверкой секретного заголовка (`app/web.py`).
