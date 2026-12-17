@@ -77,9 +77,8 @@ class UnitOfWork:
         Flushes pending changes so the entity has its ID and server defaults.
         Returns the action_log ID for the undo button.
         """
-        await self.session.flush()
-        await self.session.refresh(entity)
         entity_type = ENTITY_TYPES[type(entity)]
+        after = await self.snapshot(entity)
         now = self.clock.now()
         log = ActionLog(
             user_id=self.user_id,
@@ -87,7 +86,7 @@ class UnitOfWork:
             entity_type=entity_type,
             entity_id=entity.id,
             before=before,
-            after=snapshot(entity),
+            after=after,
             origin=self.origin,
             created_at=now,
         )
@@ -104,6 +103,18 @@ class UnitOfWork:
         )
         await self.session.flush()
         return log.id
+
+    async def snapshot(self, entity: Task | Project) -> dict[str, Any]:
+        """The entity as stored, for action_log; a task also carries its project IDs.
+
+        Flushes pending changes first so the entity has its ID and server defaults.
+        """
+        await self.session.flush()
+        await self.session.refresh(entity)
+        data = snapshot(entity)
+        if isinstance(entity, Task):
+            data["project_ids"] = await self.tasks.project_ids(entity.id)
+        return data
 
 
 def snapshot(entity: Task | Project) -> dict[str, Any]:

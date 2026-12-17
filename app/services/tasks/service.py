@@ -1,23 +1,23 @@
 """Task scenarios. The entry point commits; see ADR-011."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 from app.config import DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
-from app.db.models import Project, Task, TaskKind
-from app.services.errors import InvalidInput
+from app.db.models import Project, Task, TaskKind, TaskStatus
+from app.services.errors import InvalidInput, NotFound
 from app.services.results import Result
-from app.services.tasks.schemas import CreateTaskData
+from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.uow import UnitOfWork
+
+# Upper bound of tasks.id (BIGINT), so a huge ID is "not found" and not a database error.
+TASK_ID_MAX = 2**63 - 1
 
 
 async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     """Create a task or meeting linked to the given projects."""
     now = uow.clock.now()
     if data.due_at is not None:
-        earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
-        latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
-        if not earliest <= data.due_at <= latest:
-            raise InvalidInput("due_at is out of range")
+        _check_due_range(data.due_at, now)
 
     projects = await _load_projects(uow, data.project_ids)
     category_id = await _resolve_category(uow, data.category_id, projects)
@@ -41,6 +41,54 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     log_id = await uow.record("create_task", task, before=None)
     message = "Встреча создана" if data.kind == TaskKind.MEETING else "Задача создана"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Result:
+    """Apply the passed fields to the user's task; archived tasks are not found."""
+    task = await uow.tasks.get_active(task_id) if 0 < task_id <= TASK_ID_MAX else None
+    if task is None:
+        raise NotFound(f"task {task_id}")
+    before = await uow.snapshot(task)
+    now = uow.clock.now()
+
+    changes = data.changes()
+    project_ids = changes.pop("project_ids", None)
+    if "due_at" in changes:
+        if changes["due_at"] is None:
+            changes.setdefault("due_has_time", False)
+        else:
+            _check_due_range(changes["due_at"], now)
+    due_at = changes.get("due_at", task.due_at)
+    due_has_time = changes.get("due_has_time", task.due_has_time)
+    kind = changes.get("kind", task.kind)
+    if due_has_time and due_at is None:
+        raise InvalidInput("due_has_time needs due_at")
+    if kind == TaskKind.MEETING and not due_has_time:
+        raise InvalidInput("a meeting needs a date and time")
+    if "category_id" in changes and await uow.categories.get(changes["category_id"]) is None:
+        raise InvalidInput(f"unknown category {changes['category_id']}")
+    projects = await _load_projects(uow, project_ids) if project_ids is not None else None
+
+    if "status" in changes:
+        if changes["status"] != TaskStatus.DONE:
+            changes["completed_at"] = None
+        elif task.completed_at is None:
+            changes["completed_at"] = now
+    for name, value in changes.items():
+        setattr(task, name, value)
+    task.updated_at = now
+    if projects is not None:
+        await uow.tasks.replace_projects(task, [project.id for project in projects])
+    log_id = await uow.record("update_task", task, before=before)
+    message = "Встреча изменена" if kind == TaskKind.MEETING else "Задача изменена"
+    return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+def _check_due_range(due_at: datetime, now: datetime) -> None:
+    earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
+    latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
+    if not earliest <= due_at <= latest:
+        raise InvalidInput("due_at is out of range")
 
 
 async def _load_projects(uow: UnitOfWork, project_ids: list[int]) -> list[Project]:

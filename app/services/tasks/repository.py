@@ -1,6 +1,6 @@
 """Task queries, always limited to one user."""
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Task, TaskProject
@@ -24,6 +24,33 @@ class TaskRepository:
             select(Task).where(Task.id == task_id, Task.user_id == self._user_id)
         )
         return result.scalar_one_or_none()
+
+    async def get_active(self, task_id: int) -> Task | None:
+        """The user's task unless it is archived; locked until the transaction ends."""
+        result = await self._session.execute(
+            select(Task)
+            .where(Task.id == task_id, Task.user_id == self._user_id, Task.archived_at.is_(None))
+            .with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def project_ids(self, task_id: int) -> list[int]:
+        """IDs of the task's projects, ascending."""
+        result = await self._session.scalars(
+            select(TaskProject.project_id)
+            .where(TaskProject.task_id == task_id, TaskProject.user_id == self._user_id)
+            .order_by(TaskProject.project_id)
+        )
+        return list(result)
+
+    async def replace_projects(self, task: Task, project_ids: list[int]) -> None:
+        """Replace all project links of the user's task."""
+        await self._session.execute(
+            delete(TaskProject).where(
+                TaskProject.task_id == task.id, TaskProject.user_id == self._user_id
+            )
+        )
+        await self.link_projects(task, project_ids)
 
     async def link_projects(self, task: Task, project_ids: list[int]) -> None:
         """Link an added task to the user's projects; flushes to get the task ID."""
