@@ -46,8 +46,9 @@ class Settings(BaseSettings):
     # AI
     groq_api_key: SecretStr
     gemini_api_key: SecretStr
-    llm_model: str | None = None
-    fallback_model: str | None = None
+    # Defaults are free-tier models; override in .env, see ADR-014.
+    llm_model: str = "llama-3.3-70b-versatile"
+    fallback_model: str = "gemini-2.5-flash"
     stt_model: str = "whisper-large-v3"
 
     # Notion (optional: the bot works without it)
