@@ -14,5 +14,4 @@ RUN pip install .
 
 USER app
 
-# Replaced by the bot and web server once app.main exists (F-06).
-CMD ["python", "-c", "import app; print('app image ok')"]
+CMD ["python", "-m", "app.main"]

@@ -2,6 +2,9 @@ services:
   app:
     build: .
     env_file: .env
+    # Migrations first, then the bot. BOT_MODE in .env: --polling (default, local run)
+    # or --webhook (production behind HTTPS, needs TELEGRAM_WEBHOOK_URL).
+    command: ["sh", "-c", "alembic upgrade head && exec python -m app.main ${BOT_MODE:---polling}"]
     depends_on:
       db:
         condition: service_healthy

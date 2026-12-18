@@ -1,0 +1,151 @@
+"""Application entry point: settings → logging → database → AI → aiogram → polling or webhook.
+
+python -m app.main --polling   # local run, no domain or HTTPS needed
+python -m app.main             # production: FastAPI webhook behind HTTPS
+"""
+
+import argparse
+import asyncio
+import logging
+import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+import httpx
+import uvicorn
+from aiogram import Bot, Dispatcher
+from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
+
+from app.ai.client import AIClient
+from app.bot.dispatcher import create_dispatcher
+from app.bot.handlers import callbacks
+from app.config import Settings, get_settings
+from app.db.session import create_engine, create_session_factory
+from app.log import configure_logging, secrets_from_settings
+from app.web import create_app, ping_database
+
+Mode = Literal["polling", "webhook"]
+
+# Inside the container; the reverse proxy is the public edge.
+WEB_HOST = "0.0.0.0"
+WEB_PORT = 8000
+
+logger = logging.getLogger(__name__)
+
+
+class MissingWebhookUrl(ValueError):
+    """Webhook mode was started without a public URL to register."""
+
+
+@dataclass
+class Components:
+    bot: Bot
+    dispatcher: Dispatcher
+    engine: AsyncEngine
+    session_factory: async_sessionmaker[AsyncSession]
+    http: httpx.AsyncClient
+    ai: AIClient
+
+
+def parse_mode(argv: Sequence[str]) -> Mode:
+    parser = argparse.ArgumentParser(prog="python -m app.main")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--polling", action="store_true", help="long polling (local run)")
+    group.add_argument("--webhook", action="store_true", help="webhook (default)")
+    args = parser.parse_args(list(argv))
+    return "polling" if args.polling else "webhook"
+
+
+def build(settings: Settings) -> Components:
+    engine = create_engine(settings.database_url.get_secret_value())
+    session_factory = create_session_factory(engine)
+    http = httpx.AsyncClient()
+    ai = AIClient(
+        groq_api_key=settings.groq_api_keys,
+        gemini_api_key=settings.gemini_api_keys,
+        llm_model=settings.llm_model,
+        fallback_model=settings.fallback_model,
+        http=http,
+    )
+    bot = Bot(settings.telegram_bot_token.get_secret_value())
+    dispatcher = create_dispatcher(
+        owner_telegram_id=settings.owner_telegram_id, session_factory=session_factory
+    )
+    dispatcher.workflow_data["ai"] = ai
+    dispatcher.include_router(callbacks.create_router())
+    return Components(
+        bot=bot,
+        dispatcher=dispatcher,
+        engine=engine,
+        session_factory=session_factory,
+        http=http,
+        ai=ai,
+    )
+
+
+async def close(components: Components) -> None:
+    await components.bot.session.close()
+    await components.http.aclose()
+    await components.engine.dispose()
+
+
+async def run_polling(components: Components) -> None:
+    # Telegram refuses getUpdates while a webhook is set; queued updates are kept.
+    await components.bot.delete_webhook(drop_pending_updates=False)
+    logger.info("bot started", extra={"action": "polling"})
+    await components.dispatcher.start_polling(components.bot)
+
+
+async def start_webhook(components: Components, settings: Settings) -> None:
+    if not settings.telegram_webhook_url:
+        raise MissingWebhookUrl("TELEGRAM_WEBHOOK_URL is not set; use --polling for a local run")
+    await components.bot.set_webhook(
+        settings.telegram_webhook_url,
+        secret_token=settings.telegram_webhook_secret.get_secret_value(),
+    )
+    logger.info("webhook registered", extra={"action": "webhook"})
+
+
+def create_web_app(components: Components, settings: Settings) -> FastAPI:
+    async def handle_update(update: dict[str, Any]) -> None:
+        await components.dispatcher.feed_raw_update(components.bot, update)
+
+    async def check_database() -> bool:
+        return await ping_database(components.engine)
+
+    return create_app(
+        webhook_secret=settings.telegram_webhook_secret.get_secret_value(),
+        handle_update=handle_update,
+        check_database=check_database,
+    )
+
+
+async def run(mode: Mode, settings: Settings) -> None:
+    components = build(settings)
+    try:
+        if mode == "polling":
+            await run_polling(components)
+        else:
+            await start_webhook(components, settings)
+            config = uvicorn.Config(
+                create_web_app(components, settings),
+                host=WEB_HOST,
+                port=WEB_PORT,
+                log_config=None,  # keep the JSON logging set up in main()
+            )
+            await uvicorn.Server(config).serve()
+    finally:
+        await close(components)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    mode = parse_mode(sys.argv[1:] if argv is None else argv)
+    settings = get_settings()
+    configure_logging(settings.log_level, secrets_from_settings(settings))
+    asyncio.run(run(mode, settings))
+
+
+if __name__ == "__main__":
+    main()
