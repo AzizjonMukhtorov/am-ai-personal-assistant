@@ -45,6 +45,8 @@ class Ambiguous(BaseModel):
 
 ## Функции для ИИ (function calling)
 
+**Реестр (F-21).** `app/services/tools.py`: `TOOLS` — имя → Pydantic-схема аргументов (8 функций этого раздела, лишние поля запрещены); `tool_definitions()` — описания в формате OpenAI для `AIClient.complete`; `parse_call(name, arguments) -> ParsedCall` проверяет форму: неизвестная функция → `UnknownTool` (наследник `InvalidInput`), лишнее поле, неверный enum, дата не в ISO 8601, пустая строка, `task_ref` без ровно одного из `id` / `query`, `limit` вне 1–100 → `InvalidInput` (текст ошибки не повторяет присланные значения). `user_id` из аргументов модели (и из `changes`) молча отбрасывается — пользователь берётся из UoW. `await check_call(uow, call)` сверяет с данными пользователя: `task_ref.id` — своя неархивная задача, иначе `NotFound`; названия категорий (`category`, `categories`, `default_category`) — системные или свои без учёта регистра, иначе `InvalidInput`. `task_ref.query` и имена проектов здесь не разбираются (поиск — F-27/F-28, неизвестный проект — F-26). Даты остаются строками — перевод в UTC и проверка окна — F-22; выполнение — F-24.
+
 ### `create_task`
 
 Создаёт задачу или встречу. Одно сообщение может породить несколько вызовов.
