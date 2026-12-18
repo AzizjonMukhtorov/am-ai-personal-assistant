@@ -66,8 +66,10 @@ def configure_logging(
 def secrets_from_settings(settings: Settings) -> list[str]:
     """Every non-empty SecretStr value in the settings."""
     values = (getattr(settings, name) for name in type(settings).model_fields)
-    return [
+    secrets = [
         value.get_secret_value()
         for value in values
         if isinstance(value, SecretStr) and value.get_secret_value()
     ]
+    # A key list is masked whole and key by key, since a log line may hold just one.
+    return [*secrets, *settings.groq_api_keys, *settings.gemini_api_keys]

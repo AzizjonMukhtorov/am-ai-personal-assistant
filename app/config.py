@@ -26,6 +26,11 @@ BULK_CONFIRM_THRESHOLD = 5
 PENDING_TTL_MINUTES = 15
 
 
+def split_keys(value: str) -> list[str]:
+    """`GROQ_API_KEY=key1,key2` holds several keys; spaces and empty items are dropped."""
+    return [key.strip() for key in value.split(",") if key.strip()]
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -43,7 +48,7 @@ class Settings(BaseSettings):
     telegram_webhook_url: str | None = None
     owner_telegram_id: int
 
-    # AI
+    # AI: each key variable may hold several keys separated by commas (ADR-015)
     groq_api_key: SecretStr
     gemini_api_key: SecretStr
     # Defaults are free-tier models; override in .env, see ADR-014.
@@ -79,6 +84,13 @@ class Settings(BaseSettings):
             raise ValueError("must not be empty")
         return value
 
+    @field_validator("groq_api_key", "gemini_api_key")
+    @classmethod
+    def _has_keys(cls, value: SecretStr) -> SecretStr:
+        if not split_keys(value.get_secret_value()):
+            raise ValueError("must contain at least one key")
+        return value
+
     @field_validator("telegram_webhook_secret")
     @classmethod
     def _valid_webhook_secret(cls, value: SecretStr) -> SecretStr:
@@ -87,6 +99,14 @@ class Settings(BaseSettings):
                 f"must be {WEBHOOK_SECRET_MIN_LENGTH}-256 characters of A-Z, a-z, 0-9, _ and -"
             )
         return value
+
+    @property
+    def groq_api_keys(self) -> list[str]:
+        return split_keys(self.groq_api_key.get_secret_value())
+
+    @property
+    def gemini_api_keys(self) -> list[str]:
+        return split_keys(self.gemini_api_key.get_secret_value())
 
     @property
     def notion_enabled(self) -> bool:
