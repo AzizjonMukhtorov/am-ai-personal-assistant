@@ -45,7 +45,7 @@ openssl rand -hex 32
 
 ## Локальная разработка
 
-Локально бот работает через long polling — без домена и HTTPS. В `.env` — `BOT_MODE=--polling` (это и значение по умолчанию). Бот и база запускаются в Docker: контейнер `app` сначала применяет миграции (`alembic upgrade head`), потом запускает `python -m app.main`. PostgreSQL наружу не открыт, поэтому бот вне Docker к базе `db` не подключится.
+Локально бот работает через long polling — без домена и HTTPS. Режим задаёт `BOT_MODE` в `.env`: `--polling` (по умолчанию, если переменной нет) или `--webhook`. Эту переменную читает Docker Compose, а не `Settings`, поэтому в `.env.example` её нет. Бот и база запускаются в Docker: контейнер `app` сначала применяет миграции (`alembic upgrade head`), потом запускает `python -m app.main`. PostgreSQL наружу не открыт, поэтому бот вне Docker к базе `db` не подключится.
 
 ```bash
 cp .env.example .env            # заполнить значения
