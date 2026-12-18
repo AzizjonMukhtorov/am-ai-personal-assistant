@@ -45,17 +45,23 @@ openssl rand -hex 32
 
 ## Локальная разработка
 
-Локально удобнее long polling, без домена и HTTPS.
+Локально бот работает через long polling — без домена и HTTPS. В `.env` — `BOT_MODE=--polling` (это и значение по умолчанию). Бот и база запускаются в Docker: контейнер `app` сначала применяет миграции (`alembic upgrade head`), потом запускает `python -m app.main`. PostgreSQL наружу не открыт, поэтому бот вне Docker к базе `db` не подключится.
 
 ```bash
 cp .env.example .env            # заполнить значения
-docker compose up -d db         # только PostgreSQL
+docker compose up -d --build    # база + миграции + бот
+docker compose logs -f app      # должно быть «Run polling for bot @…»
+docker compose restart app      # после правки .env
+docker compose up -d --build app  # после правки кода
+```
+
+Окружение для разработки (тесты, линтер):
+
+```bash
 python -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 pre-commit install              # хуки: ruff, проверка секретов
-alembic upgrade head
-python -m app.main --polling
 ```
 
 Тесты и проверки. Тестам с БД нужна PostgreSQL. Рекомендуемый способ — постоянная тестовая база `db-test` из `docker-compose.yml` (профиль `test`): данные в памяти, порт только на `127.0.0.1:5433`, образ не скачивается (`pull_policy: never`). Тесты очищают и откатывают эту базу, поэтому `TEST_DATABASE_URL` никогда не должен указывать на рабочую базу.
@@ -98,7 +104,7 @@ PostgreSQL слушает только внутреннюю сеть Docker — 
 
 ### 3. Webhook
 
-Приложение регистрирует webhook при старте с `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET`. Проверить:
+В `.env` на сервере — `BOT_MODE=--webhook` и `TELEGRAM_WEBHOOK_URL`. Приложение регистрирует webhook при старте с `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` и слушает порт 8000 внутри сети Docker (снаружи — через Caddy/Nginx). Без `TELEGRAM_WEBHOOK_URL` запуск в режиме webhook останавливается с понятной ошибкой. Проверить:
 
 ```bash
 curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"

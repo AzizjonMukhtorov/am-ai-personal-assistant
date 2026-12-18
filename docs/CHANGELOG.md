@@ -19,6 +19,8 @@
 
 ### Added
 
+- Сборка приложения `app/main.py`: `python -m app.main --polling` для локального запуска, `--webhook` для сервера. В Docker Compose бот сначала применяет миграции; режим — `BOT_MODE` в `.env` (F-20b, ADR-016).
+
 - Несколько ключей Groq и Gemini через запятую в `GROQ_API_KEY` / `GEMINI_API_KEY`: ключ, отвергнутый провайдером (401/403/429), заменяется следующим (F-20a, ADR-015).
 
 - F-20: ИИ-клиент `app/ai/client.py` — `AIClient.complete(messages, tools) -> AIReply`: Groq, при ошибке, таймауте, 429 или кривом ответе — Gemini с теми же сообщениями и функциями; обе недоступны — `ok=False` с понятным текстом; лимит 30 запросов в минуту. `httpx` стал основной зависимостью, у `LLM_MODEL` и `FALLBACK_MODEL` появились значения по умолчанию ([ADR-014](DECISIONS.md#adr-014-ии-клиент-httpx-к-openai-совместимым-эндпоинтам)).
