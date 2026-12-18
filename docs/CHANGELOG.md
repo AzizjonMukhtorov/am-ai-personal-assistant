@@ -19,6 +19,8 @@
 
 ### Added
 
+- Несколько ключей Groq и Gemini через запятую в `GROQ_API_KEY` / `GEMINI_API_KEY`: ключ, отвергнутый провайдером (401/403/429), заменяется следующим (F-20a, ADR-015).
+
 - F-20: ИИ-клиент `app/ai/client.py` — `AIClient.complete(messages, tools) -> AIReply`: Groq, при ошибке, таймауте, 429 или кривом ответе — Gemini с теми же сообщениями и функциями; обе недоступны — `ok=False` с понятным текстом; лимит 30 запросов в минуту. `httpx` стал основной зависимостью, у `LLM_MODEL` и `FALLBACK_MODEL` появились значения по умолчанию ([ADR-014](DECISIONS.md#adr-014-ии-клиент-httpx-к-openai-совместимым-эндпоинтам)).
 - F-19: обработчик кнопок `undo:<id>`, `done:<id>`, `confirm:<uuid>`, `reject:<uuid>` — `app/bot/handlers/callbacks.py` (`create_router()`). Один Unit of Work на нажатие, коммит после успеха; `NotFound` и `PendingExpired` превращаются в ответ на кнопку, неверные данные не доходят до сервиса, неизвестные префиксы игнорируются, после успеха кнопки убираются. `create_dispatcher` кладёт `session_factory` в `workflow_data`; в `pyproject.toml` добавлен `pythonpath = ["."]`.
 - F-18: карточка задачи — `app/bot/render.py` (`render_task_card`, русские дата и день недели в часовом поясе пользователя, без времени для задач с датой без времени) и `app/bot/keyboards.py` (`task_card_keyboard`: «Отменить» `undo:<id>` и «Изменить» `edit:<id>`, callback-данные короче 64 байт).

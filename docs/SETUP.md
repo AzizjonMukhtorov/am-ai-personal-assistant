@@ -25,8 +25,8 @@
 | `TELEGRAM_WEBHOOK_SECRET` | да | Случайная строка для заголовка `X-Telegram-Bot-Api-Secret-Token`: 16–256 символов `A-Z`, `a-z`, `0-9`, `_`, `-` (проверяется при старте). Рекомендуется `openssl rand -hex 32` — 64 символа |
 | `TELEGRAM_WEBHOOK_URL` | прод | `https://<домен>/telegram/webhook` |
 | `OWNER_TELEGRAM_ID` | да | Единственный разрешённый пользователь |
-| `GROQ_API_KEY` | да | Whisper и основная LLM |
-| `GEMINI_API_KEY` | да | Запасная LLM |
+| `GROQ_API_KEY` | да | Whisper и основная LLM. Можно несколько ключей через запятую: отвергнутый ключ заменяется следующим |
+| `GEMINI_API_KEY` | да | Запасная LLM. Можно несколько ключей через запятую |
 | `LLM_MODEL` | нет | Модель Groq для разбора (по умолчанию `llama-3.3-70b-versatile`) |
 | `FALLBACK_MODEL` | нет | Модель Gemini (по умолчанию `gemini-2.5-flash`) |
 | `STT_MODEL` | нет | По умолчанию `whisper-large-v3` |
