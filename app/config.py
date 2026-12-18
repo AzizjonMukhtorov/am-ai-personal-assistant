@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     groq_api_key: SecretStr
     gemini_api_key: SecretStr
     # Defaults are free-tier models; override in .env, see ADR-014.
-    llm_model: str = "llama-3.3-70b-versatile"
+    llm_model: str = "qwen/qwen3.8-27b"
     fallback_model: str = "gemini-2.5-flash"
     stt_model: str = "whisper-large-v3"
 

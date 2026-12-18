@@ -33,6 +33,8 @@
 
 ### Changed
 
+- Модель Groq по умолчанию — `qwen/qwen3.8-27b`: `llama-3.3-70b-versatile` у Groq больше нет (ADR-014).
+
 - Снимки задачи в `action_log` (`before`/`after`) содержат `project_ids` — для отмены связей с проектами ([ADR-013](DECISIONS.md#adr-013-проекты-задачи-в-снимке-action_log)). Касается и `create_task`.
 
 - F-11: сервис `create_task(uow, CreateTaskData)` (`app/services/tasks/service.py`, `schemas.py`) — задача или встреча с проектами; встреча без даты и времени и naive-даты отклоняются схемой, дата дальше года назад или пяти лет вперёд, чужие или несуществующие категории и проекты — `InvalidInput`; категория по умолчанию берётся из первого проекта, у которого она задана. Добавлены `uow.categories` (системные и свои категории) и `TaskRepository.link_projects`.
