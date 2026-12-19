@@ -193,7 +193,7 @@ class Ambiguous(BaseModel):
 | `undo(uow, action_log_id)` | Бот (кнопка «Отменить») | Восстановить снимок `before`; создание — архивировать; повтор ничего не делает; чужая запись — `NotFound` |
 | `normalize_due(uow, value) -> Due` | Выполнение вызовов ИИ (F-24) | Строку `due` перевести в UTC: `YYYY-MM-DD` → 23:59:59 в TZ пользователя, `Due.has_time = false`; дата со временем — в TZ пользователя (явное смещение важнее), `has_time = true`. TZ — `user_settings.timezone` (`user_timezone(uow)`, без строки или с битым значением — `DEFAULT_TIMEZONE`), «сейчас» — `uow.clock`. Неверный формат или срок вне окна «год назад — 5 лет вперёд» → `InvalidInput`. Чистая версия — `parse_due(value, zone, now)` |
 | `add_recipient(user_id, name, username?, aliases?)` | Бот (пересылка, фраза «добавь…») | Пополнить справочник |
-| `build_ai_context(user_id)` | Бот | Дата, TZ, проекты с псевдонимами, категории, получатели, история |
+| `build_ai_context(uow) -> AIContext` | Бот (F-24) | «Сейчас» в TZ пользователя, имя TZ, активные проекты с псевдонимами и категорией по умолчанию, категории по `sort_order`, получатели, история (≤ 10 сообщений за 30 минут, от старых к новым). Задач нет. Текст для модели — `app.ai.prompts.build_messages(context, text)` |
 | `morning_briefing(user_id)` / `evening_briefing(user_id)` | Планировщик | Тексты брифингов |
 | `weekly_report(user_id)` / `monthly_report(user_id)` | Планировщик | Отчёты + страница в Notion |
 | `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |

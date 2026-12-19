@@ -2,7 +2,7 @@
 
 PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
 
-> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя) созданы. `recipients`, `scheduled_events`, `dialog_messages` — проект. После изменения схемы этот файл обновляется.
+> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя), `recipients` и `dialog_messages` (`0005`) созданы. `scheduled_events` — проект. После изменения схемы этот файл обновляется.
 >
 > Во всех таблицах схемы задач `user_id` — `bigint NOT NULL FK → users ON DELETE CASCADE`. Перечисления — нативные типы PostgreSQL, в коде — `StrEnum` в `app/db/models.py`.
 
@@ -167,7 +167,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `user_id` | `bigint` NOT NULL | |
 | `name` | `text` NOT NULL | |
 | `aliases` | `text[]` | «жена», «команда SoftClub» |
-| `kind` | `recipient_kind` | |
+| `kind` | `recipient_kind` NOT NULL default `person` | |
 | `username` | `text` | Без `@` |
 | `link` | `text` | Ссылка на чат, если есть |
 
@@ -192,11 +192,11 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | --- | --- | --- |
 | `id` | `bigserial` PK | |
 | `user_id` | `bigint` NOT NULL | |
-| `role` | `text` | `user` / `assistant` / `tool` |
+| `role` | `text` NOT NULL | `user` / `assistant` / `tool` (CHECK `dialog_messages_role`) |
 | `content` | `text` | |
 | `created_at` | `timestamptz` | |
 
-В контекст модели попадают не больше 10 последних сообщений за 30 минут; старые удаляются периодическим заданием.
+Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`); старые удаляются периодическим заданием.
 
 ### action_log
 
