@@ -13,6 +13,10 @@ class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 
 
+class ProjectArchived(InvalidInput):
+    """A project with this name exists in the archive."""
+
+
 class NotSupported(ServiceError):
     """The call is valid but its feature is not built yet."""
 

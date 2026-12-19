@@ -17,6 +17,8 @@ BUTTON_CREATE_PROJECT = "Создать проект «{name}»"
 BUTTON_PICK_PROJECT = "Выбрать из существующих"
 BUTTON_NO_PROJECT = "Без проекта"
 NO_PROJECTS_TO_PICK = "Других проектов пока нет."
+PROJECT_ARCHIVED = "Такой проект уже есть в архиве. Выберите другой или оставьте без проекта."
+BUTTON_FAILED = "Не получилось выполнить действие."
 # Longest project name shown on a button.
 BUTTON_NAME_MAX = 30
 ASK_DUE = "«{title}» — к какому сроку?"

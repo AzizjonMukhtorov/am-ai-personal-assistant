@@ -47,6 +47,9 @@ PENDING_TTL_MINUTES = 15
 # Most projects listed under «Выбрать из существующих».
 PROJECT_PICK_LIMIT = 20
 
+# Longest name of a project the bot offers to create, in characters.
+PROJECT_NAME_MAX = 100
+
 # Most tasks a text search returns.
 SEARCH_LIMIT = 20
 

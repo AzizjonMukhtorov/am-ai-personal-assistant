@@ -27,17 +27,21 @@ def confirm_keyboard(pending_id: UUID) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[confirm, reject]])
 
 
-def unknown_project_keyboard(pending_id: UUID, name: str) -> InlineKeyboardMarkup:
+def unknown_project_keyboard(
+    pending_id: UUID, name: str, *, can_create: bool = True
+) -> InlineKeyboardMarkup:
     """«Создать проект X / Выбрать из существующих / Без проекта», one per row.
 
     The pending ID is sent as 32 hex digits so `proj:set:` with a project ID fits 64 bytes.
+    Without `can_create` the first button is left out.
     """
-    create = texts.BUTTON_CREATE_PROJECT.format(name=_short(name))
     rows = [
-        (create, f"proj:new:{pending_id.hex}"),
         (texts.BUTTON_PICK_PROJECT, f"proj:pick:{pending_id.hex}"),
         (texts.BUTTON_NO_PROJECT, f"proj:none:{pending_id.hex}"),
     ]
+    if can_create:
+        create = texts.BUTTON_CREATE_PROJECT.format(name=_short(name))
+        rows.insert(0, (create, f"proj:new:{pending_id.hex}"))
     return InlineKeyboardMarkup(
         inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=d)] for t, d in rows]
     )

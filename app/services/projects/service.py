@@ -9,10 +9,10 @@ creating anything; «Без проекта» drops it. The entry point commits.
 from typing import Any
 from uuid import UUID
 
-from app.config import PROJECT_PICK_LIMIT
+from app.config import PROJECT_NAME_MAX, PROJECT_PICK_LIMIT
 from app.db.models import PendingAction as PendingRow
 from app.db.models import Project, ProjectStatus
-from app.services.errors import InvalidInput, NotFound, PendingExpired
+from app.services.errors import InvalidInput, NotFound, PendingExpired, ProjectArchived
 from app.services.pending.service import confirm_pending, create_pending, register_tool
 from app.services.results import PendingAction, Result
 from app.services.tasks.schemas import UpdateTaskData
@@ -28,6 +28,11 @@ async def offer_project(uow: UnitOfWork, task_id: int, name: str) -> PendingActi
     return await create_pending(
         uow, PROJECT_TOOL, {"name": name, "task_id": task_id}, summary=f"Создать проект «{name}»?"
     )
+
+
+def can_create(name: str) -> bool:
+    """Whether «Создать» is offered for this name: not longer than PROJECT_NAME_MAX."""
+    return 0 < len(name.strip()) <= PROJECT_NAME_MAX
 
 
 async def create_offered_project(uow: UnitOfWork, pending_id: UUID) -> Result:
@@ -85,12 +90,12 @@ async def _offer(
 async def _create_project(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
     """Pending executor: a project made meanwhile under the same name is reused."""
     name = arguments.get("name")
-    if not isinstance(name, str) or not name.strip():
-        raise InvalidInput("name must be a non-empty string")
+    if not isinstance(name, str) or not can_create(name):
+        raise InvalidInput(f"name must be 1 to {PROJECT_NAME_MAX} characters")
     name = name.strip()
     project = await uow.projects.get_by_name(name)
     if project is not None and project.status != ProjectStatus.ACTIVE:
-        raise InvalidInput("a project with this name is archived")
+        raise ProjectArchived("a project with this name is archived")
     if project is None:
         now = uow.clock.now()
         project = Project(name=name, aliases=[], created_at=now, updated_at=now)

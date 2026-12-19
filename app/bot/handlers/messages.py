@@ -20,12 +20,13 @@ from app.ai.prompts import build_messages
 from app.bot import texts
 from app.bot.keyboards import confirm_keyboard, task_card_keyboard, unknown_project_keyboard
 from app.bot.render import render_task_card
+from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
 from app.services.due_question import ask_due
 from app.services.errors import NotFound, NotSupported, ServiceError
-from app.services.projects.service import offer_project
+from app.services.projects.service import can_create, offer_project
 from app.services.results import PendingAction, Result
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
@@ -99,9 +100,14 @@ async def _answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]:
     ]
     for name in outcome.unknown_projects:
         offer = await offer_project(uow, task_id, name)
-        text = texts.UNKNOWN_PROJECT.format(name=escape(name))
-        answers.append((text, unknown_project_keyboard(offer.id, name)))
+        text = texts.UNKNOWN_PROJECT.format(name=escape(_shorten(name, PROJECT_NAME_MAX)))
+        keyboard = unknown_project_keyboard(offer.id, name, can_create=can_create(name))
+        answers.append((text, keyboard))
     return answers
+
+
+def _shorten(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _failures(outcomes: list[CallOutcome]) -> str:

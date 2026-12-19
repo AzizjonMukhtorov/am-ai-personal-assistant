@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.bot import texts
 from app.bot.keyboards import project_choice_keyboard
 from app.db.models import Project, User
-from app.services.errors import NotFound, PendingExpired
+from app.services.errors import NotFound, PendingExpired, ProjectArchived, ServiceError
 from app.services.pending.service import confirm_pending, reject_pending
 from app.services.projects.service import (
     choose_project,
@@ -30,6 +30,9 @@ from app.services.undo.service import undo
 from app.services.uow import UnitOfWork
 
 logger = logging.getLogger(__name__)
+
+# Telegram's limit for answerCallbackQuery text.
+CALLBACK_ANSWER_MAX = 200
 
 
 def create_router() -> Router:
@@ -88,8 +91,12 @@ async def on_action_button(
     except PendingExpired:
         await callback.answer(texts.BUTTON_EXPIRED)
         return
+    except ServiceError as exc:
+        _log_failure(prefix, exc)
+        await callback.answer(texts.BUTTON_FAILED)
+        return
 
-    await callback.answer(result.message)
+    await callback.answer(_toast(result.message))
     await _remove_buttons(callback)
 
 
@@ -125,15 +132,38 @@ async def on_project_button(
     except PendingExpired:
         await callback.answer(texts.BUTTON_EXPIRED)
         return
+    except ProjectArchived:
+        await callback.answer(texts.PROJECT_ARCHIVED)
+        return
+    except ServiceError as exc:
+        _log_failure(f"proj:{action}", exc)
+        await callback.answer(texts.BUTTON_FAILED)
+        return
 
     if result is not None:
-        await callback.answer(result.message)
+        await callback.answer(_toast(result.message))
         await _remove_buttons(callback)
     elif not projects:
         await callback.answer(texts.NO_PROJECTS_TO_PICK)
     else:
         await callback.answer()
         await _replace_buttons(callback, project_choice_keyboard(pending_id, projects))
+
+
+def _toast(text: str) -> str:
+    """Telegram rejects a callback answer longer than CALLBACK_ANSWER_MAX characters."""
+    if len(text) <= CALLBACK_ANSWER_MAX:
+        return text
+    return text[: CALLBACK_ANSWER_MAX - 1] + "…"
+
+
+def _log_failure(button: str, exc: ServiceError) -> None:
+    logger.info(
+        "button %s rejected: %s",
+        button,
+        type(exc).__name__,
+        extra={"action": "button_rejected"},
+    )
 
 
 def _parse_project_data(data: str) -> tuple[str, UUID, int | None] | None:
