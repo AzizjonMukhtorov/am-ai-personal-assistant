@@ -1,0 +1,95 @@
+"""What the AI model needs to know about the user before parsing a message.
+
+Everything comes from the user's own data through the Unit of Work: the local
+date and time, the time zone, active projects with aliases, categories,
+recipients and the recent dialog. Tasks are not part of the context; the model
+finds them through tool calls. Turning this into prompt text is `app.ai.prompts`.
+"""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
+from app.db.models import RecipientKind
+from app.services.dates import user_timezone
+from app.services.uow import UnitOfWork
+
+
+@dataclass(frozen=True)
+class ProjectContext:
+    name: str
+    aliases: tuple[str, ...]
+    category: str | None  # name of the default category
+
+
+@dataclass(frozen=True)
+class CategoryContext:
+    name: str
+    description: str | None
+
+
+@dataclass(frozen=True)
+class RecipientContext:
+    name: str
+    aliases: tuple[str, ...]
+    kind: RecipientKind
+    username: str | None
+
+
+@dataclass(frozen=True)
+class HistoryMessage:
+    role: str  # user, assistant or tool
+    content: str
+
+
+@dataclass(frozen=True)
+class AIContext:
+    now: datetime  # in the user's time zone
+    timezone: str
+    projects: tuple[ProjectContext, ...]
+    categories: tuple[CategoryContext, ...]
+    recipients: tuple[RecipientContext, ...]
+    history: tuple[HistoryMessage, ...]
+
+
+async def build_ai_context(uow: UnitOfWork) -> AIContext:
+    zone = await user_timezone(uow)
+    now = uow.clock.now()
+
+    categories = await uow.categories.list_all()
+    category_names = {category.id: category.name for category in categories}
+    projects = sorted(await uow.projects.list_active(), key=lambda p: p.name.casefold())
+    recipients = sorted(await uow.recipients.list_all(), key=lambda r: r.name.casefold())
+    since = now - timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
+    history = await uow.dialog.recent(since, DIALOG_HISTORY_LIMIT)
+
+    return AIContext(
+        now=now.astimezone(zone),
+        timezone=zone.key,
+        projects=tuple(
+            ProjectContext(
+                name=project.name,
+                aliases=tuple(project.aliases or ()),
+                category=category_names.get(project.default_category_id)
+                if project.default_category_id is not None
+                else None,
+            )
+            for project in projects
+        ),
+        categories=tuple(
+            CategoryContext(name=category.name, description=category.description)
+            for category in categories
+        ),
+        recipients=tuple(
+            RecipientContext(
+                name=recipient.name,
+                aliases=tuple(recipient.aliases or ()),
+                kind=recipient.kind,
+                username=recipient.username,
+            )
+            for recipient in recipients
+        ),
+        history=tuple(
+            HistoryMessage(role=message.role, content=message.content) for message in history
+        ),
+    )

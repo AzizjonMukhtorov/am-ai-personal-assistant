@@ -58,6 +58,11 @@ class ProjectStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+class RecipientKind(StrEnum):
+    PERSON = "person"
+    GROUP = "group"
+
+
 def pg_enum(enum: type[StrEnum], name: str) -> Enum:
     """Native PostgreSQL enum stored by value; the type is created by migrations."""
     return Enum(
@@ -256,6 +261,36 @@ class Reminder(Base):
     # True when the user asked explicitly ("напомни..."); overrides reminder rules.
     is_explicit: Mapped[bool] = mapped_column(server_default=text("false"))
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class Recipient(Base):
+    __tablename__ = "recipients"
+    __table_args__ = (Index("ix_recipients_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    name: Mapped[str] = mapped_column(Text)
+    aliases: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
+    kind: Mapped[RecipientKind] = mapped_column(
+        pg_enum(RecipientKind, "recipient_kind"), server_default=RecipientKind.PERSON.value
+    )
+    # Without the leading "@".
+    username: Mapped[str | None] = mapped_column(Text)
+    link: Mapped[str | None] = mapped_column(Text)
+
+
+class DialogMessage(Base):
+    __tablename__ = "dialog_messages"
+    __table_args__ = (
+        CheckConstraint("role IN ('user', 'assistant', 'tool')", name="dialog_messages_role"),
+        Index("ix_dialog_messages_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    role: Mapped[str] = mapped_column(Text)
+    content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ActionLog(Base):

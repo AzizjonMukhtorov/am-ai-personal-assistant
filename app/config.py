@@ -22,6 +22,10 @@ DEFAULT_TIMEZONE = "Asia/Dushanbe"
 DUE_MAX_PAST_DAYS = 365
 DUE_MAX_FUTURE_DAYS = 5 * 365
 
+# The AI sees at most this many recent dialog messages, none older than the window.
+DIALOG_HISTORY_LIMIT = 10
+DIALOG_HISTORY_WINDOW_MINUTES = 30
+
 # Changing more tasks than this at once needs the confirm button.
 BULK_CONFIRM_THRESHOLD = 5
 

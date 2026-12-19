@@ -29,3 +29,12 @@ class CategoryRepository:
             )
         )
         return {name.casefold() for name in result}
+
+    async def list_all(self) -> list[Category]:
+        """System categories and the user's own, by sort order."""
+        result = await self._session.scalars(
+            select(Category)
+            .where(or_(Category.user_id.is_(None), Category.user_id == self._user_id))
+            .order_by(Category.sort_order, Category.id)
+        )
+        return list(result)

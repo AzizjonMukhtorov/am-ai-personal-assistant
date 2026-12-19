@@ -5,7 +5,7 @@ from collections.abc import Sequence
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Project
+from app.db.models import Project, ProjectStatus
 
 
 class ProjectRepository:
@@ -34,3 +34,12 @@ class ProjectRepository:
             select(Project).where(Project.id.in_(project_ids), Project.user_id == self._user_id)
         )
         return list(result.scalars())
+
+    async def list_active(self) -> list[Project]:
+        """The user's active projects, in no particular order."""
+        result = await self._session.scalars(
+            select(Project).where(
+                Project.user_id == self._user_id, Project.status == ProjectStatus.ACTIVE
+            )
+        )
+        return list(result)
