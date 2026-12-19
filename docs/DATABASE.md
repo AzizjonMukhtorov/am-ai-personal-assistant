@@ -166,7 +166,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `id` | `bigserial` PK | |
 | `user_id` | `bigint` NOT NULL | |
 | `name` | `text` NOT NULL | |
-| `aliases` | `text[]` | «жена», «команда SoftClub» |
+| `aliases` | `text[]` NOT NULL default `'{}'` | «жена», «команда SoftClub» |
 | `kind` | `recipient_kind` NOT NULL default `person` | |
 | `username` | `text` | Без `@` |
 | `link` | `text` | Ссылка на чат, если есть |
@@ -193,10 +193,10 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `id` | `bigserial` PK | |
 | `user_id` | `bigint` NOT NULL | |
 | `role` | `text` NOT NULL | `user` / `assistant` / `tool` (CHECK `dialog_messages_role`) |
-| `content` | `text` | |
-| `created_at` | `timestamptz` | |
+| `content` | `text` NOT NULL | |
+| `created_at` | `timestamptz` NOT NULL default `now()` | |
 
-Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`); старые удаляются периодическим заданием.
+Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`). Запись и очистка старых сообщений — F-29: пока таблицу никто не пишет.
 
 ### action_log
 

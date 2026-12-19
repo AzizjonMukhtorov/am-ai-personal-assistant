@@ -34,7 +34,7 @@
 | `NOTION_PARENT_PAGE_ID` | нет | Страница, где бот создаст базы |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | да | Для контейнера PostgreSQL |
 | `DATABASE_URL` | да | `postgresql+asyncpg://user:pass@db:5432/assistant` |
-| `DEFAULT_TIMEZONE` | нет | По умолчанию `Asia/Dushanbe` |
+| `DEFAULT_TIMEZONE` | нет | Часовой пояс новых пользователей, название IANA (по умолчанию `Asia/Dushanbe`). Неизвестное значение — ошибка при старте. У существующих пользователей пояс не меняется: он хранится в `user_settings.timezone` |
 | `LOG_LEVEL` | нет | `INFO` |
 
 Сгенерировать секрет:
