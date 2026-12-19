@@ -1,4 +1,4 @@
-"""Callback buttons: undo:, confirm:, reject:, done:.
+"""Callback buttons: undo:, confirm:, reject:, done:, proj:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
 the result. Other prefixes (edit:, pick:, move:, ...) belong to later features.
@@ -10,13 +10,20 @@ from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
-from app.db.models import User
+from app.bot.keyboards import project_choice_keyboard
+from app.db.models import Project, User
 from app.services.errors import NotFound, PendingExpired
 from app.services.pending.service import confirm_pending, reject_pending
+from app.services.projects.service import (
+    choose_project,
+    create_offered_project,
+    project_choices,
+    skip_project,
+)
 from app.services.results import Result
 from app.services.tasks.service import complete_task
 from app.services.undo.service import undo
@@ -29,6 +36,7 @@ def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="callbacks")
     router.callback_query.register(on_action_button, F.data.regexp(r"^(undo|done|confirm|reject):"))
+    router.callback_query.register(on_project_button, F.data.startswith("proj:"))
     return router
 
 
@@ -83,6 +91,75 @@ async def on_action_button(
 
     await callback.answer(result.message)
     await _remove_buttons(callback)
+
+
+async def on_project_button(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """proj:new:, proj:pick:, proj:none:, proj:set:<pending>:<project> under an offer."""
+    parsed = _parse_project_data(callback.data or "")
+    if parsed is None:
+        await callback.answer(texts.BUTTON_BAD_DATA)
+        return
+    action, pending_id, project_id = parsed
+    projects: list[Project] = []
+    result: Result | None = None
+
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            if action == "pick":
+                projects = await project_choices(uow, pending_id)
+            elif action == "new":
+                result = await create_offered_project(uow, pending_id)
+            elif action == "none":
+                result = await skip_project(uow, pending_id)
+            else:
+                assert project_id is not None
+                result = await choose_project(uow, pending_id, project_id)
+            await uow.commit()
+    except NotFound:
+        await callback.answer(texts.BUTTON_NOT_FOUND)
+        return
+    except PendingExpired:
+        await callback.answer(texts.BUTTON_EXPIRED)
+        return
+
+    if result is not None:
+        await callback.answer(result.message)
+        await _remove_buttons(callback)
+    elif not projects:
+        await callback.answer(texts.NO_PROJECTS_TO_PICK)
+    else:
+        await callback.answer()
+        await _replace_buttons(callback, project_choice_keyboard(pending_id, projects))
+
+
+def _parse_project_data(data: str) -> tuple[str, UUID, int | None] | None:
+    parts = data.split(":")
+    if len(parts) < 3 or parts[0] != "proj":
+        return None
+    action, raw = parts[1], parts[2]
+    expected = 4 if action == "set" else 3
+    if action not in ("new", "pick", "none", "set") or len(parts) != expected:
+        return None
+    try:
+        pending_id = UUID(hex=raw)
+        project_id = _parse_id(parts[3]) if action == "set" else None
+    except ValueError:
+        return None
+    return action, pending_id, project_id
+
+
+async def _replace_buttons(callback: CallbackQuery, markup: InlineKeyboardMarkup) -> None:
+    message: Any = callback.message
+    if not isinstance(message, Message):
+        return
+    try:
+        await message.edit_reply_markup(reply_markup=markup)
+    except TelegramBadRequest:
+        logger.info("could not replace buttons", extra={"action": "replace_buttons"})
 
 
 async def _remove_buttons(callback: CallbackQuery) -> None:

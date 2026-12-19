@@ -1,10 +1,12 @@
 """Inline keyboards. Callback prefixes are listed in docs/API.md."""
 
+from collections.abc import Sequence
 from uuid import UUID
 
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
+from app.db.models import Project
 
 
 def task_card_keyboard(*, task_id: int, action_log_id: int | None) -> InlineKeyboardMarkup:
@@ -23,3 +25,45 @@ def confirm_keyboard(pending_id: UUID) -> InlineKeyboardMarkup:
     confirm = InlineKeyboardButton(text=texts.BUTTON_CONFIRM, callback_data=f"confirm:{pending_id}")
     reject = InlineKeyboardButton(text=texts.BUTTON_REJECT, callback_data=f"reject:{pending_id}")
     return InlineKeyboardMarkup(inline_keyboard=[[confirm, reject]])
+
+
+def unknown_project_keyboard(pending_id: UUID, name: str) -> InlineKeyboardMarkup:
+    """«Создать проект X / Выбрать из существующих / Без проекта», one per row.
+
+    The pending ID is sent as 32 hex digits so `proj:set:` with a project ID fits 64 bytes.
+    """
+    create = texts.BUTTON_CREATE_PROJECT.format(name=_short(name))
+    rows = [
+        (create, f"proj:new:{pending_id.hex}"),
+        (texts.BUTTON_PICK_PROJECT, f"proj:pick:{pending_id.hex}"),
+        (texts.BUTTON_NO_PROJECT, f"proj:none:{pending_id.hex}"),
+    ]
+    return InlineKeyboardMarkup(
+        inline_keyboard=[[InlineKeyboardButton(text=t, callback_data=d)] for t, d in rows]
+    )
+
+
+def project_choice_keyboard(pending_id: UUID, projects: Sequence[Project]) -> InlineKeyboardMarkup:
+    """One button per project, then «Без проекта»."""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=_short(project.name), callback_data=f"proj:set:{pending_id.hex}:{project.id}"
+            )
+        ]
+        for project in projects
+    ]
+    rows.append(
+        [
+            InlineKeyboardButton(
+                text=texts.BUTTON_NO_PROJECT, callback_data=f"proj:none:{pending_id.hex}"
+            )
+        ]
+    )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _short(name: str) -> str:
+    if len(name) <= texts.BUTTON_NAME_MAX:
+        return name
+    return name[: texts.BUTTON_NAME_MAX - 1] + "…"

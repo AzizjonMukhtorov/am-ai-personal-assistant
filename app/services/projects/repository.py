@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Project, ProjectStatus
@@ -43,3 +43,12 @@ class ProjectRepository:
             )
         )
         return list(result)
+
+    async def get_by_name(self, name: str) -> Project | None:
+        """The user's project with this name in any status, ignoring case."""
+        result = await self._session.execute(
+            select(Project).where(
+                Project.user_id == self._user_id, func.lower(Project.name) == name.lower()
+            )
+        )
+        return result.scalar_one_or_none()

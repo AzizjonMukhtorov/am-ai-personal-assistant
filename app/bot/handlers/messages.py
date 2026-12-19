@@ -2,8 +2,9 @@
 
 The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
-successful call gets its own answer (a task card or a confirm prompt); failed
-calls are listed in one message, and the question about a missing due date,
+successful call gets its own answer (a task card or a confirm prompt), a created
+task naming unknown projects gets an offer per name; failed calls are listed in
+one message, and the question about a missing due date,
 if any, comes last.
 """
 
@@ -17,13 +18,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
 from app.ai.prompts import build_messages
 from app.bot import texts
-from app.bot.keyboards import confirm_keyboard, task_card_keyboard
+from app.bot.keyboards import confirm_keyboard, task_card_keyboard, unknown_project_keyboard
 from app.bot.render import render_task_card
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
 from app.services.due_question import ask_due
 from app.services.errors import NotFound, NotSupported, ServiceError
+from app.services.projects.service import offer_project
 from app.services.results import PendingAction, Result
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
@@ -59,7 +61,10 @@ async def on_text(
 
     async with UnitOfWork(session_factory, user.id) as uow:
         outcomes = await execute_calls(uow, reply.tool_calls)
-        answers = [await _answer(uow, outcome) for outcome in outcomes if outcome.error is None]
+        answers = []
+        for outcome in outcomes:
+            if outcome.error is None:
+                answers.extend(await _answers(uow, outcome))
         asked = await ask_due(uow, outcomes)
         asked_task = await uow.tasks.get(asked) if asked is not None else None
         question = asked_task.title if asked_task is not None else None
@@ -76,22 +81,27 @@ async def on_text(
         )
 
 
-async def _answer(uow: UnitOfWork, outcome: CallOutcome) -> Answer:
+async def _answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]:
+    """The call's answer, then an offer per unknown project of a created task."""
     result = outcome.result
     if isinstance(result, PendingAction):
-        return escape(result.summary), confirm_keyboard(result.id)
+        return [(escape(result.summary), confirm_keyboard(result.id))]
     assert isinstance(result, Result)
     if outcome.tool not in CARD_TOOLS or not result.entity_ids:
-        return escape(result.message), None
+        return [(escape(result.message), None)]
     task_id = result.entity_ids[0]
     view = await task_view(uow, task_id)
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
-    if outcome.unknown_projects:
-        names = ", ".join(escape(name) for name in outcome.unknown_projects)
-        card += "\n" + texts.UNKNOWN_PROJECTS.format(names=names)
-    return card, task_card_keyboard(task_id=task_id, action_log_id=result.action_log_id)
+    answers: list[Answer] = [
+        (card, task_card_keyboard(task_id=task_id, action_log_id=result.action_log_id))
+    ]
+    for name in outcome.unknown_projects:
+        offer = await offer_project(uow, task_id, name)
+        text = texts.UNKNOWN_PROJECT.format(name=escape(name))
+        answers.append((text, unknown_project_keyboard(offer.id, name)))
+    return answers
 
 
 def _failures(outcomes: list[CallOutcome]) -> str:

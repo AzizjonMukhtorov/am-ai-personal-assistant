@@ -12,7 +12,13 @@ BUTTON_CONFIRM = "Подтвердить"
 BUTTON_REJECT = "Не надо"
 
 NOTHING_TO_DO = "Не понял, что сделать. Опишите задачу одним сообщением."
-UNKNOWN_PROJECTS = "Проект не найден: {names}"
+UNKNOWN_PROJECT = "Проект «{name}» не найден, задача сохранена без него. Что сделать?"
+BUTTON_CREATE_PROJECT = "Создать проект «{name}»"
+BUTTON_PICK_PROJECT = "Выбрать из существующих"
+BUTTON_NO_PROJECT = "Без проекта"
+NO_PROJECTS_TO_PICK = "Других проектов пока нет."
+# Longest project name shown on a button.
+BUTTON_NAME_MAX = 30
 ASK_DUE = "«{title}» — к какому сроку?"
 CALLS_FAILED = "⚠️ Не получилось:"
 
