@@ -260,7 +260,7 @@
 
 - **Тесты:** задача без даты сохраняется сразу и бот спрашивает «к какому сроку?»; ответ записывается в эту задачу; второй раз не спрашивает.
 - **Зависит от:** F-24.
-- **Сделано:** `app/services/due_question.py` (`ask_due`), `tasks.due_asked_at` (миграция `0006`), открытый вопрос в `AIContext.awaiting_due` и промпте ([ADR-018](DECISIONS.md#adr-018-вопрос-о-сроке-отметка-на-задаче-ответ-через-контекст-ии)), тесты — `tests/test_due_question.py`.
+- **Сделано:** `app/services/due_question.py` (`ask_due`), `tasks.due_asked_at` (миграция `0006`), открытый вопрос в `AIContext.awaiting_due` и промпте ([ADR-018](DECISIONS.md#adr-018-вопрос-о-сроке-отметка-на-задаче-ответ-через-контекст-ии)), тесты — `tests/test_due_question.py`. После ревью: вопрос открыт только для следующего сообщения (`tasks.due_question_closed_at`, миграция `0007`, `close_due_question`, [ADR-020](DECISIONS.md#adr-020-вопрос-о-сроке-открыт-только-для-следующего-сообщения)), тесты — `tests/test_due_question_close.py`.
 
 ### [x] F-26. Неизвестный проект
 
