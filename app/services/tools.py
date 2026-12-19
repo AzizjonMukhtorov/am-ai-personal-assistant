@@ -8,7 +8,6 @@ Dates stay strings here: `app.services.dates.normalize_due` turns them into
 UTC (F-22); executing the calls is F-24.
 """
 
-import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -27,6 +26,7 @@ from pydantic import (
 )
 
 from app.db.models import TaskKind, TaskPriority, TaskStatus
+from app.services.dates import DATE_ONLY, DATE_TIME
 from app.services.errors import InvalidInput, NotFound
 from app.services.uow import UnitOfWork
 
@@ -51,23 +51,26 @@ ClockTime = Annotated[str, StringConstraints(pattern=r"^([01]\d|2[0-3]):[0-5]\d$
 
 
 def _iso_date_or_datetime(value: str) -> str:
-    """`YYYY-MM-DD` or an ISO 8601 date-time; the string itself is kept for F-22."""
-    try:
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            date.fromisoformat(value)
-        else:
-            datetime.fromisoformat(value)
-    except ValueError:
-        raise ValueError("must be an ISO 8601 date or date-time") from None
-    return value
+    """`YYYY-MM-DD` or a strict date-time (see `app.services.dates`); the string is kept."""
+    if DATE_ONLY.fullmatch(value):
+        _check(date.fromisoformat, value, "must be YYYY-MM-DD or YYYY-MM-DDTHH:MM")
+        return value
+    return _iso_datetime(value)
 
 
 def _iso_datetime(value: str) -> str:
-    try:
-        datetime.fromisoformat(value)
-    except ValueError:
-        raise ValueError("must be an ISO 8601 date-time") from None
+    """`YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM]`; other ISO 8601 forms are rejected."""
+    if not DATE_TIME.fullmatch(value):
+        raise ValueError("must be YYYY-MM-DDTHH:MM")
+    _check(datetime.fromisoformat, value, "must be YYYY-MM-DDTHH:MM")
     return value
+
+
+def _check(parse: Callable[[str], object], value: str, message: str) -> None:
+    try:
+        parse(value)
+    except ValueError:
+        raise ValueError(message) from None
 
 
 IsoDate = Annotated[str, AfterValidator(_iso_date_or_datetime)]

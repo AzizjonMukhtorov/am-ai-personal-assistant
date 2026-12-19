@@ -1,9 +1,11 @@
 """Due dates from the model turned into UTC, in the user's time zone.
 
 The model writes dates as the user says them: `YYYY-MM-DD` for a day, or
-`YYYY-MM-DDTHH:MM` for a moment, both in the user's time zone (an explicit
-offset wins). A day alone means "by the end of that day". The time zone comes
-from `user_settings`, never from the server.
+`YYYY-MM-DDTHH:MM[:SS]` for a moment, both in the user's time zone (an explicit
+`Z` or `±HH:MM` offset wins). Other ISO 8601 forms are rejected: `20260306`
+would otherwise become midnight "with a time". A day alone means "by the end of
+that day". Reminders and `send_at` are moments only (`parse_moment`). The time
+zone comes from `user_settings`, never from the server.
 """
 
 import re
@@ -20,6 +22,7 @@ from app.services.uow import UnitOfWork
 
 END_OF_DAY = time(23, 59, 59)
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
+DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?")
 
 
 @dataclass(frozen=True)
@@ -36,20 +39,42 @@ def parse_due(value: str, zone: ZoneInfo, now: datetime) -> Due:
     try:
         if DATE_ONLY.fullmatch(value):
             local = datetime.combine(date.fromisoformat(value), END_OF_DAY, tzinfo=zone)
-            has_time = False
+            at, has_time = local.astimezone(UTC), False
         else:
-            local = datetime.fromisoformat(value)
-            if local.tzinfo is None:
-                local = local.replace(tzinfo=zone)
-            has_time = True
+            at, has_time = _moment(value, zone), True
     except ValueError:
-        raise InvalidInput("due must be an ISO 8601 date or date-time") from None
-    at = local.astimezone(UTC)
+        raise InvalidInput("due must be YYYY-MM-DD or YYYY-MM-DDTHH:MM") from None
     earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
     latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
     if not earliest <= at <= latest:
         raise InvalidInput("due is out of range")
     return Due(at=at, has_time=has_time)
+
+
+def parse_moment(value: str, zone: ZoneInfo, now: datetime) -> datetime:
+    """A reminder or send time in UTC; raises InvalidInput if malformed, past or too far."""
+    if now.utcoffset() is None:
+        raise ValueError("now must be timezone-aware")
+    try:
+        at = _moment(value.strip(), zone)
+    except ValueError:
+        raise InvalidInput("time must be YYYY-MM-DDTHH:MM") from None
+    # The current minute still counts: "remind me now" is written without seconds.
+    earliest = now.replace(second=0, microsecond=0)
+    latest = now + timedelta(days=DUE_MAX_FUTURE_DAYS)
+    if not earliest <= at <= latest:
+        raise InvalidInput("time is out of range")
+    return at
+
+
+def _moment(value: str, zone: ZoneInfo) -> datetime:
+    """`YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM]` in UTC, local to `zone` without an offset."""
+    if not DATE_TIME.fullmatch(value):
+        raise ValueError("not a strict ISO 8601 date-time")
+    local = datetime.fromisoformat(value)
+    if local.tzinfo is None:
+        local = local.replace(tzinfo=zone)
+    return local.astimezone(UTC)
 
 
 async def user_timezone(uow: UnitOfWork) -> ZoneInfo:
@@ -66,3 +91,8 @@ async def user_timezone(uow: UnitOfWork) -> ZoneInfo:
 async def normalize_due(uow: UnitOfWork, value: str) -> Due:
     """`parse_due` with the user's time zone and the Unit of Work clock."""
     return parse_due(value, await user_timezone(uow), uow.clock.now())
+
+
+async def normalize_moment(uow: UnitOfWork, value: str) -> datetime:
+    """`parse_moment` with the user's time zone and the Unit of Work clock."""
+    return parse_moment(value, await user_timezone(uow), uow.clock.now())

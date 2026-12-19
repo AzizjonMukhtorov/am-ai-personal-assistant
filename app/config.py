@@ -26,6 +26,13 @@ DUE_MAX_FUTURE_DAYS = 5 * 365
 DIALOG_HISTORY_LIMIT = 10
 DIALOG_HISTORY_WINDOW_MINUTES = 30
 
+# User data in the system prompt: items per list, aliases per item, text lengths.
+# Names may come from forwarded messages, so they are kept short and on one line.
+PROMPT_MAX_ITEMS = 50
+PROMPT_MAX_ALIASES = 10
+PROMPT_MAX_NAME_LENGTH = 80
+PROMPT_MAX_DESCRIPTION_LENGTH = 200
+
 # Changing more tasks than this at once needs the confirm button.
 BULK_CONFIRM_THRESHOLD = 5
 
