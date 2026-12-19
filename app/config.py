@@ -47,6 +47,9 @@ PENDING_TTL_MINUTES = 15
 # Most projects listed under «Выбрать из существующих».
 PROJECT_PICK_LIMIT = 20
 
+# Most tasks a text search returns.
+SEARCH_LIMIT = 20
+
 # System category of a task when neither the model nor a project names one.
 FALLBACK_CATEGORY = "Personal"
 

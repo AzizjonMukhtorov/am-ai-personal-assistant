@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Task, TaskProject, TaskStatus
@@ -67,6 +67,21 @@ class TaskRepository:
             .limit(1)
         )
         return result.scalar_one_or_none()
+
+    async def search(self, query: str, limit: int) -> list[Task]:
+        """Active tasks whose title or description match every word of `query`, best first."""
+        tsquery = func.plainto_tsquery("russian", query)
+        result = await self._session.scalars(
+            select(Task)
+            .where(
+                Task.user_id == self._user_id,
+                Task.archived_at.is_(None),
+                Task.search_vector.bool_op("@@")(tsquery),
+            )
+            .order_by(func.ts_rank(Task.search_vector, tsquery).desc(), Task.id.desc())
+            .limit(limit)
+        )
+        return list(result)
 
     async def project_ids(self, task_id: int) -> list[int]:
         """IDs of the task's projects, ascending."""
