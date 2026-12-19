@@ -4,7 +4,8 @@ The model only proposes a call. `parse_call` checks its shape (known tool, known
 fields, valid enums and formats) and `check_call` checks it against the user's
 data (task IDs, category names) before anything is executed. `user_id` is never
 taken from the model: it is dropped here and comes from the Unit of Work.
-Turning dates into UTC is F-22; executing the calls is F-24.
+Dates stay strings here: `app.services.dates.normalize_due` turns them into
+UTC (F-22); executing the calls is F-24.
 """
 
 import re

@@ -15,6 +15,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 WEBHOOK_SECRET_MIN_LENGTH = 16
 WEBHOOK_SECRET_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{WEBHOOK_SECRET_MIN_LENGTH},256}}")
 
+# Time zone of a user whose settings do not name a valid one.
+DEFAULT_TIMEZONE = "Asia/Dushanbe"
+
 # Due dates outside this window are treated as a parsing mistake and rejected.
 DUE_MAX_PAST_DAYS = 365
 DUE_MAX_FUTURE_DAYS = 5 * 365
@@ -67,7 +70,7 @@ class Settings(BaseSettings):
     database_url: SecretStr
 
     # General
-    default_timezone: str = "Asia/Dushanbe"
+    default_timezone: str = DEFAULT_TIMEZONE
     log_level: str = "INFO"
 
     @field_validator(
