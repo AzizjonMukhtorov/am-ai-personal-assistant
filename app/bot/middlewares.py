@@ -10,6 +10,7 @@ from aiogram.types import User as TelegramUser
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.config import DEFAULT_TIMEZONE
 from app.services.users import get_or_create_user
 
 Handler = Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]]
@@ -40,13 +41,20 @@ class OwnerOnlyMiddleware(BaseMiddleware):
 
 
 class UserMiddleware(BaseMiddleware):
-    """Puts the database user into handler data as `user`."""
+    """Puts the database user into handler data as `user`; new users get `default_timezone`."""
 
-    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        default_timezone: str = DEFAULT_TIMEZONE,
+    ) -> None:
         self.session_factory = session_factory
+        self.default_timezone = default_timezone
 
     async def __call__(self, handler: Handler, event: TelegramObject, data: dict[str, Any]) -> Any:
         sender: TelegramUser = data["event_from_user"]
         async with self.session_factory() as session:
-            data["user"] = await get_or_create_user(session, telegram_id=sender.id)
+            data["user"] = await get_or_create_user(
+                session, telegram_id=sender.id, timezone=self.default_timezone
+            )
         return await handler(event, data)

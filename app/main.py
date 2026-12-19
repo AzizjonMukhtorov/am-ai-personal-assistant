@@ -71,7 +71,9 @@ def build(settings: Settings) -> Components:
     )
     bot = Bot(settings.telegram_bot_token.get_secret_value())
     dispatcher = create_dispatcher(
-        owner_telegram_id=settings.owner_telegram_id, session_factory=session_factory
+        owner_telegram_id=settings.owner_telegram_id,
+        session_factory=session_factory,
+        default_timezone=settings.default_timezone,
     )
     dispatcher.workflow_data["ai"] = ai
     dispatcher.include_router(callbacks.create_router())

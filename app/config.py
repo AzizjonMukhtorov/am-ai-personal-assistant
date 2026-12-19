@@ -6,6 +6,7 @@ logs or reprs. See docs/SETUP.md for the variable list.
 
 import re
 from functools import lru_cache
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -15,7 +16,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 WEBHOOK_SECRET_MIN_LENGTH = 16
 WEBHOOK_SECRET_PATTERN = re.compile(rf"[A-Za-z0-9_-]{{{WEBHOOK_SECRET_MIN_LENGTH},256}}")
 
-# Time zone of a user whose settings do not name a valid one.
+# Time zone of a new user unless DEFAULT_TIMEZONE says otherwise, and of a user whose
+# settings do not name a valid one.
 DEFAULT_TIMEZONE = "Asia/Dushanbe"
 
 # Due dates outside this window are treated as a parsing mistake and rejected.
@@ -99,6 +101,15 @@ class Settings(BaseSettings):
     def _not_empty(cls, value: SecretStr) -> SecretStr:
         if not value.get_secret_value():
             raise ValueError("must not be empty")
+        return value
+
+    @field_validator("default_timezone")
+    @classmethod
+    def _known_timezone(cls, value: str) -> str:
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError):
+            raise ValueError("must be an IANA time zone, e.g. Asia/Dushanbe") from None
         return value
 
     @field_validator("groq_api_key", "gemini_api_key")

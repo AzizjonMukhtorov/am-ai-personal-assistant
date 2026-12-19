@@ -13,10 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from sqlalchemy import select
-
 from app.config import DEFAULT_TIMEZONE, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
-from app.db.models import UserSettings
 from app.services.errors import InvalidInput
 from app.services.uow import UnitOfWork
 
@@ -79,9 +76,7 @@ def _moment(value: str, zone: ZoneInfo) -> datetime:
 
 async def user_timezone(uow: UnitOfWork) -> ZoneInfo:
     """The user's time zone; the default one if settings are missing or broken."""
-    name = await uow.session.scalar(
-        select(UserSettings.timezone).where(UserSettings.user_id == uow.user_id)
-    )
+    name = await uow.settings.timezone()
     try:
         return ZoneInfo(name or DEFAULT_TIMEZONE)
     except (ZoneInfoNotFoundError, ValueError):
