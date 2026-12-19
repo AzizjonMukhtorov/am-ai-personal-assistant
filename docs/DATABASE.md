@@ -112,7 +112,7 @@ erDiagram
 | `status` | `task_status` default `todo` | |
 | `priority` | `task_priority` default `medium` | |
 | `kind` | `task_kind` default `task` | `meeting` требует `due_at` и `due_has_time = true` (CHECK `meeting_has_time`) |
-| `due_at` | `timestamptz` | Для даты без времени — конец дня в TZ пользователя |
+| `due_at` | `timestamptz` | Для даты без времени — конец дня (23:59:59) в TZ пользователя |
 | `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени; `true` только при заданном `due_at` (CHECK `due_time_needs_date`) |
 | `category_id` | `int` NOT NULL FK → categories | Ровно одна |
 | `recurrence_rule` | `text` | RRULE (RFC 5545): `FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,WE`, `FREQ=MONTHLY;BYMONTHDAY=15` |

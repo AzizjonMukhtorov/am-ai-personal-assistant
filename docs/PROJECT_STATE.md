@@ -2,18 +2,18 @@
 
 Актуальная память проекта. Обновляется в конце каждой рабочей сессии: что сделано, что в работе, что блокирует.
 
-**Последнее обновление:** 2026-12-18
+**Последнее обновление:** 2026-12-19
 
 ## Кратко
 
 | | |
 | --- | --- |
-| Этап | MVP — M1 закрыт (11 / 11); M2 «ИИ» начат, 4 / 15 |
-| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task`, `update_tasks`, `undo`, карточка задачи, обработка кнопок, ИИ-клиент с несколькими ключами, сборка приложения, реестр функций для ИИ (F-01 – F-21) |
+| Этап | MVP — M1 закрыт (11 / 11); M2 «ИИ» начат, 5 / 15 |
+| Код | Каркас `app/`, инструменты, конфигурация, БД и миграции, Docker, пользователи и категории, JSON-логи, HTTP `/health` и webhook, белый список, тест границы слоя функций, схема задач, Unit of Work, `create_task`, `update_task`, `complete_task`, подтверждения, `delete_task`, `update_tasks`, `undo`, карточка задачи, обработка кнопок, ИИ-клиент с несколькими ключами, сборка приложения, реестр функций для ИИ, нормализация дат (F-01 – F-22) |
 | Документация | Создана (спецификация, архитектура, схема БД, API, решения, задачи) |
 | Репозиторий | [github.com/AzizjonMukhtorov/am-ai-personal-assistant](https://github.com/AzizjonMukhtorov/am-ai-personal-assistant), ветка `main` |
 | Развёртывание | Локально: `docker compose up -d --build`, бот в режиме polling |
-| Следующий шаг | F-22 — см. [PLAN.md](PLAN.md) |
+| Следующий шаг | F-23 — см. [PLAN.md](PLAN.md) |
 
 ## Что сделано
 
@@ -73,6 +73,7 @@
 - 2026-12-18 — F-21: `app/services/tools.py` — реестр `TOOLS` (8 функций из API.md), `tool_definitions()`, `parse_call()` (форма; `UnknownTool`/`InvalidInput`, `user_id` от модели отбрасывается), `check_call(uow, call)` (своя активная задача по ID, известные категории). Новое: `CategoryRepository.names()`. Живая проверка: Groq (`qwen/qwen3.8-27b`) и Gemini принимают схемы, их вызовы проходят `parse_call`. Тесты — `tests/test_tools.py`.
 - 2026-12-18 — Найдено при F-21: с F-20b падал `test_env_example_lists_every_setting` — в `.env.example` был `BOT_MODE`, которого нет в `Settings`. Убран из шаблона (переменную читает Compose), описан в SETUP.
 - 2026-12-19 — Ревью F-21 (тесты — `tests/test_tools_review.py`): ошибка обрезает каждую часть пути и показывает не больше трёх ошибок; `null` в `update_task.changes` — только для `description`/`due`/`recurrence`, в `update_settings` — нигде (механизм `_null_clears` в `_Args`); `tool_definitions()` раскрывает `$ref`, убирает `title` и `null`-варианты, `const` → `enum`, у всех полей описания. Живая проверка на 5 фразах: Gemini — все вызовы проходят `parse_call`; Groq схемы принимает, но упирается в лимит (см. «Открытые вопросы»).
+- 2026-12-19 — F-22: `app/services/dates.py` — `parse_due(value, zone, now) -> Due(at, has_time)`: `YYYY-MM-DD` → 23:59:59 в TZ пользователя, `has_time=false`; `YYYY-MM-DDTHH:MM` → это время в TZ пользователя (явное смещение важнее), `has_time=true`; результат в UTC; неверный формат и срок вне окна «год назад — 5 лет вперёд» → `InvalidInput`. `user_timezone(uow)` читает `user_settings.timezone`, без строки или с битым значением — `DEFAULT_TIMEZONE` (`Asia/Dushanbe`, `app/config.py`); TZ сервера не участвует. `normalize_due(uow, value)` — обе вместе с `uow.clock`. Тесты — `tests/test_dates.py`.
 
 ## В работе
 
@@ -108,5 +109,5 @@
 
 ## Заметки для следующей сессии
 
-- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-22. Роутер кнопок подключать через `create_router()`. Карточку рисовать так: `render_task_card(...)` + `task_card_keyboard(...)`, `parse_mode=HTML`; название категории и проектов хендлер берёт из БД, часовой пояс — из `user_settings`. Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
+- Дальше — [PLAN.md](PLAN.md), первая неотмеченная функция F-23. Строки `due` из вызовов ИИ переводить через `normalize_due(uow, value)` → `CreateTaskData(due_at=due.at, due_has_time=due.has_time)` (в F-24); `reminders` и `send_at` пока не разбираются. Роутер кнопок подключать через `create_router()`. Карточку рисовать так: `render_task_card(...)` + `task_card_keyboard(...)`, `parse_mode=HTML`; название категории и проектов хендлер берёт из БД, часовой пояс — из `user_settings`. Повторы по RRULE для `complete_task` — F-38. `updated_at` при изменениях ставить явно из `uow.clock` (иначе сработает `onupdate=func.now()` базы). Сценарии пишутся как `create_task(uow, data)` поверх `UnitOfWork`; новые методы репозиториев добавлять по мере надобности. Явные напоминания при создании задачи (`reminders` в API) пока не реализованы — решить, в какой функции (M4/M5). До первых хендлеров M1 решить вопрос о типе чата (см. «Открытые вопросы»).
 - Все правила разработки — в [AGENTS.md](../AGENTS.md) и [CONVENTIONS.md](CONVENTIONS.md).
