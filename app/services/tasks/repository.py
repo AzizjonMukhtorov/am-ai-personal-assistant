@@ -52,13 +52,27 @@ class TaskRepository:
             .execution_options(synchronize_session="fetch")
         )
 
+    async def close_due_question(self, task_id: int, at: datetime) -> None:
+        """Note that the due date question is closed; `updated_at` stays, as when asking."""
+        await self._session.execute(
+            update(Task)
+            .where(
+                Task.id == task_id,
+                Task.user_id == self._user_id,
+                Task.due_question_closed_at.is_(None),
+            )
+            .values(due_question_closed_at=at, updated_at=Task.updated_at)
+            .execution_options(synchronize_session="fetch")
+        )
+
     async def awaiting_due(self, since: datetime) -> Task | None:
-        """The latest open task asked about since `since` that still has no due date."""
+        """The latest open task asked about since `since`, not closed, still without a due date."""
         result = await self._session.execute(
             select(Task)
             .where(
                 Task.user_id == self._user_id,
                 Task.due_asked_at >= since,
+                Task.due_question_closed_at.is_(None),
                 Task.due_at.is_(None),
                 Task.archived_at.is_(None),
                 Task.status.in_((TaskStatus.TODO, TaskStatus.IN_PROGRESS)),

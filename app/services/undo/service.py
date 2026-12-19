@@ -11,8 +11,8 @@ from app.services.uow import SNAPSHOT_SKIP, UnitOfWork
 
 # Upper bound of action_log.id (BIGSERIAL), so a huge ID is "not found" and not a database error.
 LOG_ID_MAX = 2**63 - 1
-# Never restored: identity and owner.
-KEEP_COLUMNS = {"id", "user_id"}
+# Never restored: identity, owner and the bot's own due question marks (ADR-020).
+KEEP_COLUMNS = {"id", "user_id", "due_asked_at", "due_question_closed_at"}
 
 
 async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
