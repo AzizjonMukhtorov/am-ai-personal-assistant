@@ -2,14 +2,19 @@
 
 Everything comes from the user's own data through the Unit of Work: the local
 date and time, the time zone, active projects with aliases, categories,
-recipients and the recent dialog. Tasks are not part of the context; the model
-finds them through tool calls. Turning this into prompt text is `app.ai.prompts`.
+recipients, the recent dialog and the task the bot asked a due date for. Other
+tasks are not part of the context; the model finds them through tool calls.
+Turning this into prompt text is `app.ai.prompts`.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
+from app.config import (
+    DIALOG_HISTORY_LIMIT,
+    DIALOG_HISTORY_WINDOW_MINUTES,
+    DUE_QUESTION_WINDOW_MINUTES,
+)
 from app.db.models import RecipientKind
 from app.services.dates import user_timezone
 from app.services.uow import UnitOfWork
@@ -43,6 +48,14 @@ class HistoryMessage:
 
 
 @dataclass(frozen=True)
+class AwaitingDue:
+    """The task whose due date the bot asked for; the next message may answer it."""
+
+    task_id: int
+    title: str
+
+
+@dataclass(frozen=True)
 class AIContext:
     now: datetime  # in the user's time zone
     timezone: str
@@ -50,6 +63,7 @@ class AIContext:
     categories: tuple[CategoryContext, ...]
     recipients: tuple[RecipientContext, ...]
     history: tuple[HistoryMessage, ...]
+    awaiting_due: AwaitingDue | None = None
 
 
 async def build_ai_context(uow: UnitOfWork) -> AIContext:
@@ -62,6 +76,7 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
     recipients = sorted(await uow.recipients.list_all(), key=lambda r: r.name.casefold())
     since = now - timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
     history = await uow.dialog.recent(since, DIALOG_HISTORY_LIMIT)
+    asked = await uow.tasks.awaiting_due(now - timedelta(minutes=DUE_QUESTION_WINDOW_MINUTES))
 
     return AIContext(
         now=now.astimezone(zone),
@@ -92,4 +107,5 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
         history=tuple(
             HistoryMessage(role=message.role, content=message.content) for message in history
         ),
+        awaiting_due=AwaitingDue(task_id=asked.id, title=asked.title) if asked else None,
     )

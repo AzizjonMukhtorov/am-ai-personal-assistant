@@ -195,6 +195,8 @@ class Task(Base):
     # A date without a time is stored as the end of that day in the user's TZ.
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     due_has_time: Mapped[bool] = mapped_column(server_default=text("false"))
+    # When the bot asked for the missing due date; it asks about a task once.
+    due_asked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     category_id: Mapped[int] = mapped_column(ForeignKey("categories.id"))
     # RFC 5545 RRULE, e.g. FREQ=WEEKLY;BYDAY=MO,WE.
     recurrence_rule: Mapped[str | None] = mapped_column(Text)

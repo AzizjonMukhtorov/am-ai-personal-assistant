@@ -1,9 +1,11 @@
 """Task queries, always limited to one user."""
 
-from sqlalchemy import delete, select
+from datetime import datetime
+
+from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Task, TaskProject
+from app.db.models import Task, TaskProject, TaskStatus
 
 
 class TaskRepository:
@@ -38,6 +40,31 @@ class TaskRepository:
         """The user's task, archived ones included; locked until the transaction ends."""
         result = await self._session.execute(
             select(Task).where(Task.id == task_id, Task.user_id == self._user_id).with_for_update()
+        )
+        return result.scalar_one_or_none()
+
+    async def mark_due_asked(self, task_id: int, at: datetime) -> None:
+        """Note that the bot asked for the due date; `updated_at` stays, it is no user edit."""
+        await self._session.execute(
+            update(Task)
+            .where(Task.id == task_id, Task.user_id == self._user_id)
+            .values(due_asked_at=at, updated_at=Task.updated_at)
+            .execution_options(synchronize_session="fetch")
+        )
+
+    async def awaiting_due(self, since: datetime) -> Task | None:
+        """The latest open task asked about since `since` that still has no due date."""
+        result = await self._session.execute(
+            select(Task)
+            .where(
+                Task.user_id == self._user_id,
+                Task.due_asked_at >= since,
+                Task.due_at.is_(None),
+                Task.archived_at.is_(None),
+                Task.status.in_((TaskStatus.TODO, TaskStatus.IN_PROGRESS)),
+            )
+            .order_by(Task.due_asked_at.desc(), Task.id.desc())
+            .limit(1)
         )
         return result.scalar_one_or_none()
 

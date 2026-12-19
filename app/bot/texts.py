@@ -13,6 +13,7 @@ BUTTON_REJECT = "Не надо"
 
 NOTHING_TO_DO = "Не понял, что сделать. Опишите задачу одним сообщением."
 UNKNOWN_PROJECTS = "Проект не найден: {names}"
+ASK_DUE = "«{title}» — к какому сроку?"
 CALLS_FAILED = "⚠️ Не получилось:"
 
 TOOL_LABELS = {

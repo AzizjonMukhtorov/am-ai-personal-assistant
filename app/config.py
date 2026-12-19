@@ -28,6 +28,9 @@ DUE_MAX_FUTURE_DAYS = 5 * 365
 DIALOG_HISTORY_LIMIT = 10
 DIALOG_HISTORY_WINDOW_MINUTES = 30
 
+# After this long the question "к какому сроку?" is no longer expected to be answered.
+DUE_QUESTION_WINDOW_MINUTES = 30
+
 # User data in the system prompt: items per list, aliases per item, text lengths.
 # Names may come from forwarded messages, so they are kept short and on one line.
 PROMPT_MAX_ITEMS = 50

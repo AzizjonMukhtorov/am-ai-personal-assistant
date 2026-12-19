@@ -11,7 +11,7 @@ from app.config import (
     PROMPT_MAX_ITEMS,
     PROMPT_MAX_NAME_LENGTH,
 )
-from app.services.context import AIContext, HistoryMessage
+from app.services.context import AIContext, AwaitingDue, HistoryMessage
 
 WEEKDAYS = ("понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье")
 
@@ -86,6 +86,14 @@ def _aliases(aliases: tuple[str, ...]) -> str:
     return f" (псевдонимы: {', '.join(cleaned)})" if cleaned else ""
 
 
+def _awaiting_due(awaiting: AwaitingDue) -> str:
+    return (
+        f"Бот спросил срок задачи #{awaiting.task_id} «{_clean(awaiting.title)}». "
+        "Если сообщение называет срок без другого дела, это ответ: вызови update_task "
+        f"с task_ref.id = {awaiting.task_id} и changes.due."
+    )
+
+
 def render_context(context: AIContext) -> str:
     """The user's data as text for the system prompt."""
     projects = [
@@ -115,6 +123,8 @@ def render_context(context: AIContext) -> str:
         "Проекты:\n" + _capped(projects),
         "Получатели:\n" + _capped(recipients),
     ]
+    if context.awaiting_due is not None:
+        sections.append(_awaiting_due(context.awaiting_due))
     return "\n\n".join(sections)
 
 

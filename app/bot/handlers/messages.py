@@ -3,7 +3,8 @@
 The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
 successful call gets its own answer (a task card or a confirm prompt); failed
-calls are listed in one message at the end.
+calls are listed in one message, and the question about a missing due date,
+if any, comes last.
 """
 
 from html import escape
@@ -21,6 +22,7 @@ from app.bot.render import render_task_card
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
+from app.services.due_question import ask_due
 from app.services.errors import NotFound, NotSupported, ServiceError
 from app.services.results import PendingAction, Result
 from app.services.tools import UnknownTool, tool_definitions
@@ -58,6 +60,9 @@ async def on_text(
     async with UnitOfWork(session_factory, user.id) as uow:
         outcomes = await execute_calls(uow, reply.tool_calls)
         answers = [await _answer(uow, outcome) for outcome in outcomes if outcome.error is None]
+        asked = await ask_due(uow, outcomes)
+        asked_task = await uow.tasks.get(asked) if asked is not None else None
+        question = asked_task.title if asked_task is not None else None
         await uow.commit()
 
     for text, markup in answers:
@@ -65,6 +70,10 @@ async def on_text(
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
+    if question is not None:
+        await message.answer(
+            texts.ASK_DUE.format(title=escape(question)), parse_mode=ParseMode.HTML
+        )
 
 
 async def _answer(uow: UnitOfWork, outcome: CallOutcome) -> Answer:
