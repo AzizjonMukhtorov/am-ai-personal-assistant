@@ -2,7 +2,7 @@
 
 PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
 
-> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя), `recipients` и `dialog_messages` (`0005`) созданы. `scheduled_events` — проект. После изменения схемы этот файл обновляется.
+> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя), `recipients` и `dialog_messages` (`0005`), `tasks.due_asked_at` (`0006`) созданы. `scheduled_events` — проект. После изменения схемы этот файл обновляется.
 >
 > Во всех таблицах схемы задач `user_id` — `bigint NOT NULL FK → users ON DELETE CASCADE`. Перечисления — нативные типы PostgreSQL, в коде — `StrEnum` в `app/db/models.py`.
 
@@ -114,6 +114,7 @@ erDiagram
 | `kind` | `task_kind` default `task` | `meeting` требует `due_at` и `due_has_time = true` (CHECK `meeting_has_time`) |
 | `due_at` | `timestamptz` | Для даты без времени — конец дня (23:59:59) в TZ пользователя |
 | `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени; `true` только при заданном `due_at` (CHECK `due_time_needs_date`) |
+| `due_asked_at` | `timestamptz` | Когда бот спросил «к какому сроку?» (F-25); задано — больше не спрашивать. Миграция `0006` |
 | `category_id` | `int` NOT NULL FK → categories | Ровно одна |
 | `recurrence_rule` | `text` | RRULE (RFC 5545): `FREQ=DAILY`, `FREQ=WEEKLY;BYDAY=MO,WE`, `FREQ=MONTHLY;BYMONTHDAY=15` |
 | `recurrence_parent_id` | `bigint`, FK `(recurrence_parent_id, user_id)` → tasks `(id, user_id)` ON DELETE SET NULL (`recurrence_parent_id`) | Предыдущий экземпляр повтора того же пользователя |
