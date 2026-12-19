@@ -11,7 +11,7 @@ import re
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, ClassVar, Literal, Self, get_args
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
@@ -32,8 +32,10 @@ from app.services.uow import UnitOfWork
 BIGINT_MAX = 2**63 - 1
 SEARCH_LIMIT_DEFAULT = 20
 SEARCH_LIMIT_MAX = 100
-# Longer rejected values are not repeated in error messages.
+# Error messages stay short and never repeat long model input (keys included).
 ERROR_VALUE_PREVIEW = 40
+ERROR_REASON_PREVIEW = 80
+ERROR_MAX_ITEMS = 3
 
 
 class UnknownTool(InvalidInput):
@@ -74,6 +76,10 @@ IsoDateTime = Annotated[str, AfterValidator(_iso_datetime)]
 class _Args(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    # Fields where an explicit null clears the value. None: null means "not given"
+    # (create-style arguments); a set: null is rejected for every other field.
+    _null_clears: ClassVar[frozenset[str] | None] = None
+
     @model_validator(mode="before")
     @classmethod
     def _drop_user_id(cls, data: Any) -> Any:
@@ -82,12 +88,24 @@ class _Args(BaseModel):
             return {key: value for key, value in data.items() if key != "user_id"}
         return data
 
+    @model_validator(mode="after")
+    def _null_only_where_it_clears(self) -> Self:
+        if self._null_clears is not None:
+            for field in sorted(self.model_fields_set - self._null_clears):
+                if getattr(self, field) is None:
+                    raise ValueError(f"{field} cannot be null")
+        return self
+
 
 class TaskRef(_Args):
     """A task by ID or by a text query; exactly one of them."""
 
-    id: int | None = Field(default=None, ge=1, le=BIGINT_MAX)
-    query: Text | None = None
+    id: int | None = Field(
+        default=None, ge=1, le=BIGINT_MAX, description="ID задачи, если он известен из контекста"
+    )
+    query: Text | None = Field(
+        default=None, description="Слова из названия задачи, если ID неизвестен"
+    )
 
     @model_validator(mode="after")
     def _exactly_one(self) -> Self:
@@ -98,33 +116,54 @@ class TaskRef(_Args):
 
 # --- tool arguments, see docs/API.md ---------------------------------------------------------
 
+DUE_HELP = (
+    "Срок: YYYY-MM-DD без времени или YYYY-MM-DDTHH:MM, если время названо; "
+    "часовой пояс пользователя"
+)
+CATEGORY_HELP = "Название одной из категорий пользователя из контекста"
+TASK_REF_HELP = "Какая задача: ровно одно из id или query"
+
 
 class CreateTaskArgs(_Args):
     """Create a task or a meeting."""
 
-    title: Text
-    description: OptionalText | None = None
-    due: IsoDate | None = None
-    kind: TaskKind | None = None
-    priority: TaskPriority | None = None
-    category: Text | None = None
-    projects: list[Text] = []
-    reminders: list[IsoDateTime] = []
-    recurrence: OptionalText | None = None
+    title: Text = Field(description="Короткое название задачи на русском")
+    description: OptionalText | None = Field(default=None, description="Подробности задачи")
+    due: IsoDate | None = Field(default=None, description=DUE_HELP)
+    kind: TaskKind | None = Field(
+        default=None, description="task — задача, meeting — встреча (нужны дата и время)"
+    )
+    priority: TaskPriority | None = Field(default=None, description="Важность; по умолчанию medium")
+    category: Text | None = Field(default=None, description=CATEGORY_HELP)
+    projects: list[Text] = Field(default=[], description="Названия или псевдонимы проектов")
+    reminders: list[IsoDateTime] = Field(
+        default=[], description="Явные напоминания: YYYY-MM-DDTHH:MM в часовом поясе пользователя"
+    )
+    recurrence: OptionalText | None = Field(
+        default=None, description="Повтор в формате RRULE, например FREQ=WEEKLY;BYDAY=MO"
+    )
 
 
 class TaskChanges(_Args):
     """Fields to change; at least one."""
 
-    title: Text | None = None
-    description: OptionalText | None = None
-    due: IsoDate | None = None
-    kind: TaskKind | None = None
-    priority: TaskPriority | None = None
-    category: Text | None = None
-    projects: list[Text] | None = None
-    recurrence: OptionalText | None = None
-    status: TaskStatus | None = None
+    _null_clears = frozenset({"description", "due", "recurrence"})
+
+    title: Text | None = Field(default=None, description="Новое название")
+    description: OptionalText | None = Field(
+        default=None, description="Новые подробности; null очищает"
+    )
+    due: IsoDate | None = Field(default=None, description=DUE_HELP + "; null снимает срок")
+    kind: TaskKind | None = Field(default=None, description="task или meeting")
+    priority: TaskPriority | None = Field(default=None, description="Новая важность")
+    category: Text | None = Field(default=None, description=CATEGORY_HELP)
+    projects: list[Text] | None = Field(
+        default=None, description="Новый полный список проектов; [] отвязывает все"
+    )
+    recurrence: OptionalText | None = Field(
+        default=None, description="Повтор в формате RRULE; null отменяет повтор"
+    )
+    status: TaskStatus | None = Field(default=None, description="Новый статус")
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:
@@ -136,72 +175,104 @@ class TaskChanges(_Args):
 class UpdateTaskArgs(_Args):
     """Change a task."""
 
-    task_ref: TaskRef
-    changes: TaskChanges
+    task_ref: TaskRef = Field(description=TASK_REF_HELP)
+    changes: TaskChanges = Field(description="Только поля, которые нужно изменить")
 
 
 class CompleteTaskArgs(_Args):
     """Mark a task as done."""
 
-    task_ref: TaskRef
+    task_ref: TaskRef = Field(description=TASK_REF_HELP)
 
 
 class DeleteTaskArgs(_Args):
     """Delete (archive) a task; always asks for confirmation."""
 
-    task_ref: TaskRef
+    task_ref: TaskRef = Field(description=TASK_REF_HELP)
 
 
 class Period(_Args):
-    from_: IsoDate | None = Field(default=None, alias="from")
-    to: IsoDate | None = None
-
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    from_: IsoDate | None = Field(default=None, alias="from", description="Начало, YYYY-MM-DD")
+    to: IsoDate | None = Field(default=None, description="Конец включительно, YYYY-MM-DD")
+
+
+# TaskStatus values plus the pseudo-status for overdue tasks.
+SearchStatus = Literal["todo", "in_progress", "done", "cancelled", "overdue"]
+assert set(get_args(SearchStatus)) == {*TaskStatus, "overdue"}
 
 
 class SearchTasksArgs(_Args):
     """Find tasks by period, status, projects, categories and keywords."""
 
-    period: Period | None = None
-    status: list[TaskStatus | Literal["overdue"]] = []
-    projects: list[Text] = []
-    categories: list[Text] = []
-    keywords: Text | None = None
-    kind: TaskKind | None = None
-    limit: int = Field(default=SEARCH_LIMIT_DEFAULT, ge=1, le=SEARCH_LIMIT_MAX)
+    period: Period | None = Field(default=None, description="Период по сроку задач")
+    status: list[SearchStatus] = Field(default=[], description="Статусы; overdue — просроченные")
+    projects: list[Text] = Field(default=[], description="Названия или псевдонимы проектов")
+    categories: list[Text] = Field(default=[], description="Названия категорий из контекста")
+    keywords: Text | None = Field(default=None, description="Слова для полнотекстового поиска")
+    kind: TaskKind | None = Field(default=None, description="task или meeting")
+    limit: int = Field(
+        default=SEARCH_LIMIT_DEFAULT,
+        ge=1,
+        le=SEARCH_LIMIT_MAX,
+        description=f"Сколько задач вернуть, от 1 до {SEARCH_LIMIT_MAX}",
+    )
 
 
 class CreateProjectArgs(_Args):
     """Create a project; always asks for confirmation."""
 
-    name: Text
-    aliases: list[Text] = []
-    default_category: Text | None = None
-    description: OptionalText | None = None
+    name: Text = Field(description="Название проекта")
+    aliases: list[Text] = Field(default=[], description="Другие имена проекта")
+    default_category: Text | None = Field(
+        default=None, description="Категория задач проекта по умолчанию: " + CATEGORY_HELP.lower()
+    )
+    description: OptionalText | None = Field(default=None, description="Описание проекта")
 
 
 class DraftMessageArgs(_Args):
     """Draft a message for the owner to send; the bot never sends it itself."""
 
-    recipient: Text
-    intent: Text
-    verbatim: bool = False
-    send_at: IsoDateTime | None = None
+    recipient: Text = Field(description="Имя или псевдоним получателя из справочника")
+    intent: Text = Field(description="Что нужно сообщить")
+    verbatim: bool = Field(default=False, description="true — текст не переформулировать")
+    send_at: IsoDateTime | None = Field(
+        default=None, description="Когда отправить: YYYY-MM-DDTHH:MM в часовом поясе пользователя"
+    )
 
 
 class UpdateSettingsArgs(_Args):
     """Change briefing and report times, time zone and storage language."""
 
-    morning_briefing_time: ClockTime | None = None
-    morning_briefing_enabled: bool | None = None
-    evening_briefing_time: ClockTime | None = None
-    evening_briefing_enabled: bool | None = None
-    weekly_report_time: ClockTime | None = None
-    weekly_report_enabled: bool | None = None
-    monthly_report_time: ClockTime | None = None
-    monthly_report_enabled: bool | None = None
-    timezone: str | None = None
-    storage_language: Literal["ru"] | None = None
+    _null_clears = frozenset()
+
+    morning_briefing_time: ClockTime | None = Field(
+        default=None, description="Время утреннего брифинга, HH:MM"
+    )
+    morning_briefing_enabled: bool | None = Field(
+        default=None, description="Включить утренний брифинг"
+    )
+    evening_briefing_time: ClockTime | None = Field(
+        default=None, description="Время вечернего брифинга, HH:MM"
+    )
+    evening_briefing_enabled: bool | None = Field(
+        default=None, description="Включить вечерний брифинг"
+    )
+    weekly_report_time: ClockTime | None = Field(
+        default=None, description="Время недельного отчёта, HH:MM"
+    )
+    weekly_report_enabled: bool | None = Field(default=None, description="Включить недельный отчёт")
+    monthly_report_time: ClockTime | None = Field(
+        default=None, description="Время месячного отчёта, HH:MM"
+    )
+    monthly_report_enabled: bool | None = Field(default=None, description="Включить месячный отчёт")
+    timezone: str | None = Field(
+        default=None, description="Часовой пояс IANA, например Asia/Dushanbe"
+    )
+    storage_language: Literal["ru"] | None = Field(
+        default=None, description="Язык хранения задач; в MVP только ru"
+    )
 
     @field_validator("timezone")
     @classmethod
@@ -247,18 +318,55 @@ def tool_definitions() -> list[dict[str, Any]]:
             "function": {
                 "name": name,
                 "description": (schema.__doc__ or name).strip(),
-                "parameters": schema.model_json_schema(by_alias=True),
+                "parameters": _flat_schema(schema),
             },
         }
         for name, schema in TOOLS.items()
     ]
 
 
+def _flat_schema(schema: type[_Args]) -> dict[str, Any]:
+    """JSON schema without $ref/$defs, titles or null variants: providers differ on those."""
+    raw = schema.model_json_schema(by_alias=True)
+    flat: dict[str, Any] = _flatten(raw, raw.get("$defs", {}))
+    flat.pop("description", None)  # the tool description already says it
+    return flat
+
+
+def _flatten(node: Any, defs: dict[str, Any]) -> Any:
+    if isinstance(node, list):
+        return [_flatten(item, defs) for item in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        target = defs[node["$ref"].rsplit("/", 1)[1]]
+        rest = {key: value for key, value in node.items() if key != "$ref"}
+        return _flatten({**target, **rest}, defs)  # the field's description wins
+    options = node.get("anyOf")
+    if isinstance(options, list) and {"type": "null"} in options and len(options) == 2:
+        # Optional fields are simply left out; where null clears a value, the
+        # field description says so and parse_call accepts it.
+        other = next(option for option in options if option != {"type": "null"})
+        rest = {key: value for key, value in node.items() if key != "anyOf"}
+        return _flatten({**other, **rest}, defs)
+    flat: dict[str, Any] = {}
+    for key, value in node.items():
+        if key in ("title", "$defs") or (key == "default" and value is None):
+            continue
+        if key == "properties":
+            flat[key] = {name: _flatten(field, defs) for name, field in value.items()}
+        elif key == "const":
+            flat["enum"] = [value]
+        else:
+            flat[key] = _flatten(value, defs)
+    return flat
+
+
 def parse_call(name: str, arguments: dict[str, Any]) -> ParsedCall:
     """Check the shape of a proposed call; raises UnknownTool or InvalidInput."""
     schema = TOOLS.get(name)
     if schema is None:
-        raise UnknownTool(f"unknown tool {name[:ERROR_VALUE_PREVIEW]!r}")
+        raise UnknownTool(f"unknown tool {_preview(name)!r}")
     try:
         return ParsedCall(name=name, args=schema.model_validate(arguments))
     except ValidationError as exc:
@@ -280,7 +388,7 @@ async def check_call(uow: UnitOfWork, call: ParsedCall) -> None:
         known = await uow.categories.names()
         unknown = [name for name in names if name.casefold() not in known]
         if unknown:
-            raise InvalidInput(f"unknown category {unknown[0][:ERROR_VALUE_PREVIEW]!r}")
+            raise InvalidInput(f"unknown category {_preview(unknown[0])!r}")
 
 
 def _task_ids(args: _Args) -> list[int]:
@@ -302,9 +410,19 @@ def _category_names(args: _Args) -> list[str]:
 
 
 def _describe(exc: ValidationError) -> str:
-    """Field paths and reasons, without echoing what the model sent."""
+    """Field paths and reasons, without echoing what the model sent.
+
+    Unknown field names come from the model too, so every path part is cut.
+    """
+    errors = exc.errors(include_input=False, include_url=False)
     parts = []
-    for error in exc.errors(include_input=False, include_url=False):
-        path = ".".join(str(item) for item in error["loc"]) or "arguments"
-        parts.append(f"{path}: {error['msg'][:80]}")
-    return "; ".join(parts[:5])
+    for error in errors[:ERROR_MAX_ITEMS]:
+        path = ".".join(_preview(str(item)) for item in error["loc"]) or "arguments"
+        parts.append(f"{path}: {error['msg'][:ERROR_REASON_PREVIEW]}")
+    if len(errors) > ERROR_MAX_ITEMS:
+        parts.append(f"+{len(errors) - ERROR_MAX_ITEMS} more")
+    return "; ".join(parts)
+
+
+def _preview(value: str) -> str:
+    return value if len(value) <= ERROR_VALUE_PREVIEW else value[:ERROR_VALUE_PREVIEW] + "…"
