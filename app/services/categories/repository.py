@@ -21,6 +21,18 @@ class CategoryRepository:
         )
         return result.scalar_one_or_none()
 
+    async def get_by_name(self, name: str) -> Category | None:
+        """A system category or one of the user's by name, ignoring case; the user's wins."""
+        result = await self._session.scalars(
+            select(Category)
+            .where(
+                func.lower(Category.name) == name.casefold(),
+                or_(Category.user_id.is_(None), Category.user_id == self._user_id),
+            )
+            .order_by(Category.user_id.is_(None), Category.id)
+        )
+        return result.first()
+
     async def names(self) -> set[str]:
         """Lower-cased names of the system categories and the user's own."""
         result = await self._session.scalars(

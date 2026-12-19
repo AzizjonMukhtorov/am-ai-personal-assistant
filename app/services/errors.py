@@ -13,6 +13,10 @@ class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 
 
+class NotSupported(ServiceError):
+    """The call is valid but its feature is not built yet."""
+
+
 class PendingExpired(ServiceError):
     """The confirmation window of a pending action has passed."""
 

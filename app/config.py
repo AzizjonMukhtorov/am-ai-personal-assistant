@@ -32,6 +32,9 @@ BULK_CONFIRM_THRESHOLD = 5
 # How long a pending action waits for the confirm button.
 PENDING_TTL_MINUTES = 15
 
+# System category of a task when neither the model nor a project names one.
+FALLBACK_CATEGORY = "Personal"
+
 
 def split_keys(value: str) -> list[str]:
     """`GROQ_API_KEY=key1,key2` holds several keys; spaces and empty items are dropped."""

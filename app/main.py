@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
 from app.bot.dispatcher import create_dispatcher
-from app.bot.handlers import callbacks
+from app.bot.handlers import callbacks, messages
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
@@ -75,6 +75,7 @@ def build(settings: Settings) -> Components:
     )
     dispatcher.workflow_data["ai"] = ai
     dispatcher.include_router(callbacks.create_router())
+    dispatcher.include_router(messages.create_router())
     return Components(
         bot=bot,
         dispatcher=dispatcher,

@@ -1,0 +1,106 @@
+"""Text messages: the AI model proposes tool calls, the services run them.
+
+The context is read in one Unit of Work, the model is asked with no transaction
+open, and the calls run in a second Unit of Work that is committed once. Every
+successful call gets its own answer (a task card or a confirm prompt); failed
+calls are listed in one message at the end.
+"""
+
+from html import escape
+
+from aiogram import F, Router
+from aiogram.enums import ParseMode
+from aiogram.types import InlineKeyboardMarkup, Message
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
+from app.ai.prompts import build_messages
+from app.bot import texts
+from app.bot.keyboards import confirm_keyboard, task_card_keyboard
+from app.bot.render import render_task_card
+from app.db.models import User
+from app.services.assistant import CallOutcome, execute_calls, task_view
+from app.services.context import build_ai_context
+from app.services.errors import NotFound, NotSupported, ServiceError
+from app.services.results import PendingAction, Result
+from app.services.tools import UnknownTool, tool_definitions
+from app.services.uow import UnitOfWork
+
+# Tools whose result is one task worth showing as a card.
+CARD_TOOLS = frozenset({"create_task", "update_task", "complete_task"})
+
+Answer = tuple[str, InlineKeyboardMarkup | None]
+
+
+def create_router() -> Router:
+    """A fresh router per call: aiogram lets a router join only one parent."""
+    router = Router(name="messages")
+    router.message.register(on_text, F.text, ~F.text.startswith("/"))
+    return router
+
+
+async def on_text(
+    message: Message,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    ai: AIClient,
+) -> None:
+    async with UnitOfWork(session_factory, user.id) as uow:
+        context = await build_ai_context(uow)
+    reply = await ai.complete(build_messages(context, message.text or ""), tool_definitions())
+    if not reply.ok:
+        await message.answer(reply.error or UNAVAILABLE_MESSAGE)
+        return
+    if not reply.tool_calls:
+        await message.answer(reply.text or texts.NOTHING_TO_DO)
+        return
+
+    async with UnitOfWork(session_factory, user.id) as uow:
+        outcomes = await execute_calls(uow, reply.tool_calls)
+        answers = [await _answer(uow, outcome) for outcome in outcomes if outcome.error is None]
+        await uow.commit()
+
+    for text, markup in answers:
+        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    failed = [outcome for outcome in outcomes if outcome.error is not None]
+    if failed:
+        await message.answer(_failures(failed))
+
+
+async def _answer(uow: UnitOfWork, outcome: CallOutcome) -> Answer:
+    result = outcome.result
+    if isinstance(result, PendingAction):
+        return escape(result.summary), confirm_keyboard(result.id)
+    assert isinstance(result, Result)
+    if outcome.tool not in CARD_TOOLS or not result.entity_ids:
+        return escape(result.message), None
+    task_id = result.entity_ids[0]
+    view = await task_view(uow, task_id)
+    card = render_task_card(
+        view.task, category=view.category, projects=view.projects, timezone=view.timezone
+    )
+    if outcome.unknown_projects:
+        names = ", ".join(escape(name) for name in outcome.unknown_projects)
+        card += "\n" + texts.UNKNOWN_PROJECTS.format(names=names)
+    return card, task_card_keyboard(task_id=task_id, action_log_id=result.action_log_id)
+
+
+def _failures(outcomes: list[CallOutcome]) -> str:
+    lines = [texts.CALLS_FAILED]
+    for outcome in outcomes:
+        label = texts.TOOL_LABELS.get(outcome.tool, texts.TOOL_UNKNOWN_LABEL)
+        lines.append(f"— {label}: {_reason(outcome.error)}")
+    return "\n".join(lines)
+
+
+def _reason(error: ServiceError | None) -> str:
+    # UnknownTool is an InvalidInput, so it is checked first.
+    if isinstance(error, UnknownTool):
+        return texts.REASON_UNKNOWN_TOOL
+    if isinstance(error, NotSupported):
+        return texts.REASON_NOT_SUPPORTED
+    if isinstance(error, NotFound):
+        return texts.REASON_NOT_FOUND
+    if error is not None:
+        return texts.REASON_INVALID
+    return texts.REASON_OTHER
