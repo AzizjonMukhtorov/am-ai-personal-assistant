@@ -4,8 +4,8 @@ The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
 successful call gets its own answer (a task card or a confirm prompt), a created
 task naming unknown projects gets an offer per name; failed calls are listed in
-one message, and the question about a missing due date,
-if any, comes last.
+one message, and the question about a missing due date, if any, comes last.
+A message the model answered closes the due date question it was asked with.
 """
 
 from html import escape
@@ -24,7 +24,7 @@ from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
-from app.services.due_question import ask_due
+from app.services.due_question import ask_due_question, close_due_question
 from app.services.errors import NotFound, NotSupported, ServiceError
 from app.services.projects.service import can_create, offer_project
 from app.services.results import PendingAction, Result
@@ -56,7 +56,12 @@ async def on_text(
     if not reply.ok:
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
+    awaiting = context.awaiting_due
     if not reply.tool_calls:
+        if awaiting is not None:
+            async with UnitOfWork(session_factory, user.id) as uow:
+                await close_due_question(uow, awaiting.task_id)
+                await uow.commit()
         await message.answer(reply.text or texts.NOTHING_TO_DO)
         return
 
@@ -66,9 +71,9 @@ async def on_text(
         for outcome in outcomes:
             if outcome.error is None:
                 answers.extend(await _answers(uow, outcome))
-        asked = await ask_due(uow, outcomes)
-        asked_task = await uow.tasks.get(asked) if asked is not None else None
-        question = asked_task.title if asked_task is not None else None
+        if awaiting is not None:
+            await close_due_question(uow, awaiting.task_id)
+        asked = await ask_due_question(uow, outcomes)
         await uow.commit()
 
     for text, markup in answers:
@@ -76,9 +81,9 @@ async def on_text(
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
-    if question is not None:
+    if asked is not None:
         await message.answer(
-            texts.ASK_DUE.format(title=escape(question)), parse_mode=ParseMode.HTML
+            texts.ASK_DUE.format(title=escape(asked.title)), parse_mode=ParseMode.HTML
         )
 
 
