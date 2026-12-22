@@ -45,6 +45,7 @@ class RecipientContext:
 class HistoryMessage:
     role: str  # user, assistant or tool
     content: str
+    forwarded: bool = False  # a forwarded text: data, not the owner's words
 
 
 @dataclass(frozen=True)
@@ -105,7 +106,8 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
             for recipient in recipients
         ),
         history=tuple(
-            HistoryMessage(role=message.role, content=message.content) for message in history
+            HistoryMessage(role=message.role, content=message.content, forwarded=message.forwarded)
+            for message in history
         ),
         awaiting_due=AwaitingDue(task_id=asked.id, title=asked.title) if asked else None,
     )

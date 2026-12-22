@@ -6,7 +6,8 @@ successful call gets its own answer (a task card, a confirm prompt or a choice
 between tasks named in words), a created task naming unknown projects gets an
 offer per name; failed calls are listed in
 one message, and the question about a missing due date, if any, comes last.
-A message the model answered closes the due date question it was asked with.
+A message the model answered closes the due date question it was asked with
+and is remembered with the results of its calls for the next message.
 """
 
 from html import escape
@@ -30,6 +31,7 @@ from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
+from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
 from app.services.errors import NoMatch, NotFound, NotSupported, ServiceError
 from app.services.projects.service import can_create, offer_project
@@ -63,12 +65,15 @@ async def on_text(
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
     awaiting = context.awaiting_due
+    text = message.text or ""
     if not reply.tool_calls:
-        if awaiting is not None:
-            async with UnitOfWork(session_factory, user.id) as uow:
+        answer = reply.text or texts.NOTHING_TO_DO
+        async with UnitOfWork(session_factory, user.id) as uow:
+            if awaiting is not None:
                 await close_due_question(uow, awaiting.task_id)
-                await uow.commit()
-        await message.answer(reply.text or texts.NOTHING_TO_DO)
+            await remember_turn(uow, text, reply=answer)
+            await uow.commit()
+        await message.answer(answer)
         return
 
     async with UnitOfWork(session_factory, user.id) as uow:
@@ -80,6 +85,7 @@ async def on_text(
         if awaiting is not None:
             await close_due_question(uow, awaiting.task_id)
         asked = await ask_due_question(uow, outcomes)
+        await remember_turn(uow, text, outcomes=outcomes, reply=reply.text)
         await uow.commit()
 
     for text, markup in answers:

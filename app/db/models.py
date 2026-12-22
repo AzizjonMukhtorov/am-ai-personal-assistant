@@ -294,6 +294,8 @@ class DialogMessage(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
     role: Mapped[str] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
+    # A forwarded text: data for the model, never the owner's instructions.
+    forwarded: Mapped[bool] = mapped_column(server_default=text("false"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 

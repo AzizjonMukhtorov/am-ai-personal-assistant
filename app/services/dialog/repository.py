@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import DialogMessage
@@ -22,3 +22,22 @@ class DialogRepository:
             .limit(limit)
         )
         return list(reversed(list(result)))
+
+    def add(self, message: DialogMessage) -> None:
+        message.user_id = self._user_id
+        self._session.add(message)
+
+    async def prune(self, before: datetime, keep: int) -> None:
+        """Delete messages created before `before` and all but the newest `keep`."""
+        newest = (
+            select(DialogMessage.id)
+            .where(DialogMessage.user_id == self._user_id)
+            .order_by(DialogMessage.created_at.desc(), DialogMessage.id.desc())
+            .limit(keep)
+        )
+        await self._session.execute(
+            delete(DialogMessage).where(
+                DialogMessage.user_id == self._user_id,
+                (DialogMessage.created_at < before) | DialogMessage.id.not_in(newest),
+            )
+        )

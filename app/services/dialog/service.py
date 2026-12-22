@@ -1,0 +1,79 @@
+"""Remembering the dialog for the next message. The entry point commits.
+
+One turn is the owner's text, one `tool` message with the results of the calls
+(task IDs and titles, so the model can refer to «её» by ID next time) and the
+model's text reply. Every write deletes the user's messages that left the
+window or the last DIALOG_HISTORY_LIMIT.
+"""
+
+from collections.abc import Sequence
+from datetime import timedelta
+
+from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
+from app.db.models import DialogMessage
+from app.services.assistant import CallOutcome
+from app.services.results import Ambiguous, PendingAction, Result
+from app.services.uow import UnitOfWork
+
+# Longest task title written into a result line.
+TITLE_MAX = 100
+
+
+async def remember_turn(
+    uow: UnitOfWork,
+    text: str,
+    *,
+    outcomes: Sequence[CallOutcome] = (),
+    reply: str | None = None,
+    forwarded: bool = False,
+) -> None:
+    """Save the message, the results of its calls and the reply; drop old messages."""
+    now = uow.clock.now()
+    messages = [DialogMessage(role="user", content=text, forwarded=forwarded, created_at=now)]
+    if outcomes:
+        lines = [await _describe(uow, outcome) for outcome in outcomes]
+        messages.append(DialogMessage(role="tool", content="\n".join(lines), created_at=now))
+    if reply:
+        messages.append(DialogMessage(role="assistant", content=reply, created_at=now))
+    for message in messages:
+        uow.dialog.add(message)
+    await uow.session.flush()
+    window = timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
+    await uow.dialog.prune(now - window, DIALOG_HISTORY_LIMIT)
+
+
+async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
+    result = outcome.result
+    if outcome.error is not None or result is None:
+        return f"{outcome.tool}: не выполнено"
+    if isinstance(result, Ambiguous):
+        tasks = ", ".join(_task(c.id, c.title) for c in result.candidates)
+        return f"{outcome.tool}: подходят несколько задач ({tasks}), ждёт выбора кнопкой"
+    if isinstance(result, PendingAction):
+        task_ids = await _pending_task_ids(uow, result)
+        line = f"{outcome.tool}: ждёт подтверждения кнопкой — {result.summary}"
+        return line + await _tasks_suffix(uow, task_ids)
+    assert isinstance(result, Result)
+    return f"{outcome.tool}: {result.message}" + await _tasks_suffix(uow, result.entity_ids)
+
+
+async def _pending_task_ids(uow: UnitOfWork, pending: PendingAction) -> list[int]:
+    row = await uow.pending.get(pending.id)
+    task_id = row.arguments.get("task_id") if row is not None else None
+    return [task_id] if isinstance(task_id, int) and not isinstance(task_id, bool) else []
+
+
+async def _tasks_suffix(uow: UnitOfWork, task_ids: Sequence[int]) -> str:
+    named = []
+    for task_id in task_ids:
+        task = await uow.tasks.get(task_id)
+        if task is not None:
+            named.append(_task(task.id, task.title))
+    return f"; задачи: {', '.join(named)}" if named else ""
+
+
+def _task(task_id: int, title: str) -> str:
+    title = " ".join(title.split())
+    if len(title) > TITLE_MAX:
+        title = title[: TITLE_MAX - 1] + "…"
+    return f"#{task_id} «{title}»"
