@@ -15,7 +15,7 @@ from pydantic import SecretStr
 
 from app.config import Settings
 
-CONTEXT_FIELDS = ("user_id", "action", "duration_ms")
+CONTEXT_FIELDS = ("user_id", "telegram_id", "action", "duration_ms")
 REDACTED = "***"
 
 

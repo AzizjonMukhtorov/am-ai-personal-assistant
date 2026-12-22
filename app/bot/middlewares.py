@@ -31,7 +31,7 @@ class OwnerOnlyMiddleware(BaseMiddleware):
         if sender.id == self.owner_telegram_id:
             return await handler(event, data)
 
-        logger.warning("access denied", extra={"action": "access_denied"})
+        logger.warning("access denied", extra={"action": "access_denied", "telegram_id": sender.id})
         if isinstance(event, Update):
             if event.message is not None:
                 await event.message.answer(texts.BOT_CLOSED)
@@ -57,4 +57,13 @@ class UserMiddleware(BaseMiddleware):
             data["user"] = await get_or_create_user(
                 session, telegram_id=sender.id, timezone=self.default_timezone
             )
+        # Who used the bot and how; the message text stays out of the logs.
+        logger.info(
+            "update received",
+            extra={
+                "user_id": data["user"].id,
+                "telegram_id": sender.id,
+                "action": event.event_type if isinstance(event, Update) else "unknown",
+            },
+        )
         return await handler(event, data)

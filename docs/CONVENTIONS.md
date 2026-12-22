@@ -53,7 +53,7 @@
 
 ## Логирование и секреты
 
-- Структурированные логи (JSON) с `user_id`, `action`, `duration_ms`: `logger.info("...", extra={"user_id": ..., "action": ...})`. Настраиваются один раз при старте: `configure_logging(level, secrets_from_settings(settings))` из `app/log.py`.
+- Структурированные логи (JSON) с `user_id`, `telegram_id`, `action`, `duration_ms`: `logger.info("...", extra={"user_id": ..., "action": ...})`. Настраиваются один раз при старте: `configure_logging(level, secrets_from_settings(settings))` из `app/log.py`.
 - Никогда не логировать токены, ключи, полные тексты задач и черновиков на уровне INFO; тексты — только на DEBUG и не в продакшене.
 - Секреты читаются только из окружения через `config.py`.
 
