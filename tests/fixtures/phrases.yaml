@@ -1,0 +1,255 @@
+# Phrases and the calls the model should propose (F-32).
+# Run against the real model: pytest -m live -s tests/test_phrases.py
+#
+# `now` is local time in `timezone`. Expected arguments are partial:
+#   value              equal (strings without regard to case)
+#   {contains: s}      substring, without regard to case
+#   {prefix: s}        starts with
+#   {absent: true}     no value (missing, null, "" or [])
+#   [a, b]             the same items in any order
+# `expect: []` means a plain text answer with no calls.
+#
+# Dates below: 2026-03-06 is a Friday; Sat 07, Mon 09, Wed 11, Fri 13.
+
+timezone: Asia/Dushanbe
+
+projects:
+  - name: SoftClub Online
+    aliases: [Софтклаб, SoftClub]
+    category: Development
+
+cases:
+  # --- creating tasks: dates and times ---------------------------------------------------------
+  - id: create_plain
+    now: 2026-03-06T14:30
+    text: купить хлеб
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: хлеб}
+          due: {absent: true}
+
+  - id: create_tomorrow
+    now: 2026-03-06T14:30
+    text: завтра позвонить маме
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: позвонить}
+          due: "2026-03-07"
+
+  - id: meeting_with_time
+    now: 2026-03-06T14:30
+    text: завтра в 15:00 встреча с Алишером
+    expect:
+      - tool: create_task
+        args:
+          kind: meeting
+          due: "2026-03-07T15:00"
+
+  - id: friday_on_friday
+    now: 2026-03-06T14:30
+    text: в пятницу сдать отчёт
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: отчёт}
+          due: "2026-03-13"
+
+  - id: monday
+    now: 2026-03-06T14:30
+    text: в понедельник оплатить интернет
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: интернет}
+          due: "2026-03-09"
+
+  - id: today_evening
+    now: 2026-03-06T14:30
+    text: сегодня в 19:00 тренировка в зале
+    expect:
+      - tool: create_task
+        args:
+          due: "2026-03-06T19:00"
+          category: Health & Fitness
+
+  - id: wednesday_deadline
+    now: 2026-03-06T14:30
+    text: проверить домашние задания студентов до среды
+    expect:
+      - tool: create_task
+        args:
+          due: "2026-03-11"
+          category: Teaching
+
+  - id: in_a_week
+    now: 2026-03-06T14:30
+    text: через неделю продлить домен
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: домен}
+          due: "2026-03-13"
+
+  - id: end_of_month
+    now: 2026-03-06T14:30
+    text: до конца месяца подать налоговую декларацию
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: деклараци}
+          due: "2026-03-31"
+
+  - id: late_evening_tomorrow
+    now: 2026-03-06T23:40
+    text: завтра утром в 8 забрать машину из сервиса
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: машин}
+          due: "2026-03-07T08:00"
+
+  # --- creating tasks: priority, category, project, recurrence ---------------------------------
+  - id: urgent
+    now: 2026-03-06T14:30
+    text: срочно отправить договор юристу
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: договор}
+          priority: high
+
+  - id: family_category
+    now: 2026-03-06T14:30
+    text: забрать детей из школы в 16:00
+    expect:
+      - tool: create_task
+        args:
+          category: Family
+          due: "2026-03-06T16:00"
+
+  - id: project_alias
+    now: 2026-03-06T14:30
+    text: для Софтклаба подготовить презентацию к понедельнику
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: презентаци}
+          projects: [SoftClub Online]
+          due: "2026-03-09"
+
+  - id: unknown_project
+    now: 2026-03-06T14:30
+    text: нарисовать логотип для проекта Юпитер
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: логотип}
+          projects: [Юпитер]
+
+  - id: weekly_meeting
+    now: 2026-03-06T14:30
+    text: каждый понедельник в 10:00 планёрка с командой
+    expect:
+      - tool: create_task
+        args:
+          kind: meeting
+          due: {prefix: "2026-03-09T10:00"}
+          recurrence: {contains: WEEKLY}
+
+  # --- several actions in one message ----------------------------------------------------------
+  - id: two_tasks
+    now: 2026-03-06T14:30
+    text: купить молоко и забрать посылку с почты
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: молок}
+      - tool: create_task
+        args:
+          title: {contains: посылк}
+
+  - id: three_tasks_with_dates
+    now: 2026-03-06T14:30
+    text: сегодня купить цветы, завтра поздравить Лолу, в понедельник забронировать ресторан
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: цвет}
+          due: "2026-03-06"
+      - tool: create_task
+        args:
+          title: {contains: поздравить}
+          due: "2026-03-07"
+      - tool: create_task
+        args:
+          title: {contains: ресторан}
+          due: "2026-03-09"
+
+  # --- tasks named in words ---------------------------------------------------------------------
+  - id: complete_by_text
+    now: 2026-03-06T14:30
+    text: отчёт для Алишера готов, закрой задачу
+    expect:
+      - tool: complete_task
+        args:
+          task_ref: {query: {contains: отчёт}}
+
+  - id: move_by_text
+    now: 2026-03-06T14:30
+    text: перенеси отчёт на завтра
+    expect:
+      - tool: update_task
+        args:
+          task_ref: {query: {contains: отчёт}}
+          changes: {due: "2026-03-07"}
+
+  - id: priority_by_text
+    now: 2026-03-06T14:30
+    text: поставь высокий приоритет задаче про презентацию
+    expect:
+      - tool: update_task
+        args:
+          task_ref: {query: {contains: презентаци}}
+          changes: {priority: high}
+
+  - id: delete_by_text
+    now: 2026-03-06T14:30
+    text: удали задачу про логотип
+    expect:
+      - tool: delete_task
+        args:
+          task_ref: {query: {contains: логотип}}
+
+  # --- not about tasks --------------------------------------------------------------------------
+  - id: small_talk
+    now: 2026-03-06T14:30
+    text: как дела?
+    expect: []
+
+  - id: thanks
+    now: 2026-03-06T14:30
+    text: спасибо!
+    expect: []
+
+  # --- forwarded --------------------------------------------------------------------------------
+  - id: forwarded_request
+    now: 2026-03-06T14:30
+    forwarded: true
+    text: Азиз, пришли, пожалуйста, смету по проекту до понедельника
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: смет}
+          due: "2026-03-09"
+
+  - id: forwarded_meeting
+    now: 2026-03-06T14:30
+    forwarded: true
+    text: Созвон по бюджету завтра в 11:00, ссылку пришлю утром
+    expect:
+      - tool: create_task
+        args:
+          kind: meeting
+          due: "2026-03-07T11:00"
