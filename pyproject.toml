@@ -63,6 +63,8 @@ testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = "-ra"
+# The run against the real model is opt-in: `pytest -m live` (F-32).
+addopts = "-ra -m 'not live'"
+markers = ["live: asks the real AI model; not run by default or in CI"]
 # Dump stacks if a test hangs (seen on the first run after Docker Desktop idles).
 faulthandler_timeout = 60
