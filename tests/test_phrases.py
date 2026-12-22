@@ -17,6 +17,10 @@ from pathlib import Path
 
 import httpx
 import pytest
+
+from app.ai.client import AIClient, ToolCall
+from app.ai.prompts import build_messages
+from app.services.tools import TOOLS, tool_definitions
 from tests.phrases import (
     PHRASES,
     SYSTEM_CATEGORIES,
@@ -28,10 +32,6 @@ from tests.phrases import (
     match_case,
     render_report,
 )
-
-from app.ai.client import AIClient, ToolCall
-from app.ai.prompts import build_messages
-from app.services.tools import TOOLS, tool_definitions
 
 
 def case(*expect: ExpectedCall, case_id: str = "c") -> PhraseCase:
@@ -158,8 +158,10 @@ def test_contains_prefix_and_absent() -> None:
 def test_lists_match_in_any_order() -> None:
     phrase = case(expected("create_task", projects=["SoftClub Online", "Юпитер"]))
 
-    assert match_case(phrase, [tc("create_task", projects=["юпитер", "SoftClub Online"])]).passed
-    assert not match_case(phrase, [tc("create_task", projects=["Юпитер"])]).passed
+    assert match_case(
+        phrase, [tc("create_task", title="Лого", projects=["юпитер", "SoftClub Online"])]
+    ).passed
+    assert not match_case(phrase, [tc("create_task", title="Лого", projects=["Юпитер"])]).passed
 
 
 def test_nested_task_ref_and_changes_match() -> None:
