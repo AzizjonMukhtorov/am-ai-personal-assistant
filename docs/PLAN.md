@@ -26,7 +26,7 @@
 | --- | --- | --- |
 | M0. Каркас | F-01 – F-08 | 8 / 8 |
 | M1. Ядро задач | F-09 – F-19 | 11 / 11 |
-| M2. ИИ | F-20 – F-32 (+F-20a, F-20b) | 13 / 15 |
+| M2. ИИ | F-20 – F-32 (+F-20a, F-20b) | 14 / 15 |
 | M3. Голос | F-33 – F-34 | 0 / 2 |
 | M4. Поиск, проекты, повторы | F-35 – F-38 | 0 / 4 |
 | M5. Планировщик | F-39 – F-47 | 0 / 9 |
@@ -297,10 +297,11 @@
 - **Зависит от:** F-24.
 - **Сделано:** `execute_calls(..., forwarded=Forwarded(source_ref))` и `ForwardedOnly` в `app/services/assistant.py`, `build_messages(..., forwarded=True)`, хендлер `on_forwarded` и `_source_ref` в `app/bot/handlers/messages.py` ([ADR-023](DECISIONS.md#adr-023-пересланное-сообщение-только-create_task-текст-как-данные)), тесты — `tests/test_forwarded.py`.
 
-### [ ] F-31. Сообщения не про задачи
+### [x] F-31. Сообщения не про задачи
 
 - **Тесты:** ответ модели без вызовов функций → бот отвечает текстом, в БД ничего не создаётся.
 - **Зависит от:** F-24.
+- **Сделано:** ветка ответа без вызовов в `app/bot/handlers/messages.py` (текст без HTML-разметки и кнопок, не длиннее `TELEGRAM_TEXT_MAX = 4096`, пустой → `texts.NOTHING_TO_DO`), правило в `SYSTEM_PROMPT`, тесты — `tests/test_not_about_tasks.py`.
 
 ### [ ] F-32. Набор фраз для проверки разбора
 
