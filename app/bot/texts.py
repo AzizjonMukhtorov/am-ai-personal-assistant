@@ -39,6 +39,7 @@ TOOL_UNKNOWN_LABEL = "действие"
 
 REASON_UNKNOWN_TOOL = "неизвестное действие"
 REASON_NOT_SUPPORTED = "пока не умею"
+REASON_FORWARDED_ONLY = "из пересланного сообщения можно только создать задачу"
 REASON_NO_MATCH = "не нашёл такую задачу"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"

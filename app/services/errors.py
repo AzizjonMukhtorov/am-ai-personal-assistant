@@ -21,6 +21,10 @@ class ProjectArchived(InvalidInput):
     """A project with this name exists in the archive."""
 
 
+class ForwardedOnly(ServiceError):
+    """A forwarded text may only create tasks; any other call it proposes is refused."""
+
+
 class NotSupported(ServiceError):
     """The call is valid but its feature is not built yet."""
 

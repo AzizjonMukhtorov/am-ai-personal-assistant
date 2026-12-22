@@ -8,13 +8,23 @@ offer per name; failed calls are listed in
 one message, and the question about a missing due date, if any, comes last.
 A message the model answered closes the due date question it was asked with
 and is remembered with the results of its calls for the next message.
+
+A forwarded text goes to the model as data with `create_task` as the only tool,
+and the services refuse any other call it proposes.
 """
 
 from html import escape
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
-from aiogram.types import InlineKeyboardMarkup, Message
+from aiogram.types import (
+    InlineKeyboardMarkup,
+    Message,
+    MessageOriginChannel,
+    MessageOriginChat,
+    MessageOriginHiddenUser,
+    MessageOriginUser,
+)
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
@@ -29,11 +39,11 @@ from app.bot.keyboards import (
 from app.bot.render import render_task_card
 from app.config import PROJECT_NAME_MAX
 from app.db.models import User
-from app.services.assistant import CallOutcome, execute_calls, task_view
+from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
 from app.services.context import build_ai_context
 from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
-from app.services.errors import NoMatch, NotFound, NotSupported, ServiceError
+from app.services.errors import ForwardedOnly, NoMatch, NotFound, NotSupported, ServiceError
 from app.services.projects.service import can_create, offer_project
 from app.services.results import Ambiguous, PendingAction, Result
 from app.services.tools import UnknownTool, tool_definitions
@@ -42,12 +52,17 @@ from app.services.uow import UnitOfWork
 # Tools whose result is one task worth showing as a card.
 CARD_TOOLS = frozenset({"create_task", "update_task", "complete_task"})
 
+# Longest reference to the origin of a forwarded text.
+SOURCE_REF_MAX = 300
+
 Answer = tuple[str, InlineKeyboardMarkup | None]
 
 
 def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="messages")
+    # Forwarded first: a forwarded text starting with "/" is still data, not a command.
+    router.message.register(on_forwarded, F.text, F.forward_origin)
     router.message.register(on_text, F.text, ~F.text.startswith("/"))
     return router
 
@@ -58,9 +73,32 @@ async def on_text(
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
 ) -> None:
+    await _handle(message, user, session_factory, ai, None)
+
+
+async def on_forwarded(
+    message: Message,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    ai: AIClient,
+) -> None:
+    await _handle(message, user, session_factory, ai, Forwarded(source_ref=_source_ref(message)))
+
+
+async def _handle(
+    message: Message,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    ai: AIClient,
+    forwarded: Forwarded | None,
+) -> None:
     async with UnitOfWork(session_factory, user.id) as uow:
         context = await build_ai_context(uow)
-    reply = await ai.complete(build_messages(context, message.text or ""), tool_definitions())
+    tools = tool_definitions()
+    if forwarded is not None:
+        tools = [tool for tool in tools if tool["function"]["name"] == "create_task"]
+    prompt = build_messages(context, message.text or "", forwarded=forwarded is not None)
+    reply = await ai.complete(prompt, tools)
     if not reply.ok:
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
@@ -71,13 +109,13 @@ async def on_text(
         async with UnitOfWork(session_factory, user.id) as uow:
             if awaiting is not None:
                 await close_due_question(uow, awaiting.task_id)
-            await remember_turn(uow, text, reply=answer)
+            await remember_turn(uow, text, reply=answer, forwarded=forwarded is not None)
             await uow.commit()
         await message.answer(answer)
         return
 
     async with UnitOfWork(session_factory, user.id) as uow:
-        outcomes = await execute_calls(uow, reply.tool_calls)
+        outcomes = await execute_calls(uow, reply.tool_calls, forwarded=forwarded)
         answers = []
         for outcome in outcomes:
             if outcome.error is None:
@@ -85,11 +123,13 @@ async def on_text(
         if awaiting is not None:
             await close_due_question(uow, awaiting.task_id)
         asked = await ask_due_question(uow, outcomes)
-        await remember_turn(uow, text, outcomes=outcomes, reply=reply.text)
+        await remember_turn(
+            uow, text, outcomes=outcomes, reply=reply.text, forwarded=forwarded is not None
+        )
         await uow.commit()
 
-    for text, markup in answers:
-        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    for answer_text, markup in answers:
+        await message.answer(answer_text, reply_markup=markup, parse_mode=ParseMode.HTML)
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
@@ -126,6 +166,24 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     return answers
 
 
+def _source_ref(message: Message) -> str | None:
+    """Who or which chat the forwarded text came from, with a link when there is one."""
+    origin = message.forward_origin
+    ref: str | None = None
+    if isinstance(origin, MessageOriginUser):
+        sender = origin.sender_user
+        ref = sender.full_name + (f" (@{sender.username})" if sender.username else "")
+    elif isinstance(origin, MessageOriginHiddenUser):
+        ref = origin.sender_user_name
+    elif isinstance(origin, MessageOriginChat):
+        ref = origin.sender_chat.title or origin.sender_chat.full_name
+    elif isinstance(origin, MessageOriginChannel):
+        ref = origin.chat.title or origin.chat.full_name
+        if origin.chat.username:
+            ref += f" — https://t.me/{origin.chat.username}/{origin.message_id}"
+    return _shorten(" ".join(ref.split()), SOURCE_REF_MAX) if ref else None
+
+
 def _shorten(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
@@ -144,6 +202,8 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_UNKNOWN_TOOL
     if isinstance(error, NotSupported):
         return texts.REASON_NOT_SUPPORTED
+    if isinstance(error, ForwardedOnly):
+        return texts.REASON_FORWARDED_ONLY
     # NoMatch is a NotFound, so it is checked first.
     if isinstance(error, NoMatch):
         return texts.REASON_NO_MATCH

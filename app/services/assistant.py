@@ -9,6 +9,10 @@ caller's transaction, which the entry point commits. Tools of later features
 A task named in words (`task_ref.query`) is looked up with the full-text search:
 one match runs the call, none is `NoMatch`, several save the call as a pending
 `pick_task` action and return `Ambiguous`; `pick_task` runs it on the chosen task.
+
+For a forwarded text (`Forwarded`) only `create_task` runs, with
+`source=forwarded`; every other call is `ForwardedOnly`, so instructions inside
+someone else's text are never carried out.
 """
 
 import logging
@@ -20,9 +24,10 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_PICK_LIMIT
-from app.db.models import Project, Task, TaskKind, TaskPriority, TaskStatus
+from app.db.models import Project, Task, TaskKind, TaskPriority, TaskSource, TaskStatus
 from app.services.dates import normalize_due, user_timezone
 from app.services.errors import (
+    ForwardedOnly,
     InvalidInput,
     NoMatch,
     NotFound,
@@ -64,6 +69,13 @@ class ProposedCall(Protocol):
 
 
 @dataclass(frozen=True)
+class Forwarded:
+    """The message is a forwarded text; `source_ref` says where it came from."""
+
+    source_ref: str | None
+
+
+@dataclass(frozen=True)
 class SavedCall:
     """A call rebuilt from a pending action."""
 
@@ -90,13 +102,15 @@ class TaskView:
     timezone: str
 
 
-async def execute_calls(uow: UnitOfWork, calls: Sequence[ProposedCall]) -> list[CallOutcome]:
+async def execute_calls(
+    uow: UnitOfWork, calls: Sequence[ProposedCall], *, forwarded: Forwarded | None = None
+) -> list[CallOutcome]:
     """Run the calls in order; one outcome per call, failures included."""
     outcomes = []
     for call in calls:
         savepoint = await uow.session.begin_nested()
         try:
-            outcome = await _execute(uow, call)
+            outcome = await _execute(uow, call, forwarded)
         except ServiceError as exc:
             await savepoint.rollback()
             logger.info(
@@ -162,12 +176,16 @@ async def task_view(uow: UnitOfWork, task_id: int) -> TaskView:
     )
 
 
-async def _execute(uow: UnitOfWork, call: ProposedCall) -> CallOutcome:
+async def _execute(
+    uow: UnitOfWork, call: ProposedCall, forwarded: Forwarded | None = None
+) -> CallOutcome:
+    if forwarded is not None and call.name != "create_task":
+        raise ForwardedOnly(call.name[:40])
     parsed = parse_call(call.name, call.arguments)
     await check_call(uow, parsed)
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
-        return await _create(uow, parsed, args)
+        return await _create(uow, parsed, args, forwarded)
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
@@ -227,7 +245,9 @@ async def _ambiguous(
     return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
 
 
-async def _create(uow: UnitOfWork, parsed: ParsedCall, args: CreateTaskArgs) -> CallOutcome:
+async def _create(
+    uow: UnitOfWork, parsed: ParsedCall, args: CreateTaskArgs, forwarded: Forwarded | None
+) -> CallOutcome:
     projects, unknown = await _match_projects(uow, args.projects)
     category_id = await _category_id(uow, args.category) if args.category else None
     if category_id is None and not any(p.default_category_id is not None for p in projects):
@@ -244,6 +264,8 @@ async def _create(uow: UnitOfWork, parsed: ParsedCall, args: CreateTaskArgs) -> 
             category_id=category_id,
             project_ids=[project.id for project in projects],
             recurrence_rule=args.recurrence,
+            source=TaskSource.FORWARDED if forwarded else TaskSource.TEXT,
+            source_ref=forwarded.source_ref if forwarded else None,
         )
     except ValidationError as exc:
         raise InvalidInput(f"create_task: {exc.error_count()} invalid fields") from None
