@@ -56,6 +56,9 @@ SEARCH_LIMIT = 20
 # Longest text search query, in characters.
 SEARCH_MAX_QUERY_LENGTH = 500
 
+# Most tasks offered as `pick:` buttons when a text reference matches several.
+TASK_PICK_LIMIT = 5
+
 # System category of a task when neither the model nor a project names one.
 FALLBACK_CATEGORY = "Personal"
 

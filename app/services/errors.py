@@ -9,6 +9,10 @@ class NotFound(ServiceError):
     """The entity does not exist or belongs to another user."""
 
 
+class NoMatch(NotFound):
+    """A task named in words (`task_ref.query`) matches none of the user's tasks."""
+
+
 class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 

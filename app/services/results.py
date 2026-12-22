@@ -32,4 +32,8 @@ class TaskBrief(BaseModel):
 
 
 class Ambiguous(BaseModel):
+    """A text reference matched several tasks; the call waits for a `pick:` button."""
+
+    pending_id: UUID
+    query: str
     candidates: list[TaskBrief]

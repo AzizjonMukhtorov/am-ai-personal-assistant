@@ -21,6 +21,7 @@ PROJECT_ARCHIVED = "Такой проект уже есть в архиве. В�
 BUTTON_FAILED = "Не получилось выполнить действие."
 # Longest project name shown on a button.
 BUTTON_NAME_MAX = 30
+AMBIGUOUS_TASK = "Под «{query}» подходят несколько задач. Какую?"
 ASK_DUE = "«{title}» — к какому сроку?"
 CALLS_FAILED = "⚠️ Не получилось:"
 
@@ -38,6 +39,7 @@ TOOL_UNKNOWN_LABEL = "действие"
 
 REASON_UNKNOWN_TOOL = "неизвестное действие"
 REASON_NOT_SUPPORTED = "пока не умею"
+REASON_NO_MATCH = "не нашёл такую задачу"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"
 REASON_OTHER = "ошибка"

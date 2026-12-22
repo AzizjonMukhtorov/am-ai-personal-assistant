@@ -4,22 +4,35 @@ Each call is parsed and checked (`app.services.tools`), its names and dates are
 resolved to IDs and UTC, then the task service runs it. Every call has its own
 savepoint: a bad call is rolled back and reported, the others still run in the
 caller's transaction, which the entry point commits. Tools of later features
-(search, projects, messages, settings, task references by text) are reported
-as `NotSupported`.
+(search, projects, messages, settings) are reported as `NotSupported`.
+
+A task named in words (`task_ref.query`) is looked up with the full-text search:
+one match runs the call, none is `NoMatch`, several save the call as a pending
+`pick_task` action and return `Ambiguous`; `pick_task` runs it on the chosen task.
 """
 
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
+from uuid import UUID
 
 from pydantic import ValidationError
 
-from app.config import FALLBACK_CATEGORY
-from app.db.models import Project, Task, TaskKind, TaskPriority
+from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_PICK_LIMIT
+from app.db.models import Project, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.dates import normalize_due, user_timezone
-from app.services.errors import InvalidInput, NotFound, NotSupported, ServiceError
-from app.services.results import PendingAction, Result
+from app.services.errors import (
+    InvalidInput,
+    NoMatch,
+    NotFound,
+    NotSupported,
+    PendingExpired,
+    ServiceError,
+)
+from app.services.pending.service import create_pending, register_tool
+from app.services.results import Ambiguous, PendingAction, Result, TaskBrief
+from app.services.search.service import search_text
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
 from app.services.tools import (
@@ -36,6 +49,9 @@ from app.services.uow import UnitOfWork
 
 logger = logging.getLogger(__name__)
 
+PICK_TOOL = "pick_task"
+OPEN_STATUSES = frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS})
+
 
 class ProposedCall(Protocol):
     """A tool call as the AI client returns it."""
@@ -48,9 +64,17 @@ class ProposedCall(Protocol):
 
 
 @dataclass(frozen=True)
+class SavedCall:
+    """A call rebuilt from a pending action."""
+
+    name: str
+    arguments: dict[str, Any]
+
+
+@dataclass(frozen=True)
 class CallOutcome:
     tool: str
-    result: Result | PendingAction | None = None
+    result: Result | PendingAction | Ambiguous | None = None
     error: ServiceError | None = None
     # Project names the model gave that match no active project (buttons: F-26).
     unknown_projects: tuple[str, ...] = ()
@@ -88,6 +112,40 @@ async def execute_calls(uow: UnitOfWork, calls: Sequence[ProposedCall]) -> list[
     return outcomes
 
 
+async def pick_task(uow: UnitOfWork, pending_id: UUID, task_id: int) -> CallOutcome | Result:
+    """Run the call saved as `Ambiguous` on the picked candidate; a picked one is not rerun.
+
+    Returns the call's outcome, or a plain Result if the pick was already made.
+    Errors of the call are raised, the entry point rolls back.
+    """
+    row = await uow.pending.get(pending_id)
+    if row is None or row.tool_name != PICK_TOOL:
+        raise NotFound(f"task pick {pending_id}")
+    if row.resolved_at is not None:
+        return Result(ok=True, message="Действие уже выполнено")
+    now = uow.clock.now()
+    if row.expires_at <= now:
+        raise PendingExpired(f"task pick {pending_id}")
+    saved = row.arguments
+    tool, arguments, candidates = saved.get("tool"), saved.get("arguments"), saved.get("candidates")
+    if not isinstance(tool, str) or not isinstance(arguments, dict):
+        raise InvalidInput("malformed task pick")
+    if not isinstance(candidates, list) or task_id not in candidates:
+        raise NotFound(f"task {task_id}")
+    outcome = await _execute(uow, SavedCall(tool, {**arguments, "task_ref": {"id": task_id}}))
+    row.resolved_at = now
+    await uow.session.flush()
+    return outcome
+
+
+async def _refuse_pick(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
+    """A pick is made with its `pick:` buttons, never with «Подтвердить»."""
+    raise InvalidInput("a task pick needs a task")
+
+
+register_tool(PICK_TOOL, _refuse_pick)
+
+
 async def task_view(uow: UnitOfWork, task_id: int) -> TaskView:
     """The user's task with its category and project names; NotFound if missing."""
     task = await uow.tasks.get(task_id)
@@ -110,24 +168,63 @@ async def _execute(uow: UnitOfWork, call: ProposedCall) -> CallOutcome:
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
         return await _create(uow, parsed, args)
+    if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
+        raise NotSupported(parsed.name)
+    task_id = args.task_ref.id
+    if task_id is None:
+        matches = await _match_tasks(uow, parsed.name, args.task_ref)
+        if len(matches) > 1:
+            return CallOutcome(tool=parsed.name, result=await _ambiguous(uow, call, args, matches))
+        task_id = matches[0].id
     if isinstance(args, UpdateTaskArgs):
         data = await _update_data(uow, args)
-        return _outcome(parsed, await update_task(uow, _task_id(args.task_ref), data))
+        return _outcome(parsed, await update_task(uow, task_id, data))
     if isinstance(args, CompleteTaskArgs):
-        return _outcome(parsed, await complete_task(uow, _task_id(args.task_ref)))
-    if isinstance(args, DeleteTaskArgs):
-        return _outcome(parsed, await delete_task(uow, _task_id(args.task_ref)))
-    raise NotSupported(parsed.name)
+        return _outcome(parsed, await complete_task(uow, task_id))
+    return _outcome(parsed, await delete_task(uow, task_id))
 
 
 def _outcome(parsed: ParsedCall, result: Result | PendingAction) -> CallOutcome:
     return CallOutcome(tool=parsed.name, result=result)
 
 
-def _task_id(ref: TaskRef) -> int:
-    if ref.id is None:
-        raise NotSupported("task_ref.query")  # text references: F-28
-    return ref.id
+async def _match_tasks(uow: UnitOfWork, tool: str, ref: TaskRef) -> list[Task]:
+    """Tasks matching the text reference, best first; `complete_task` sees open ones only."""
+    assert ref.query is not None  # parse_call: exactly one of id and query
+    found = await search_text(uow, ref.query, limit=SEARCH_LIMIT)
+    if tool == "complete_task":
+        found = [task for task in found if task.status in OPEN_STATUSES]
+    if not found:
+        raise NoMatch("task_ref.query")
+    return found[:TASK_PICK_LIMIT]
+
+
+async def _ambiguous(
+    uow: UnitOfWork,
+    call: ProposedCall,
+    args: UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs,
+    matches: list[Task],
+) -> Ambiguous:
+    """Save the call without its reference; the `pick:` button names the task."""
+    query = args.task_ref.query or ""
+    arguments = {key: value for key, value in call.arguments.items() if key != "task_ref"}
+    pending = await create_pending(
+        uow,
+        PICK_TOOL,
+        {"tool": call.name, "arguments": arguments, "candidates": [t.id for t in matches]},
+        summary=f"Какую задачу: «{query}»?",
+    )
+    candidates = [
+        TaskBrief(
+            id=task.id,
+            title=task.title,
+            status=task.status,
+            due_at=task.due_at,
+            due_has_time=task.due_has_time,
+        )
+        for task in matches
+    ]
+    return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
 
 
 async def _create(uow: UnitOfWork, parsed: ParsedCall, args: CreateTaskArgs) -> CallOutcome:

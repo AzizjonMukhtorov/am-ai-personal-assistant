@@ -7,6 +7,7 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
 from app.db.models import Project
+from app.services.results import TaskBrief
 
 
 def task_card_keyboard(*, task_id: int, action_log_id: int | None) -> InlineKeyboardMarkup:
@@ -65,6 +66,20 @@ def project_choice_keyboard(pending_id: UUID, projects: Sequence[Project]) -> In
         ]
     )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def task_pick_keyboard(pending_id: UUID, candidates: Sequence[TaskBrief]) -> InlineKeyboardMarkup:
+    """One button per candidate task, `pick:<pending hex>:<task_id>` (fits 64 bytes)."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=_short(task.title), callback_data=f"pick:{pending_id.hex}:{task.id}"
+                )
+            ]
+            for task in candidates
+        ]
+    )
 
 
 def _short(name: str) -> str:

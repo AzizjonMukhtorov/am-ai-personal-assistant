@@ -1,7 +1,7 @@
-"""Callback buttons: undo:, confirm:, reject:, done:, proj:.
+"""Callback buttons: undo:, confirm:, reject:, done:, proj:, pick:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
-the result. Other prefixes (edit:, pick:, move:, ...) belong to later features.
+the result. Other prefixes (edit:, move:, ...) belong to later features.
 """
 
 import logging
@@ -9,13 +9,16 @@ from typing import Any
 from uuid import UUID
 
 from aiogram import F, Router
+from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import project_choice_keyboard
 from app.db.models import Project, User
+from app.services.assistant import pick_task
 from app.services.errors import NotFound, PendingExpired, ProjectArchived, ServiceError
 from app.services.pending.service import confirm_pending, reject_pending
 from app.services.projects.service import (
@@ -40,6 +43,7 @@ def create_router() -> Router:
     router = Router(name="callbacks")
     router.callback_query.register(on_action_button, F.data.regexp(r"^(undo|done|confirm|reject):"))
     router.callback_query.register(on_project_button, F.data.startswith("proj:"))
+    router.callback_query.register(on_pick_button, F.data.startswith("pick:"))
     return router
 
 
@@ -148,6 +152,55 @@ async def on_project_button(
     else:
         await callback.answer()
         await _replace_buttons(callback, project_choice_keyboard(pending_id, projects))
+
+
+async def on_pick_button(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """pick:<pending>:<task_id>: run the call saved for a task named in words."""
+    parsed = _parse_pick_data(callback.data or "")
+    if parsed is None:
+        await callback.answer(texts.BUTTON_BAD_DATA)
+        return
+    pending_id, task_id = parsed
+    answers: list[Answer] = []
+
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            outcome = await pick_task(uow, pending_id, task_id)
+            if not isinstance(outcome, Result):
+                answers = await outcome_answers(uow, outcome)
+            await uow.commit()
+    except NotFound:
+        await callback.answer(texts.BUTTON_NOT_FOUND)
+        return
+    except PendingExpired:
+        await callback.answer(texts.BUTTON_EXPIRED)
+        return
+    except ServiceError as exc:
+        _log_failure("pick", exc)
+        await callback.answer(texts.BUTTON_FAILED)
+        return
+
+    await callback.answer(_toast(outcome.message) if isinstance(outcome, Result) else None)
+    await _remove_buttons(callback)
+    message: Any = callback.message
+    if not isinstance(message, Message):
+        return
+    for text, markup in answers:
+        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+
+
+def _parse_pick_data(data: str) -> tuple[UUID, int] | None:
+    parts = data.split(":")
+    if len(parts) != 3 or parts[0] != "pick":
+        return None
+    try:
+        return UUID(hex=parts[1]), _parse_id(parts[2])
+    except ValueError:
+        return None
 
 
 def _toast(text: str) -> str:

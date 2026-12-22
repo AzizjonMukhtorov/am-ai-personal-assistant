@@ -2,8 +2,9 @@
 
 The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
-successful call gets its own answer (a task card or a confirm prompt), a created
-task naming unknown projects gets an offer per name; failed calls are listed in
+successful call gets its own answer (a task card, a confirm prompt or a choice
+between tasks named in words), a created task naming unknown projects gets an
+offer per name; failed calls are listed in
 one message, and the question about a missing due date, if any, comes last.
 A message the model answered closes the due date question it was asked with.
 """
@@ -18,16 +19,21 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
 from app.ai.prompts import build_messages
 from app.bot import texts
-from app.bot.keyboards import confirm_keyboard, task_card_keyboard, unknown_project_keyboard
+from app.bot.keyboards import (
+    confirm_keyboard,
+    task_card_keyboard,
+    task_pick_keyboard,
+    unknown_project_keyboard,
+)
 from app.bot.render import render_task_card
 from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, execute_calls, task_view
 from app.services.context import build_ai_context
 from app.services.due_question import ask_due_question, close_due_question
-from app.services.errors import NotFound, NotSupported, ServiceError
+from app.services.errors import NoMatch, NotFound, NotSupported, ServiceError
 from app.services.projects.service import can_create, offer_project
-from app.services.results import PendingAction, Result
+from app.services.results import Ambiguous, PendingAction, Result
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
 
@@ -70,7 +76,7 @@ async def on_text(
         answers = []
         for outcome in outcomes:
             if outcome.error is None:
-                answers.extend(await _answers(uow, outcome))
+                answers.extend(await outcome_answers(uow, outcome))
         if awaiting is not None:
             await close_due_question(uow, awaiting.task_id)
         asked = await ask_due_question(uow, outcomes)
@@ -87,11 +93,14 @@ async def on_text(
         )
 
 
-async def _answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]:
+async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]:
     """The call's answer, then an offer per unknown project of a created task."""
     result = outcome.result
     if isinstance(result, PendingAction):
         return [(escape(result.summary), confirm_keyboard(result.id))]
+    if isinstance(result, Ambiguous):
+        text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
+        return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
     assert isinstance(result, Result)
     if outcome.tool not in CARD_TOOLS or not result.entity_ids:
         return [(escape(result.message), None)]
@@ -129,6 +138,9 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_UNKNOWN_TOOL
     if isinstance(error, NotSupported):
         return texts.REASON_NOT_SUPPORTED
+    # NoMatch is a NotFound, so it is checked first.
+    if isinstance(error, NoMatch):
+        return texts.REASON_NO_MATCH
     if isinstance(error, NotFound):
         return texts.REASON_NOT_FOUND
     if error is not None:
