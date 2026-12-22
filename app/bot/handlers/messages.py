@@ -52,6 +52,9 @@ from app.services.uow import UnitOfWork
 # Tools whose result is one task worth showing as a card.
 CARD_TOOLS = frozenset({"create_task", "update_task", "complete_task"})
 
+# Telegram's limit for a message text.
+TELEGRAM_TEXT_MAX = 4096
+
 # Longest reference to the origin of a forwarded text.
 SOURCE_REF_MAX = 300
 
@@ -105,13 +108,14 @@ async def _handle(
     awaiting = context.awaiting_due
     text = message.text or ""
     if not reply.tool_calls:
-        answer = reply.text or texts.NOTHING_TO_DO
+        answer = _shorten((reply.text or "").strip() or texts.NOTHING_TO_DO, TELEGRAM_TEXT_MAX)
         async with UnitOfWork(session_factory, user.id) as uow:
             if awaiting is not None:
                 await close_due_question(uow, awaiting.task_id)
             await remember_turn(uow, text, reply=answer, forwarded=forwarded is not None)
             await uow.commit()
-        await message.answer(answer)
+        # The model's text is shown as it is: no HTML parsing, no buttons.
+        await message.answer(answer, parse_mode=None)
         return
 
     async with UnitOfWork(session_factory, user.id) as uow:
