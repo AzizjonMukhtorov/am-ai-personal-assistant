@@ -2,7 +2,7 @@
 
 PostgreSQL. Все таблицы содержат `user_id` (кроме `users` и справочника `categories`, где он допускает `NULL` для системных записей). Время хранится как `timestamptz` в UTC. Схема управляется миграциями Alembic.
 
-> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя), `recipients` и `dialog_messages` (`0005`), `tasks.due_asked_at` (`0006`), `tasks.due_question_closed_at` (`0007`) созданы. `scheduled_events` — проект. После изменения схемы этот файл обновляется.
+> Статус: таблицы `users`, `user_settings`, `categories` (миграция `0002`) и схема задач (`0003`: `tasks`, `projects`, `task_projects`, `reminders`, `action_log`, `pending_actions`, `notion_outbox`; `0004`: проверки сроков и связи в пределах одного пользователя), `recipients` и `dialog_messages` (`0005`), `tasks.due_asked_at` (`0006`), `tasks.due_question_closed_at` (`0007`), `dialog_messages.forwarded` (`0008`) созданы. `scheduled_events` — проект. После изменения схемы этот файл обновляется.
 >
 > Во всех таблицах схемы задач `user_id` — `bigint NOT NULL FK → users ON DELETE CASCADE`. Перечисления — нативные типы PostgreSQL, в коде — `StrEnum` в `app/db/models.py`.
 
@@ -196,9 +196,10 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `user_id` | `bigint` NOT NULL | |
 | `role` | `text` NOT NULL | `user` / `assistant` / `tool` (CHECK `dialog_messages_role`) |
 | `content` | `text` NOT NULL | |
+| `forwarded` | `boolean` NOT NULL default `false` | Пересланный текст: модель получает его как данные (миграция `0008`) |
 | `created_at` | `timestamptz` NOT NULL default `now()` | |
 
-Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`). Запись и очистка старых сообщений — F-29: пока таблицу никто не пишет.
+Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`). Пишет `remember_turn` (F-29); при каждой записи сообщения пользователя старше окна и сверх последних 10 удаляются, так что в таблице у пользователя не больше 10 строк.
 
 ### action_log
 
