@@ -506,7 +506,6 @@ async def test_foreign_task_id_is_not_found(
 @pytest.mark.parametrize(
     "unsupported",
     [
-        call("search_tasks", keywords="отчёт"),
         call("create_project", name="Юпитер"),
         call("draft_message", recipient="Алишер", intent="опоздаю"),
         call("update_settings", morning_briefing_time="07:00"),
