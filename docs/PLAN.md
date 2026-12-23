@@ -28,7 +28,7 @@
 | M1. Ядро задач | F-09 – F-19 | 11 / 11 |
 | M2. ИИ | F-20 – F-32 (+F-20a, F-20b) | 15 / 15 |
 | M3. Голос | F-33 – F-34 | 2 / 2 |
-| M4. Поиск, проекты, повторы | F-35 – F-38 | 1 / 4 |
+| M4. Поиск, проекты, повторы | F-35 – F-38 | 2 / 4 |
 | M5. Планировщик | F-39 – F-47 | 0 / 9 |
 | M6. Notion | F-48 – F-54 | 0 / 7 |
 | M7. Сообщения и бэкапы | F-55 – F-58 | 0 / 4 |
@@ -332,13 +332,14 @@
 
 - **Тесты:** каждый фильтр по отдельности и вместе (период, статус, `overdue`, проекты, категории, ключевые слова, тип); лимит по умолчанию 20; архивные и чужие не попадают.
 - **Зависит от:** F-27.
-- **Сделано:** `search_tasks(uow, args)` в `app/services/search/service.py`, запрос — `TaskRepository.find(TaskFilter, limit)`, тесты — `tests/test_search_tasks.py`. К `execute_calls` ещё не подключено (`NotSupported`) — это F-36.
+- **Сделано:** `search_tasks(uow, args)` в `app/services/search/service.py`, запрос — `TaskRepository.find(TaskFilter, limit)`, тесты — `tests/test_search_tasks.py`.
 
-### [ ] F-36. Список результатов
+### [x] F-36. Список результатов
 
-- **Что:** подключить `search_tasks` к `execute_calls` и показать список. Тест F-24 `test_tools_of_later_features_are_reported_as_not_supported` ждёт для `search_tasks` ответ `NotSupported` — убрать этот случай можно только с согласия владельца.
+- **Что:** подключить `search_tasks` к `execute_calls` и показать список.
 - **Тесты:** список отрисован с кнопками «Выполнено / Перенести»; «Перенести на завтра» сохраняет время задачи, меняет только дату; пустой результат — понятный ответ.
 - **Зависит от:** F-35, F-19.
+- **Сделано:** `TaskList` из `execute_calls`, `render_task_list`, `task_list_keyboard`, `move_to_tomorrow`, кнопка `move:<id>:tomorrow`, правила поиска в промпте; тесты — `tests/test_task_list.py`. Выбор даты (`move:<id>:pick`) — F-44. Случай `search_tasks` убран из теста F-24 о `NotSupported` с согласия владельца (2026-12-23).
 
 ### [ ] F-37. Проекты и псевдонимы
 
