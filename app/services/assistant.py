@@ -201,7 +201,7 @@ async def _execute(
     if isinstance(args, CreateTaskArgs):
         return await _create(uow, parsed, args, forwarded, transcript)
     if isinstance(args, SearchTasksArgs):
-        return CallOutcome(tool=parsed.name, result=await _find(uow, args))
+        return CallOutcome(tool=parsed.name, result=await find_tasks(uow, args))
     if isinstance(args, CreateProjectArgs):
         category = args.default_category
         proposal = await propose_project(
@@ -262,7 +262,7 @@ async def _ambiguous(
     return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
 
 
-async def _find(uow: UnitOfWork, args: SearchTasksArgs) -> TaskList:
+async def find_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> TaskList:
     """At most TASK_LIST_LIMIT tasks; one more is asked for to know if the list is cut."""
     limit = min(args.limit, TASK_LIST_LIMIT)
     found = await search_tasks(uow, args.model_copy(update={"limit": limit + 1}))

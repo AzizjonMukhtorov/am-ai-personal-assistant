@@ -7,6 +7,7 @@ from zoneinfo import ZoneInfo
 
 from app.bot import texts
 from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
+from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import TaskBrief, TaskList
@@ -56,6 +57,9 @@ FREQUENCIES = {
 OVERDUE = "⚠️ просрочено"
 # Longest title in a list: TASK_LIST_LIMIT of them fit one message.
 LIST_TITLE_MAX = 100
+# Projects in one message and the longest line of one: together they fit Telegram.
+PROJECTS_SHOWN = 20
+PROJECT_LINE_MAX = 180
 
 
 def format_due(due_at: datetime, *, has_time: bool, timezone: str) -> str:
@@ -132,6 +136,25 @@ def render_task_list(found: TaskList) -> str:
     header = texts.TASKS_FOUND_MORE if found.has_more else texts.TASKS_FOUND
     items = [_list_item(n, task, found.timezone) for n, task in enumerate(found.tasks, start=1)]
     return "\n\n".join([header.format(count=count), *items])
+
+
+def render_projects(projects: Sequence[ProjectContext]) -> str:
+    """Project names with their aliases and default category."""
+    if not projects:
+        return texts.NO_PROJECTS
+    lines = [f"<b>{texts.PROJECTS_TITLE}</b>"]
+    for project in projects[:PROJECTS_SHOWN]:
+        line = project.name
+        if project.category:
+            line += f" · {project.category}"
+        if project.aliases:
+            line += f" · {', '.join(project.aliases)}"
+        if len(line) > PROJECT_LINE_MAX:
+            line = line[: PROJECT_LINE_MAX - 1] + "…"
+        lines.append(f"📁 {escape(line)}")
+    if len(projects) > PROJECTS_SHOWN:
+        lines.append(texts.PROJECTS_MORE.format(count=len(projects) - PROJECTS_SHOWN))
+    return "\n".join(lines)
 
 
 def _list_item(number: int, task: TaskBrief, timezone: str) -> str:

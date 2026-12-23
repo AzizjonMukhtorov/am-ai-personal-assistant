@@ -67,13 +67,27 @@ class AIContext:
     awaiting_due: AwaitingDue | None = None
 
 
+async def list_projects(uow: UnitOfWork) -> list[ProjectContext]:
+    """The user's active projects by name, with aliases and the default category's name."""
+    category_names = {category.id: category.name for category in await uow.categories.list_all()}
+    projects = sorted(await uow.projects.list_active(), key=lambda p: p.name.casefold())
+    return [
+        ProjectContext(
+            name=project.name,
+            aliases=tuple(project.aliases or ()),
+            category=category_names.get(project.default_category_id)
+            if project.default_category_id is not None
+            else None,
+        )
+        for project in projects
+    ]
+
+
 async def build_ai_context(uow: UnitOfWork) -> AIContext:
     zone = await user_timezone(uow)
     now = uow.clock.now()
 
     categories = await uow.categories.list_all()
-    category_names = {category.id: category.name for category in categories}
-    projects = sorted(await uow.projects.list_active(), key=lambda p: p.name.casefold())
     recipients = sorted(await uow.recipients.list_all(), key=lambda r: r.name.casefold())
     since = now - timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
     history = await uow.dialog.recent(since, DIALOG_HISTORY_LIMIT)
@@ -82,16 +96,7 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
     return AIContext(
         now=now.astimezone(zone),
         timezone=zone.key,
-        projects=tuple(
-            ProjectContext(
-                name=project.name,
-                aliases=tuple(project.aliases or ()),
-                category=category_names.get(project.default_category_id)
-                if project.default_category_id is not None
-                else None,
-            )
-            for project in projects
-        ),
+        projects=tuple(await list_projects(uow)),
         categories=tuple(
             CategoryContext(name=category.name, description=category.description)
             for category in categories

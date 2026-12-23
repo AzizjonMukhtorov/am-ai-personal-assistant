@@ -20,8 +20,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
 from app.ai.stt import SpeechToText
+from app.bot.commands import set_command_menu
 from app.bot.dispatcher import create_dispatcher
-from app.bot.handlers import callbacks, messages
+from app.bot.handlers import callbacks, commands, messages
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
@@ -81,7 +82,9 @@ def build(settings: Settings) -> Components:
         groq_api_key=settings.groq_api_keys, model=settings.stt_model, http=http
     )
     dispatcher.include_router(callbacks.create_router())
+    dispatcher.include_router(commands.create_router())
     dispatcher.include_router(messages.create_router())
+    dispatcher.include_router(commands.create_fallback_router())
     return Components(
         bot=bot,
         dispatcher=dispatcher,
@@ -132,6 +135,7 @@ def create_web_app(components: Components, settings: Settings) -> FastAPI:
 async def run(mode: Mode, settings: Settings) -> None:
     components = build(settings)
     try:
+        await set_command_menu(components.bot)
         if mode == "polling":
             await run_polling(components)
         else:
