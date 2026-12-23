@@ -6,6 +6,7 @@ project is that action's confirmation; picking resolves the action without
 creating anything; «Без проекта» drops it. The entry point commits.
 """
 
+from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +22,23 @@ from app.services.uow import UnitOfWork
 
 PROJECT_TOOL = "create_project"
 DONE_MESSAGE = "Действие уже выполнено"
+
+
+async def match_projects(uow: UnitOfWork, names: Sequence[str]) -> tuple[list[Project], list[str]]:
+    """Active projects by name or alias, ignoring case; the names that matched none."""
+    by_name: dict[str, Project] = {}
+    for project in await uow.projects.list_active():
+        for alias in [*(project.aliases or ()), project.name]:  # the name wins over an alias
+            by_name[alias.casefold()] = project
+    found: dict[int, Project] = {}
+    unknown: list[str] = []
+    for name in names:
+        match = by_name.get(name.casefold())
+        if match is None:
+            unknown.append(name)
+        else:
+            found.setdefault(match.id, match)
+    return list(found.values()), unknown
 
 
 async def offer_project(uow: UnitOfWork, task_id: int, name: str) -> PendingAction:

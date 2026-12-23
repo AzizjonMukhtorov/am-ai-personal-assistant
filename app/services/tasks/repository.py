@@ -1,11 +1,30 @@
 """Task queries, always limited to one user."""
 
+from collections.abc import Sequence
+from dataclasses import dataclass
 from datetime import datetime
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Task, TaskProject, TaskStatus
+from app.db.models import Task, TaskKind, TaskProject, TaskStatus
+
+OPEN_STATUSES = (TaskStatus.TODO, TaskStatus.IN_PROGRESS)
+
+
+@dataclass(frozen=True)
+class TaskFilter:
+    """Conditions of `TaskRepository.find`; empty ones do not filter."""
+
+    due_from: datetime | None = None  # inclusive
+    due_before: datetime | None = None  # exclusive
+    statuses: Sequence[TaskStatus] = ()
+    # Open tasks due before this moment, in addition to `statuses`.
+    overdue_at: datetime | None = None
+    project_ids: Sequence[int] = ()
+    category_ids: Sequence[int] = ()
+    keywords: str | None = None
+    kind: TaskKind | None = None
 
 
 class TaskRepository:
@@ -75,7 +94,7 @@ class TaskRepository:
                 Task.due_question_closed_at.is_(None),
                 Task.due_at.is_(None),
                 Task.archived_at.is_(None),
-                Task.status.in_((TaskStatus.TODO, TaskStatus.IN_PROGRESS)),
+                Task.status.in_(OPEN_STATUSES),
             )
             .order_by(Task.due_asked_at.desc(), Task.id.desc())
             .limit(1)
@@ -96,6 +115,39 @@ class TaskRepository:
             .limit(limit)
         )
         return list(result)
+
+    async def find(self, criteria: TaskFilter, limit: int) -> list[Task]:
+        """Active tasks matching all `criteria`: best match or soonest due date first."""
+        query = select(Task).where(Task.user_id == self._user_id, Task.archived_at.is_(None))
+        if criteria.due_from is not None:
+            query = query.where(Task.due_at >= criteria.due_from)
+        if criteria.due_before is not None:
+            query = query.where(Task.due_at < criteria.due_before)
+        statuses: list[ColumnElement[bool]] = []
+        if criteria.statuses:
+            statuses.append(Task.status.in_(criteria.statuses))
+        if criteria.overdue_at is not None:
+            statuses.append(and_(Task.due_at < criteria.overdue_at, Task.status.in_(OPEN_STATUSES)))
+        if statuses:
+            query = query.where(or_(*statuses))
+        if criteria.project_ids:
+            linked = select(TaskProject.task_id).where(
+                TaskProject.user_id == self._user_id,
+                TaskProject.project_id.in_(criteria.project_ids),
+            )
+            query = query.where(Task.id.in_(linked))
+        if criteria.category_ids:
+            query = query.where(Task.category_id.in_(criteria.category_ids))
+        if criteria.kind is not None:
+            query = query.where(Task.kind == criteria.kind)
+        if criteria.keywords is not None:
+            tsquery = func.plainto_tsquery("russian", criteria.keywords)
+            query = query.where(Task.search_vector.bool_op("@@")(tsquery)).order_by(
+                func.ts_rank(Task.search_vector, tsquery).desc(), Task.id.desc()
+            )
+        else:
+            query = query.order_by(Task.due_at.asc().nulls_last(), Task.id)
+        return list(await self._session.scalars(query.limit(limit)))
 
     async def project_ids(self, task_id: int) -> list[int]:
         """IDs of the task's projects, ascending."""

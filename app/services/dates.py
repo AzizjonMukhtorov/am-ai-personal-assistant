@@ -38,7 +38,7 @@ def parse_due(value: str, zone: ZoneInfo, now: datetime) -> Due:
             local = datetime.combine(date.fromisoformat(value), END_OF_DAY, tzinfo=zone)
             at, has_time = local.astimezone(UTC), False
         else:
-            at, has_time = _moment(value, zone), True
+            at, has_time = parse_iso_moment(value, zone), True
     except ValueError:
         raise InvalidInput("due must be YYYY-MM-DD or YYYY-MM-DDTHH:MM") from None
     earliest = now - timedelta(days=DUE_MAX_PAST_DAYS)
@@ -53,7 +53,7 @@ def parse_moment(value: str, zone: ZoneInfo, now: datetime) -> datetime:
     if now.utcoffset() is None:
         raise ValueError("now must be timezone-aware")
     try:
-        at = _moment(value.strip(), zone)
+        at = parse_iso_moment(value.strip(), zone)
     except ValueError:
         raise InvalidInput("time must be YYYY-MM-DDTHH:MM") from None
     # The current minute still counts: "remind me now" is written without seconds.
@@ -64,7 +64,7 @@ def parse_moment(value: str, zone: ZoneInfo, now: datetime) -> datetime:
     return at
 
 
-def _moment(value: str, zone: ZoneInfo) -> datetime:
+def parse_iso_moment(value: str, zone: ZoneInfo) -> datetime:
     """`YYYY-MM-DDTHH:MM[:SS][Z|±HH:MM]` in UTC, local to `zone` without an offset."""
     if not DATE_TIME.fullmatch(value):
         raise ValueError("not a strict ISO 8601 date-time")

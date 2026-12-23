@@ -27,7 +27,7 @@ from uuid import UUID
 from pydantic import ValidationError
 
 from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_PICK_LIMIT
-from app.db.models import Project, Task, TaskKind, TaskPriority, TaskSource, TaskStatus
+from app.db.models import Task, TaskKind, TaskPriority, TaskSource, TaskStatus
 from app.services.dates import normalize_due, user_timezone
 from app.services.errors import (
     ForwardedOnly,
@@ -39,6 +39,7 @@ from app.services.errors import (
     ServiceError,
 )
 from app.services.pending.service import create_pending, register_tool
+from app.services.projects.service import match_projects
 from app.services.results import Ambiguous, PendingAction, Result, TaskBrief
 from app.services.search.service import search_text
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
@@ -263,7 +264,7 @@ async def _create(
     forwarded: Forwarded | None,
     transcript: str | None,
 ) -> CallOutcome:
-    projects, unknown = await _match_projects(uow, args.projects)
+    projects, unknown = await match_projects(uow, args.projects)
     category_id = await _category_id(uow, args.category) if args.category else None
     if category_id is None and not any(p.default_category_id is not None for p in projects):
         category_id = await _category_id(uow, FALLBACK_CATEGORY)
@@ -314,7 +315,7 @@ async def _update_data(uow: UnitOfWork, args: UpdateTaskArgs) -> UpdateTaskData:
     if "category" in given and changes.category is not None:
         fields["category_id"] = await _category_id(uow, changes.category)
     if "projects" in given and changes.projects is not None:
-        projects, unknown = await _match_projects(uow, changes.projects)
+        projects, unknown = await match_projects(uow, changes.projects)
         if unknown:
             raise InvalidInput(f"unknown projects: {len(unknown)}")
         fields["project_ids"] = [project.id for project in projects]
@@ -331,20 +332,3 @@ async def _category_id(uow: UnitOfWork, name: str) -> int:
     if category is None:
         raise InvalidInput("unknown category")
     return category.id
-
-
-async def _match_projects(uow: UnitOfWork, names: Sequence[str]) -> tuple[list[Project], list[str]]:
-    """Active projects by name or alias, ignoring case; the names that matched none."""
-    by_name: dict[str, Project] = {}
-    for project in await uow.projects.list_active():
-        for alias in [*(project.aliases or ()), project.name]:  # the name wins over an alias
-            by_name[alias.casefold()] = project
-    found: dict[int, Project] = {}
-    unknown: list[str] = []
-    for name in names:
-        match = by_name.get(name.casefold())
-        if match is None:
-            unknown.append(name)
-        else:
-            found.setdefault(match.id, match)
-    return list(found.values()), unknown
