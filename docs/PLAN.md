@@ -273,13 +273,14 @@
 - **Что:** колонка `search_vector` (`russian`), индекс, функция поиска по тексту.
 - **Тесты:** находит по словоформам («отчёт» → «отчёта»); архивные и чужие задачи не находит.
 - **Зависит от:** F-09.
+- **Сделано:** `app/services/search/service.py` (`search_text`, границы запроса и лимита), `TaskRepository.search` (`plainto_tsquery('russian')`, порядок по `ts_rank`), тесты — `tests/test_search.py`, `tests/test_search_review.py`.
 
 ### [x] F-28. Ссылка на задачу по тексту
 
 - **Что:** `task_ref = {query}` в `update_task`, `complete_task`, `delete_task`.
 - **Тесты:** одно совпадение → действие сразу; несколько → `Ambiguous` и кнопки `pick:`; ноль → сообщение «не нашёл».
 - **Зависит от:** F-27.
-- **Сделано:** `app/services/assistant.py` (`_match_tasks`, `pick_task`, ожидающее действие `pick_task`), `NoMatch`, `Ambiguous(pending_id, query, candidates)`, кнопки `pick:<pending>:<task_id>` в `app/bot/handlers/callbacks.py` ([ADR-021](DECISIONS.md#adr-021-ссылка-на-задачу-по-тексту-выбор-как-ожидающее-действие)), тесты — `tests/test_task_ref.py`.
+- **Сделано:** `app/services/assistant.py` (`_match_tasks`, `pick_task`, ожидающее действие `pick_task`), `NoMatch`, `Ambiguous(pending_id, query, candidates)`, кнопки `pick:<pending>:<task_id>` в `app/bot/handlers/callbacks.py` ([ADR-021](DECISIONS.md#adr-021-ссылка-на-задачу-по-тексту-выбор-как-ожидающее-действие)), тесты — `tests/test_task_ref.py`, выбор в истории — `tests/test_pick_history.py`.
 
 ### [x] F-29. История диалога
 
@@ -317,6 +318,7 @@
 - **Что:** `ai/stt.py`, Groq Whisper large-v3.
 - **Тесты:** голосовое длиннее 5 минут отклоняется без скачивания; временный файл удаляется и при успехе, и при ошибке распознавания.
 - **Зависит от:** F-20.
+- **Сделано:** `app/ai/stt.py` (`SpeechToText.transcribe`, ротация ключей Groq, файл удаляется в `finally`), тесты — `tests/test_stt.py`.
 
 ### [x] F-34. Обработка голосового
 
