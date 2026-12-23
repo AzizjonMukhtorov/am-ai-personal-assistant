@@ -2,8 +2,9 @@
 
 One turn is the owner's text, one `tool` message with the results of the calls
 (task IDs and titles, so the model can refer to «её» by ID next time) and the
-model's text reply. Every write deletes the user's messages that left the
-window or the last DIALOG_HISTORY_LIMIT.
+model's text reply. A `pick:` press adds only the `tool` message with the result
+of the call it ran (`remember_results`). Every write deletes the user's messages
+that left the window or the last DIALOG_HISTORY_LIMIT.
 """
 
 from collections.abc import Sequence
@@ -35,11 +36,23 @@ async def remember_turn(
         messages.append(DialogMessage(role="tool", content="\n".join(lines), created_at=now))
     if reply:
         messages.append(DialogMessage(role="assistant", content=reply, created_at=now))
+    await _save(uow, messages)
+
+
+async def remember_results(uow: UnitOfWork, outcomes: Sequence[CallOutcome]) -> None:
+    """Save the results of calls run without a new message, e.g. by a `pick:` press."""
+    lines = [await _describe(uow, outcome) for outcome in outcomes]
+    await _save(
+        uow, [DialogMessage(role="tool", content="\n".join(lines), created_at=uow.clock.now())]
+    )
+
+
+async def _save(uow: UnitOfWork, messages: Sequence[DialogMessage]) -> None:
     for message in messages:
         uow.dialog.add(message)
     await uow.session.flush()
     window = timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
-    await uow.dialog.prune(now - window, DIALOG_HISTORY_LIMIT)
+    await uow.dialog.prune(uow.clock.now() - window, DIALOG_HISTORY_LIMIT)
 
 
 async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:

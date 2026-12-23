@@ -19,6 +19,7 @@ from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import project_choice_keyboard
 from app.db.models import Project, User
 from app.services.assistant import pick_task
+from app.services.dialog.service import remember_results
 from app.services.errors import NotFound, PendingExpired, ProjectArchived, ServiceError
 from app.services.pending.service import confirm_pending, reject_pending
 from app.services.projects.service import (
@@ -172,6 +173,7 @@ async def on_pick_button(
             outcome = await pick_task(uow, pending_id, task_id)
             if not isinstance(outcome, Result):
                 answers = await outcome_answers(uow, outcome)
+                await remember_results(uow, [outcome])
             await uow.commit()
     except NotFound:
         await callback.answer(texts.BUTTON_NOT_FOUND)
