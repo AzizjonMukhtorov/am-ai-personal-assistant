@@ -74,6 +74,12 @@ def parse_iso_moment(value: str, zone: ZoneInfo) -> datetime:
     return local.astimezone(UTC)
 
 
+def on_day(at: datetime | None, has_time: bool, day: date, zone: ZoneInfo) -> datetime:
+    """The due date `at` moved to the local `day` in UTC: a time is kept, else the day's end."""
+    local_time = at.astimezone(zone).time() if at is not None and has_time else END_OF_DAY
+    return datetime.combine(day, local_time, tzinfo=zone).astimezone(UTC)
+
+
 async def user_timezone(uow: UnitOfWork) -> ZoneInfo:
     """The user's time zone; the default one if settings are missing or broken."""
     name = await uow.settings.timezone()

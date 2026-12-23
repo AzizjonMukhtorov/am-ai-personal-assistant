@@ -29,6 +29,7 @@ class TaskBrief(BaseModel):
     status: TaskStatus
     due_at: datetime | None = None
     due_has_time: bool = False
+    overdue: bool = False
 
 
 class Ambiguous(BaseModel):
@@ -37,3 +38,12 @@ class Ambiguous(BaseModel):
     pending_id: UUID
     query: str
     candidates: list[TaskBrief]
+
+
+class TaskList(BaseModel):
+    """Tasks found by `search_tasks`, in the order they are shown."""
+
+    tasks: list[TaskBrief]
+    timezone: str
+    # The filters match more tasks than the list holds.
+    has_more: bool = False

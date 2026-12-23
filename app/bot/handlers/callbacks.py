@@ -1,7 +1,7 @@
-"""Callback buttons: undo:, confirm:, reject:, done:, proj:, pick:.
+"""Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
-the result. Other prefixes (edit:, move:, ...) belong to later features.
+the result. Other prefixes (edit:, ...) and `move:<id>:pick` belong to later features.
 """
 
 import logging
@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
 from app.bot.handlers.messages import Answer, outcome_answers
-from app.bot.keyboards import project_choice_keyboard
+from app.bot.keyboards import after_press, project_choice_keyboard
 from app.db.models import Project, User
 from app.services.assistant import pick_task
 from app.services.dialog.service import remember_results
@@ -29,7 +29,7 @@ from app.services.projects.service import (
     skip_project,
 )
 from app.services.results import Result
-from app.services.tasks.service import complete_task
+from app.services.tasks.service import complete_task, move_to_tomorrow
 from app.services.undo.service import undo
 from app.services.uow import UnitOfWork
 
@@ -42,7 +42,9 @@ CALLBACK_ANSWER_MAX = 200
 def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="callbacks")
-    router.callback_query.register(on_action_button, F.data.regexp(r"^(undo|done|confirm|reject):"))
+    router.callback_query.register(
+        on_action_button, F.data.regexp(r"^(undo|done|move|confirm|reject):")
+    )
     router.callback_query.register(on_project_button, F.data.startswith("proj:"))
     router.callback_query.register(on_pick_button, F.data.startswith("pick:"))
     return router
@@ -54,12 +56,22 @@ def _parse_id(raw: str) -> int:
     return int(raw)
 
 
+def _parse_move(raw: str) -> int:
+    """`<task_id>:tomorrow`."""
+    task_id, _, when = raw.partition(":")
+    if when != "tomorrow":
+        raise ValueError(raw)
+    return _parse_id(task_id)
+
+
 async def _run(uow: UnitOfWork, prefix: str, raw: str) -> Result:
     # Services are looked up in module globals at call time (tests replace them).
     if prefix == "undo":
         return await undo(uow, _parse_id(raw))
     if prefix == "done":
         return await complete_task(uow, _parse_id(raw))
+    if prefix == "move":
+        return await move_to_tomorrow(uow, _parse_move(raw))
     if prefix == "confirm":
         return await confirm_pending(uow, UUID(raw))
     return await reject_pending(uow, UUID(raw))
@@ -69,6 +81,8 @@ def _is_valid(prefix: str, raw: str) -> bool:
     try:
         if prefix in ("undo", "done"):
             _parse_id(raw)
+        elif prefix == "move":
+            _parse_move(raw)
         else:
             UUID(raw)
     except ValueError:
@@ -102,7 +116,11 @@ async def on_action_button(
         return
 
     await callback.answer(_toast(result.message))
-    await _remove_buttons(callback)
+    message: Any = callback.message
+    markup = message.reply_markup if isinstance(message, Message) else None
+    # A task list keeps the buttons of its other tasks; everything else has one row.
+    undo_id = result.action_log_id if prefix in ("done", "move") else None
+    await _replace_buttons(callback, after_press(markup, callback.data or "", undo_id))
 
 
 async def on_project_button(
@@ -237,7 +255,7 @@ def _parse_project_data(data: str) -> tuple[str, UUID, int | None] | None:
     return action, pending_id, project_id
 
 
-async def _replace_buttons(callback: CallbackQuery, markup: InlineKeyboardMarkup) -> None:
+async def _replace_buttons(callback: CallbackQuery, markup: InlineKeyboardMarkup | None) -> None:
     message: Any = callback.message
     if not isinstance(message, Message):
         return
@@ -249,10 +267,4 @@ async def _replace_buttons(callback: CallbackQuery, markup: InlineKeyboardMarkup
 
 async def _remove_buttons(callback: CallbackQuery) -> None:
     """The pressed buttons are used up; leaving them would invite a second press."""
-    message: Any = callback.message
-    if not isinstance(message, Message):
-        return
-    try:
-        await message.edit_reply_markup(reply_markup=None)
-    except TelegramBadRequest:
-        logger.info("could not remove buttons", extra={"action": "remove_buttons"})
+    await _replace_buttons(callback, None)

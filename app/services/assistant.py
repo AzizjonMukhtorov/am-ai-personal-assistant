@@ -4,7 +4,7 @@ Each call is parsed and checked (`app.services.tools`), its names and dates are
 resolved to IDs and UTC, then the task service runs it. Every call has its own
 savepoint: a bad call is rolled back and reported, the others still run in the
 caller's transaction, which the entry point commits. Tools of later features
-(search, projects, messages, settings) are reported as `NotSupported`.
+(projects, messages, settings) are reported as `NotSupported`.
 
 A task named in words (`task_ref.query`) is looked up with the full-text search:
 one match runs the call, none is `NoMatch`, several save the call as a pending
@@ -26,7 +26,7 @@ from uuid import UUID
 
 from pydantic import ValidationError
 
-from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_PICK_LIMIT
+from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_LIST_LIMIT, TASK_PICK_LIMIT
 from app.db.models import Task, TaskKind, TaskPriority, TaskSource, TaskStatus
 from app.services.dates import normalize_due, user_timezone
 from app.services.errors import (
@@ -40,8 +40,8 @@ from app.services.errors import (
 )
 from app.services.pending.service import create_pending, register_tool
 from app.services.projects.service import match_projects
-from app.services.results import Ambiguous, PendingAction, Result, TaskBrief
-from app.services.search.service import search_text
+from app.services.results import Ambiguous, PendingAction, Result, TaskBrief, TaskList
+from app.services.search.service import search_tasks, search_text
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
 from app.services.tools import (
@@ -49,6 +49,7 @@ from app.services.tools import (
     CreateTaskArgs,
     DeleteTaskArgs,
     ParsedCall,
+    SearchTasksArgs,
     TaskRef,
     UpdateTaskArgs,
     check_call,
@@ -91,7 +92,7 @@ class SavedCall:
 @dataclass(frozen=True)
 class CallOutcome:
     tool: str
-    result: Result | PendingAction | Ambiguous | None = None
+    result: Result | PendingAction | Ambiguous | TaskList | None = None
     error: ServiceError | None = None
     # Project names the model gave that match no active project (buttons: F-26).
     unknown_projects: tuple[str, ...] = ()
@@ -198,6 +199,8 @@ async def _execute(
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
         return await _create(uow, parsed, args, forwarded, transcript)
+    if isinstance(args, SearchTasksArgs):
+        return CallOutcome(tool=parsed.name, result=await _find(uow, args))
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
@@ -244,17 +247,32 @@ async def _ambiguous(
         {"tool": call.name, "arguments": arguments, "candidates": [t.id for t in matches]},
         summary=f"Какую задачу: «{query}»?",
     )
-    candidates = [
-        TaskBrief(
-            id=task.id,
-            title=task.title,
-            status=task.status,
-            due_at=task.due_at,
-            due_has_time=task.due_has_time,
-        )
-        for task in matches
-    ]
+    candidates = [_brief(uow, task) for task in matches]
     return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
+
+
+async def _find(uow: UnitOfWork, args: SearchTasksArgs) -> TaskList:
+    """At most TASK_LIST_LIMIT tasks; one more is asked for to know if the list is cut."""
+    limit = min(args.limit, TASK_LIST_LIMIT)
+    found = await search_tasks(uow, args.model_copy(update={"limit": limit + 1}))
+    return TaskList(
+        tasks=[_brief(uow, task) for task in found[:limit]],
+        timezone=(await user_timezone(uow)).key,
+        has_more=len(found) > limit,
+    )
+
+
+def _brief(uow: UnitOfWork, task: Task) -> TaskBrief:
+    return TaskBrief(
+        id=task.id,
+        title=task.title,
+        status=task.status,
+        due_at=task.due_at,
+        due_has_time=task.due_has_time,
+        overdue=task.status in OPEN_STATUSES
+        and task.due_at is not None
+        and task.due_at < uow.clock.now(),
+    )
 
 
 async def _create(

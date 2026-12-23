@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 from app.config import SEARCH_LIMIT, SEARCH_MAX_QUERY_LENGTH
 from app.db.models import Task, TaskStatus
 from app.services.dates import DATE_ONLY, parse_iso_moment, user_timezone
-from app.services.errors import InvalidInput
+from app.services.errors import InvalidInput, UnknownProject
 from app.services.projects.service import match_projects
 from app.services.tasks.repository import TaskFilter
 from app.services.tools import Period, SearchTasksArgs
@@ -47,7 +47,7 @@ async def search_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> list[Task]:
     due_from, due_before = _period(args.period, await user_timezone(uow))
     projects, unknown = await match_projects(uow, args.projects)
     if unknown:
-        raise InvalidInput(f"unknown projects: {len(unknown)}")
+        raise UnknownProject(f"unknown projects: {len(unknown)}")
     return await uow.tasks.find(
         TaskFilter(
             due_from=due_from,

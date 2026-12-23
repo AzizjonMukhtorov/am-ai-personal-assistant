@@ -5,9 +5,11 @@ from typing import Any
 
 from app.config import BULK_CONFIRM_THRESHOLD, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
 from app.db.models import Project, Task, TaskKind, TaskStatus
+from app.services.dates import on_day, user_timezone
 from app.services.errors import InvalidInput, NotFound
 from app.services.pending.service import create_pending, register_tool
 from app.services.results import PendingAction, Result
+from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.uow import UnitOfWork
 
@@ -149,6 +151,25 @@ async def complete_task(uow: UnitOfWork, task_id: int) -> Result:
     log_id = await uow.record("complete_task", task, before=before)
     message = "Встреча выполнена" if task.kind == TaskKind.MEETING else "Задача выполнена"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+
+
+async def move_to_tomorrow(uow: UnitOfWork, task_id: int) -> Result:
+    """Move the open task to tomorrow in the user's time zone, keeping its time.
+
+    A closed task or one already due then is left as it is.
+    """
+    task = await _active_task(uow, task_id)
+    if task.status not in OPEN_STATUSES:
+        noun = "Встреча" if task.kind == TaskKind.MEETING else "Задача"
+        return Result(ok=True, message=f"{noun} уже закрыта", entity_ids=[task.id])
+    zone = await user_timezone(uow)
+    tomorrow = uow.clock.now().astimezone(zone).date() + timedelta(days=1)
+    due_at = on_day(task.due_at, task.due_has_time, tomorrow, zone)
+    if task.due_at == due_at:
+        return Result(ok=True, message="Срок уже завтра", entity_ids=[task.id])
+    data = UpdateTaskData(due_at=due_at, due_has_time=task.due_has_time)
+    result = await update_task(uow, task.id, data)
+    return result.model_copy(update={"message": "Перенесено на завтра"})
 
 
 async def delete_task(uow: UnitOfWork, task_id: int) -> PendingAction:

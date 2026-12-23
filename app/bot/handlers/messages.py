@@ -2,8 +2,8 @@
 
 The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
-successful call gets its own answer (a task card, a confirm prompt or a choice
-between tasks named in words), a created task naming unknown projects gets an
+successful call gets its own answer (a task card, a list of found tasks, a confirm
+prompt or a choice between tasks named in words), a created task naming unknown projects gets an
 offer per name; failed calls are listed in
 one message, and the question about a missing due date, if any, comes last.
 A message the model answered closes the due date question it was asked with
@@ -40,19 +40,27 @@ from app.bot import texts
 from app.bot.keyboards import (
     confirm_keyboard,
     task_card_keyboard,
+    task_list_keyboard,
     task_pick_keyboard,
     unknown_project_keyboard,
 )
-from app.bot.render import render_task_card
+from app.bot.render import render_task_card, render_task_list
 from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
 from app.services.context import build_ai_context
 from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
-from app.services.errors import ForwardedOnly, NoMatch, NotFound, NotSupported, ServiceError
+from app.services.errors import (
+    ForwardedOnly,
+    NoMatch,
+    NotFound,
+    NotSupported,
+    ServiceError,
+    UnknownProject,
+)
 from app.services.projects.service import can_create, offer_project
-from app.services.results import Ambiguous, PendingAction, Result
+from app.services.results import Ambiguous, PendingAction, Result, TaskList
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
 
@@ -193,6 +201,8 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     result = outcome.result
     if isinstance(result, PendingAction):
         return [(escape(result.summary), confirm_keyboard(result.id))]
+    if isinstance(result, TaskList):
+        return [(render_task_list(result), task_list_keyboard(result.tasks))]
     if isinstance(result, Ambiguous):
         text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
@@ -258,6 +268,9 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_NO_MATCH
     if isinstance(error, NotFound):
         return texts.REASON_NOT_FOUND
+    # UnknownProject is an InvalidInput, so it is checked first.
+    if isinstance(error, UnknownProject):
+        return texts.REASON_UNKNOWN_PROJECT
     if error is not None:
         return texts.REASON_INVALID
     return texts.REASON_OTHER

@@ -53,6 +53,9 @@ PROJECT_NAME_MAX = 100
 # Most tasks a text search returns.
 SEARCH_LIMIT = 20
 
+# Most tasks shown in one list: with their buttons they fit one Telegram message.
+TASK_LIST_LIMIT = 20
+
 # Longest text search query, in characters.
 SEARCH_MAX_QUERY_LENGTH = 500
 

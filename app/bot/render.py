@@ -5,7 +5,9 @@ from datetime import datetime
 from html import escape
 from zoneinfo import ZoneInfo
 
+from app.bot import texts
 from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
+from app.services.results import TaskBrief, TaskList
 
 WEEKDAYS = (
     "понедельник",
@@ -42,6 +44,9 @@ STATUS_LABELS = {
     TaskStatus.CANCELLED: "отменена",
 }
 NO_DUE = "без срока"
+OVERDUE = "⚠️ просрочено"
+# Longest title in a list: TASK_LIST_LIMIT of them fit one message.
+LIST_TITLE_MAX = 100
 
 
 def format_due(due_at: datetime, *, has_time: bool, timezone: str) -> str:
@@ -73,3 +78,29 @@ def render_task_card(
     if task.status != TaskStatus.TODO:
         lines.append(f"Статус: {STATUS_LABELS[task.status]}")
     return "\n".join(lines)
+
+
+def render_task_list(found: TaskList) -> str:
+    """Numbered tasks with due date and status; the numbers match the buttons."""
+    if not found.tasks:
+        return texts.NOTHING_FOUND
+    count = len(found.tasks)
+    header = texts.TASKS_FOUND_MORE if found.has_more else texts.TASKS_FOUND
+    items = [_list_item(n, task, found.timezone) for n, task in enumerate(found.tasks, start=1)]
+    return "\n\n".join([header.format(count=count), *items])
+
+
+def _list_item(number: int, task: TaskBrief, timezone: str) -> str:
+    title = task.title
+    if len(title) > LIST_TITLE_MAX:
+        title = title[: LIST_TITLE_MAX - 1] + "…"
+    details = [
+        format_due(task.due_at, has_time=task.due_has_time, timezone=timezone)
+        if task.due_at is not None
+        else NO_DUE
+    ]
+    if task.overdue:
+        details.append(OVERDUE)
+    if task.status != TaskStatus.TODO:
+        details.append(STATUS_LABELS[task.status])
+    return f"{number}. <b>{escape(title)}</b>\n📅 " + " · ".join(details)

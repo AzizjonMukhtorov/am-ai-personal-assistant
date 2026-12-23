@@ -6,7 +6,7 @@ from uuid import UUID
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from app.bot import texts
-from app.db.models import Project
+from app.db.models import Project, TaskStatus
 from app.services.results import TaskBrief
 
 
@@ -80,6 +80,43 @@ def task_pick_keyboard(pending_id: UUID, candidates: Sequence[TaskBrief]) -> Inl
             for task in candidates
         ]
     )
+
+
+def task_list_keyboard(tasks: Sequence[TaskBrief]) -> InlineKeyboardMarkup | None:
+    """Buttons «done» and «to tomorrow» per open task, with its number in the list."""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{number}. {texts.BUTTON_DONE}", callback_data=f"done:{task.id}"
+            ),
+            InlineKeyboardButton(
+                text=f"{number}. {texts.BUTTON_TOMORROW}", callback_data=f"move:{task.id}:tomorrow"
+            ),
+        ]
+        for number, task in enumerate(tasks, start=1)
+        if task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def after_press(
+    markup: InlineKeyboardMarkup | None, data: str, undo_id: int | None
+) -> InlineKeyboardMarkup | None:
+    """The keyboard without the pressed button's row; the other rows stay.
+
+    A numbered row of a task list turns into «N. Отменить» if there is something to undo.
+    """
+    rows = []
+    for row in markup.inline_keyboard if markup is not None else []:
+        pressed = next((button for button in row if button.callback_data == data), None)
+        if pressed is None:
+            rows.append(row)
+            continue
+        number, dot, _ = pressed.text.partition(". ")
+        if undo_id is not None and dot and number.isdigit():
+            text = f"{number}. {texts.BUTTON_UNDO}"
+            rows.append([InlineKeyboardButton(text=text, callback_data=f"undo:{undo_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def _short(name: str) -> str:
