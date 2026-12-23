@@ -93,7 +93,7 @@ class Ambiguous(BaseModel):
 | `priority` | `TaskPriority` | `medium` | |
 | `category_id` | int \| None | `None` | 1 … 2³¹−1, иначе ошибка схемы. Системная или своя категория, иначе `InvalidInput`. `None` → категория первого проекта, у которого она задана; нет такой → `InvalidInput` |
 | `project_ids` | int[] | `[]` | Каждый 1 … 2⁶³−1, иначе ошибка схемы. Только свои проекты, иначе `InvalidInput`; дубли связываются один раз |
-| `recurrence_rule` | str \| None | `None` | RRULE пока не проверяется; пустая строка → `None` |
+| `recurrence_rule` | str \| None | `None` | RRULE, проверяется сервисом (F-38, см. «Повторы»); пустая строка → `None` |
 | `source` | `TaskSource` | `text` | |
 | `source_ref` | str \| None | `None` | Пустая строка → `None` |
 
@@ -116,7 +116,7 @@ class Ambiguous(BaseModel):
 | `description`, `due_at`, `recurrence_rule` | `null` или пустая строка очищает поле |
 | `project_ids` | Заменяет набор проектов целиком; `[]` отвязывает все. Категория при этом не меняется |
 
-Меняются только переданные поля; пустой набор, лишние поля (`source`, `user_id`, `completed_at`, `archived_at` …) и naive-даты отклоняет схема (`ValidationError`). Сервис проверяет итог вместе с текущими значениями задачи (`InvalidInput`): встреча только с датой и временем, `due_has_time` только с датой, новая `due_at` — в окне «год назад — 5 лет вперёд», категория и проекты — свои или системные. Очистка `due_at` сбрасывает и `due_has_time`. `status = done` ставит `completed_at = clock.now()`, если он пуст; другой статус очищает `completed_at`. Повторы по RRULE создаёт только `complete_task`. Чужая, несуществующая или архивная задача → `NotFound`, ничего не меняется. `updated_at` — из `uow.clock`. Пишется `action_log` (`update_task`, `before` — снимок до изменения, с `project_ids`) и `notion_outbox` (`upsert`). `Result.message` — «Задача изменена» / «Встреча изменена».
+Меняются только переданные поля; пустой набор, лишние поля (`source`, `user_id`, `completed_at`, `archived_at` …) и naive-даты отклоняет схема (`ValidationError`). Сервис проверяет итог вместе с текущими значениями задачи (`InvalidInput`): встреча только с датой и временем, `due_has_time` только с датой, новая `due_at` — в окне «год назад — 5 лет вперёд», категория и проекты — свои или системные. Очистка `due_at` сбрасывает и `due_has_time`. `status = done` ставит `completed_at = clock.now()`, если он пуст; другой статус очищает `completed_at`. Переход в `done` создаёт следующий экземпляр повтора, как `complete_task` (F-38). Чужая, несуществующая или архивная задача → `NotFound`, ничего не меняется. `updated_at` — из `uow.clock`. Пишется `action_log` (`update_task`, `before` — снимок до изменения, с `project_ids`) и `notion_outbox` (`upsert`). `Result.message` — «Задача изменена» / «Встреча изменена».
 
 **Массовое изменение (F-16):** `update_tasks(uow, task_ids: list[int], UpdateTaskData) -> Result | PendingAction`. Дубли ID схлопываются, пустой список → `InvalidInput`. Не больше `BULK_CONFIRM_THRESHOLD` (5) задач — выполняется сразу (по `update_task` на каждую, у каждой своя запись `action_log`), `Result.entity_ids` — ID задач, `action_log_id = None`. Больше 5 — после проверки, что все задачи свои и активные (иначе `NotFound`), возвращается `PendingAction` (`tool_name = "update_tasks"`, аргументы `task_ids` и `changes`); при подтверждении все изменения применяются в одной транзакции, ошибка на любой задаче откатывает всё.
 
@@ -128,7 +128,18 @@ class Ambiguous(BaseModel):
 
 Ставит `status = done`, `completed_at = now()`. Для повторяющейся задачи создаёт следующий экземпляр по `recurrence_rule`.
 
-Сейчас (F-13) принимает только ID задачи; поиск по `query` — F-35, повторы — F-38. `completed_at` и `updated_at` — из `uow.clock`. Пишется `action_log` (`complete_task`) и `notion_outbox`. Если задача уже выполнена, ничего не меняется: `Result(ok=True, message="Задача уже выполнена", action_log_id=None)`. Чужая, несуществующая или архивная задача → `NotFound`. `Result.message` — «Задача выполнена» / «Встреча выполнена».
+Сервис принимает ID задачи; `query` разбирает `execute_calls` (F-28). `completed_at` и `updated_at` — из `uow.clock`. Пишется `action_log` (`complete_task`) и `notion_outbox`. Если задача уже выполнена, ничего не меняется: `Result(ok=True, message="Задача уже выполнена", action_log_id=None)`. Чужая, несуществующая или архивная задача → `NotFound`. `Result.message` — «Задача выполнена» / «Встреча выполнена».
+
+**Повторы (F-38).** `app/services/recurrence.py`. Когда повторяющаяся задача переходит в `done` (`complete_task` или `update_task`), создаётся следующая: копия полей и проектов, `recurrence_parent_id` — выполненная задача, `status = todo`, отдельные записи `create_task` в журнале и `notion_outbox`. `Result.next_task_id` — её ID, `Result.message` — «Задача выполнена. Следующая — 07.03.2026»; карточка дополняется строкой «Следующая: …».
+
+- Срок следующей — первая дата правила после текущего срока, которая ещё не прошла; местное время сохраняется, в том числе при переводе часов. Пропущенные даты не создаются.
+- Если следующая уже есть (задачу открыли заново вручную), вторая не создаётся. Правило закончилось (`UNTIL`) → ничего не создаётся.
+- `undo` выполнения архивирует созданную задачу, если она ещё открыта.
+- Разрешены `FREQ` (`DAILY`, `WEEKLY`, `MONTHLY`, `YEARLY`), `INTERVAL` 1–999, `BYDAY`, `BYMONTHDAY`, `BYMONTH`, `BYSETPOS`, `WKST`, `UNTIL` (берётся дата, включительно). Остальное, `COUNT`, повтор ключа и правило без единой даты за 5 лет → `InvalidInput`.
+- При сохранении день дописывается в правило по сроку: `FREQ=WEEKLY` в пятницу → `FREQ=WEEKLY;BYDAY=FR`. Поэтому перенос одной задачи не сдвигает остальные.
+- Правило без срока → срок ставится на первую дату правила, начиная с сегодня.
+- `BYMONTHDAY=31` пропускает короткие месяцы (RFC 5545); последний день месяца — `BYMONTHDAY=-1`.
+- Правило словами на карточке — `describe_rule` в `app/bot/render.py`.
 
 ### Подтверждения (F-14)
 
