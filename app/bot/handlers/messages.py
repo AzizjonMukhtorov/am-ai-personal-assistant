@@ -11,11 +11,17 @@ and is remembered with the results of its calls for the next message.
 
 A forwarded text goes to the model as data with `create_task` as the only tool,
 and the services refuse any other call it proposes.
+
+A voice message is transcribed first; a failed transcript is answered with its
+error. Otherwise the owner sees what was heard and the transcript takes the
+text's path, forwarded or not, and the services mark created tasks as voice.
 """
 
 from html import escape
+from pathlib import Path
+from typing import Protocol
 
-from aiogram import F, Router
+from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
 from aiogram.types import (
     InlineKeyboardMarkup,
@@ -29,6 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
 from app.ai.prompts import build_messages
+from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
     confirm_keyboard,
@@ -61,11 +68,18 @@ SOURCE_REF_MAX = 300
 Answer = tuple[str, InlineKeyboardMarkup | None]
 
 
+class Transcriber(Protocol):
+    """The speech to text client as the handler uses it."""
+
+    async def transcribe(self, duration: int, download: Download) -> Transcript: ...
+
+
 def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="messages")
     # Forwarded first: a forwarded text starting with "/" is still data, not a command.
     router.message.register(on_forwarded, F.text, F.forward_origin)
+    router.message.register(on_voice, F.voice)
     router.message.register(on_text, F.text, ~F.text.startswith("/"))
     return router
 
@@ -76,7 +90,7 @@ async def on_text(
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
 ) -> None:
-    await _handle(message, user, session_factory, ai, None)
+    await _handle(message, user, session_factory, ai, None, message.text or "")
 
 
 async def on_forwarded(
@@ -85,7 +99,34 @@ async def on_forwarded(
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
 ) -> None:
-    await _handle(message, user, session_factory, ai, Forwarded(source_ref=_source_ref(message)))
+    forwarded = Forwarded(source_ref=_source_ref(message))
+    await _handle(message, user, session_factory, ai, forwarded, message.text or "")
+
+
+async def on_voice(
+    message: Message,
+    bot: Bot,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    ai: AIClient,
+    stt: Transcriber,
+) -> None:
+    voice = message.voice
+    assert voice is not None  # the F.voice filter
+
+    async def download(path: Path) -> None:
+        await bot.download(voice, destination=path)
+
+    transcript = await stt.transcribe(voice.duration, download)
+    if not transcript.ok or not transcript.text:
+        await message.answer(transcript.error or texts.NOTHING_TO_DO, parse_mode=None)
+        return
+    heard = transcript.text
+    await message.answer(
+        _shorten(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX), parse_mode=None
+    )
+    forwarded = Forwarded(source_ref=_source_ref(message)) if message.forward_origin else None
+    await _handle(message, user, session_factory, ai, forwarded, heard, transcript=heard)
 
 
 async def _handle(
@@ -94,19 +135,21 @@ async def _handle(
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
     forwarded: Forwarded | None,
+    text: str,
+    *,
+    transcript: str | None = None,
 ) -> None:
     async with UnitOfWork(session_factory, user.id) as uow:
         context = await build_ai_context(uow)
     tools = tool_definitions()
     if forwarded is not None:
         tools = [tool for tool in tools if tool["function"]["name"] == "create_task"]
-    prompt = build_messages(context, message.text or "", forwarded=forwarded is not None)
+    prompt = build_messages(context, text, forwarded=forwarded is not None)
     reply = await ai.complete(prompt, tools)
     if not reply.ok:
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
     awaiting = context.awaiting_due
-    text = message.text or ""
     if not reply.tool_calls:
         answer = _shorten((reply.text or "").strip() or texts.NOTHING_TO_DO, TELEGRAM_TEXT_MAX)
         async with UnitOfWork(session_factory, user.id) as uow:
@@ -119,7 +162,9 @@ async def _handle(
         return
 
     async with UnitOfWork(session_factory, user.id) as uow:
-        outcomes = await execute_calls(uow, reply.tool_calls, forwarded=forwarded)
+        outcomes = await execute_calls(
+            uow, reply.tool_calls, forwarded=forwarded, transcript=transcript
+        )
         answers = []
         for outcome in outcomes:
             if outcome.error is None:

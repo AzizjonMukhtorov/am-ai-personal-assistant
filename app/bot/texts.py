@@ -11,6 +11,7 @@ BUTTON_EXPIRED = "Время подтверждения истекло. Повт
 BUTTON_CONFIRM = "Подтвердить"
 BUTTON_REJECT = "Не надо"
 
+VOICE_HEARD = "🎙 {text}"
 NOTHING_TO_DO = "Не понял, что сделать. Опишите задачу одним сообщением."
 UNKNOWN_PROJECT = "Проект «{name}» не найден, задача сохранена без него. Что сделать?"
 BUTTON_CREATE_PROJECT = "Создать проект «{name}»"

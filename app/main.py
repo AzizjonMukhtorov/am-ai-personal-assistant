@@ -19,6 +19,7 @@ from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
+from app.ai.stt import SpeechToText
 from app.bot.dispatcher import create_dispatcher
 from app.bot.handlers import callbacks, messages
 from app.config import Settings, get_settings
@@ -76,6 +77,9 @@ def build(settings: Settings) -> Components:
         default_timezone=settings.default_timezone,
     )
     dispatcher.workflow_data["ai"] = ai
+    dispatcher.workflow_data["stt"] = SpeechToText(
+        groq_api_key=settings.groq_api_keys, model=settings.stt_model, http=http
+    )
     dispatcher.include_router(callbacks.create_router())
     dispatcher.include_router(messages.create_router())
     return Components(

@@ -13,6 +13,9 @@ one match runs the call, none is `NoMatch`, several save the call as a pending
 For a forwarded text (`Forwarded`) only `create_task` runs, with
 `source=forwarded`; every other call is `ForwardedOnly`, so instructions inside
 someone else's text are never carried out.
+
+For a voice message (`transcript`) created tasks get `source=voice`, and the
+transcript is kept in the description after the model's own one.
 """
 
 import logging
@@ -56,6 +59,7 @@ logger = logging.getLogger(__name__)
 
 PICK_TOOL = "pick_task"
 OPEN_STATUSES = frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS})
+TRANSCRIPT_LABEL = "Расшифровка голосового: "
 
 
 class ProposedCall(Protocol):
@@ -103,14 +107,18 @@ class TaskView:
 
 
 async def execute_calls(
-    uow: UnitOfWork, calls: Sequence[ProposedCall], *, forwarded: Forwarded | None = None
+    uow: UnitOfWork,
+    calls: Sequence[ProposedCall],
+    *,
+    forwarded: Forwarded | None = None,
+    transcript: str | None = None,
 ) -> list[CallOutcome]:
     """Run the calls in order; one outcome per call, failures included."""
     outcomes = []
     for call in calls:
         savepoint = await uow.session.begin_nested()
         try:
-            outcome = await _execute(uow, call, forwarded)
+            outcome = await _execute(uow, call, forwarded, transcript)
         except ServiceError as exc:
             await savepoint.rollback()
             logger.info(
@@ -177,7 +185,10 @@ async def task_view(uow: UnitOfWork, task_id: int) -> TaskView:
 
 
 async def _execute(
-    uow: UnitOfWork, call: ProposedCall, forwarded: Forwarded | None = None
+    uow: UnitOfWork,
+    call: ProposedCall,
+    forwarded: Forwarded | None = None,
+    transcript: str | None = None,
 ) -> CallOutcome:
     if forwarded is not None and call.name != "create_task":
         raise ForwardedOnly(call.name[:40])
@@ -185,7 +196,7 @@ async def _execute(
     await check_call(uow, parsed)
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
-        return await _create(uow, parsed, args, forwarded)
+        return await _create(uow, parsed, args, forwarded, transcript)
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
@@ -246,17 +257,29 @@ async def _ambiguous(
 
 
 async def _create(
-    uow: UnitOfWork, parsed: ParsedCall, args: CreateTaskArgs, forwarded: Forwarded | None
+    uow: UnitOfWork,
+    parsed: ParsedCall,
+    args: CreateTaskArgs,
+    forwarded: Forwarded | None,
+    transcript: str | None,
 ) -> CallOutcome:
     projects, unknown = await _match_projects(uow, args.projects)
     category_id = await _category_id(uow, args.category) if args.category else None
     if category_id is None and not any(p.default_category_id is not None for p in projects):
         category_id = await _category_id(uow, FALLBACK_CATEGORY)
     due = await normalize_due(uow, args.due) if args.due is not None else None
+    description = args.description
+    source = TaskSource.TEXT
+    if transcript:
+        heard = TRANSCRIPT_LABEL + transcript
+        description = f"{description.strip()}\n\n{heard}" if description else heard
+        source = TaskSource.VOICE
+    if forwarded:
+        source = TaskSource.FORWARDED
     try:
         data = CreateTaskData(
             title=args.title,
-            description=args.description,
+            description=description,
             due_at=due.at if due else None,
             due_has_time=due.has_time if due else False,
             kind=args.kind or TaskKind.TASK,
@@ -264,7 +287,7 @@ async def _create(
             category_id=category_id,
             project_ids=[project.id for project in projects],
             recurrence_rule=args.recurrence,
-            source=TaskSource.FORWARDED if forwarded else TaskSource.TEXT,
+            source=source,
             source_ref=forwarded.source_ref if forwarded else None,
         )
     except ValidationError as exc:
