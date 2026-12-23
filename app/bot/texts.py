@@ -25,6 +25,7 @@ BUTTON_NAME_MAX = 30
 AMBIGUOUS_TASK = "Под «{query}» подходят несколько задач. Какую?"
 BUTTON_DONE = "Выполнено"
 BUTTON_TOMORROW = "На завтра"
+NEXT_TASK = "Следующая: {due}"
 NOTHING_FOUND = "Ничего не нашлось."
 TASKS_FOUND = "Нашлось задач: {count}"
 TASKS_FOUND_MORE = "Показаны первые {count}, есть ещё. Уточните запрос, чтобы увидеть остальные."

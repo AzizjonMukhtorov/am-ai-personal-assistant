@@ -14,6 +14,8 @@ class Result(BaseModel):
     entity_ids: list[int] = []
     # Drives the "Отменить" button.
     action_log_id: int | None = None
+    # The next task of a recurring one that was just completed.
+    next_task_id: int | None = None
 
 
 class PendingAction(BaseModel):

@@ -50,6 +50,7 @@ select = ["E", "W", "F", "I", "UP", "B", "BLE", "SIM", "RUF"]
 # Russian prompt prose: Cyrillic letters next to Latin words are intended.
 "app/ai/prompts.py" = ["RUF001"]
 "app/bot/texts.py" = ["RUF001"]
+"app/bot/render.py" = ["RUF001", "RUF002"]
 # Assertions on Russian button labels and replies.
 "tests/test_recurrence.py" = ["RUF001"]
 "tests/test_task_list.py" = ["RUF001", "RUF002", "RUF003"]

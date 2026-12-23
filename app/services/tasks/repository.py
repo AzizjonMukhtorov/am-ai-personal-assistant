@@ -62,6 +62,21 @@ class TaskRepository:
         )
         return result.scalar_one_or_none()
 
+    async def next_instance(self, task_id: int) -> Task | None:
+        """The task made when this recurring one was completed, unless archived; locked."""
+        result = await self._session.scalars(
+            select(Task)
+            .where(
+                Task.recurrence_parent_id == task_id,
+                Task.user_id == self._user_id,
+                Task.archived_at.is_(None),
+            )
+            .order_by(Task.id)
+            .limit(1)
+            .with_for_update()
+        )
+        return result.first()
+
     async def mark_due_asked(self, task_id: int, at: datetime) -> None:
         """Note that the bot asked for the due date; `updated_at` stays, it is no user edit."""
         await self._session.execute(

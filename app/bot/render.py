@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 
 from app.bot import texts
 from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
+from app.services.errors import InvalidInput
+from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import TaskBrief, TaskList
 
 WEEKDAYS = (
@@ -44,6 +46,13 @@ STATUS_LABELS = {
     TaskStatus.CANCELLED: "отменена",
 }
 NO_DUE = "без срока"
+WEEKDAYS_SHORT = ("пн", "вт", "ср", "чт", "пт", "сб", "вс")
+FREQUENCIES = {
+    "DAILY": ("каждый день", "дн."),
+    "WEEKLY": ("каждую неделю", "нед."),
+    "MONTHLY": ("каждый месяц", "мес."),
+    "YEARLY": ("каждый год", "г."),
+}
 OVERDUE = "⚠️ просрочено"
 # Longest title in a list: TASK_LIST_LIMIT of them fit one message.
 LIST_TITLE_MAX = 100
@@ -56,6 +65,39 @@ def format_due(due_at: datetime, *, has_time: bool, timezone: str) -> str:
     if has_time:
         text += f", {local:%H:%M}"
     return text
+
+
+def describe_rule(rule: str) -> str:
+    """The recurrence rule in words: `каждую неделю: пн, ср`."""
+    try:
+        parts = parse_rule(rule)
+    except InvalidInput:
+        return "повторяется"
+    every, unit = FREQUENCIES[parts["FREQ"]]
+    interval = parts.get("INTERVAL", "1")
+    text = every if interval == "1" else f"раз в {interval} {unit}"
+    text += _rule_days(parts)
+    if until := parts.get("UNTIL"):
+        text += f", до {until[6:8]}.{until[4:6]}.{until[:4]}"
+    return text
+
+
+def _rule_days(parts: dict[str, str]) -> str:
+    """The days of the common rules; rare ones are only said to be special."""
+    given = parts.keys() - {"FREQ", "INTERVAL", "UNTIL", "WKST"}
+    days = parts.get("BYDAY", "").split(",")
+    month_day = parts.get("BYMONTHDAY", "")
+    if not given:
+        return ""
+    if given == {"BYDAY"} and all(day in WEEKDAY_CODES for day in days):
+        return ": " + ", ".join(WEEKDAYS_SHORT[WEEKDAY_CODES.index(day)] for day in days)
+    if given == {"BYMONTHDAY"} and month_day == "-1":
+        return ": в последний день"
+    if given == {"BYMONTHDAY"} and "-" not in month_day:
+        return ": " + ", ".join(f"{day}-го" for day in month_day.split(","))
+    if given == {"BYMONTH", "BYMONTHDAY"} and month_day.isdigit() and parts["BYMONTH"].isdigit():
+        return f": {month_day} {MONTHS[int(parts['BYMONTH']) - 1]}"
+    return ", по особому правилу"
 
 
 def render_task_card(
@@ -72,6 +114,8 @@ def render_task_card(
         else NO_DUE
     )
     lines = [f"{title}: <b>{escape(task.title)}</b>", f"📅 {due}", f"🏷 {escape(category)}"]
+    if task.recurrence_rule:
+        lines.append(f"🔁 {escape(describe_rule(task.recurrence_rule))}")
     if projects:
         lines.append("📁 " + ", ".join(escape(name) for name in projects))
     lines.append(f"⚡ Приоритет: {PRIORITY_LABELS[task.priority]}")

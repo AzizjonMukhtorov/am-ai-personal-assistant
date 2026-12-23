@@ -44,7 +44,7 @@ from app.bot.keyboards import (
     task_pick_keyboard,
     unknown_project_keyboard,
 )
-from app.bot.render import render_task_card, render_task_list
+from app.bot.render import format_due, render_task_card, render_task_list
 from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
@@ -216,6 +216,11 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
+    if result.next_task_id is not None:
+        following = (await task_view(uow, result.next_task_id)).task
+        assert following.due_at is not None  # a next task always has a date
+        due = format_due(following.due_at, has_time=following.due_has_time, timezone=view.timezone)
+        card += "\n" + texts.NEXT_TASK.format(due=due)
     answers: list[Answer] = [
         (card, task_card_keyboard(task_id=task_id, action_log_id=result.action_log_id))
     ]

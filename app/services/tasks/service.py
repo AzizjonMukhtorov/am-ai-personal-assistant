@@ -1,5 +1,6 @@
 """Task scenarios. The entry point commits; see ADR-011."""
 
+import logging
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -8,10 +9,13 @@ from app.db.models import Project, Task, TaskKind, TaskStatus
 from app.services.dates import on_day, user_timezone
 from app.services.errors import InvalidInput, NotFound
 from app.services.pending.service import create_pending, register_tool
+from app.services.recurrence import first_due, next_due, normalize_rule
 from app.services.results import PendingAction, Result
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.uow import UnitOfWork
+
+logger = logging.getLogger(__name__)
 
 # Upper bound of tasks.id (BIGINT), so a huge ID is "not found" and not a database error.
 TASK_ID_MAX = 2**63 - 1
@@ -26,15 +30,17 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     projects = await _load_projects(uow, data.project_ids)
     category_id = await _resolve_category(uow, data.category_id, projects)
 
+    rule, due_at = await _recurrence(uow, data.recurrence_rule, data.due_at)
+
     task = Task(
         title=data.title,
         description=data.description,
-        due_at=data.due_at,
+        due_at=due_at,
         due_has_time=data.due_has_time,
         kind=data.kind,
         priority=data.priority,
         category_id=category_id,
-        recurrence_rule=data.recurrence_rule,
+        recurrence_rule=rule,
         source=data.source,
         source_ref=data.source_ref,
         created_at=now,
@@ -62,6 +68,10 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
             changes.setdefault("due_has_time", False)
         else:
             _check_due_range(changes["due_at"], now)
+    if changes.get("recurrence_rule") is not None:
+        changes["recurrence_rule"], changes["due_at"] = await _recurrence(
+            uow, changes["recurrence_rule"], changes.get("due_at", task.due_at)
+        )
     due_at = changes.get("due_at", task.due_at)
     due_has_time = changes.get("due_has_time", task.due_has_time)
     kind = changes.get("kind", task.kind)
@@ -73,6 +83,7 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
         raise InvalidInput(f"unknown category {changes['category_id']}")
     projects = await _load_projects(uow, project_ids) if project_ids is not None else None
 
+    becomes_done = changes.get("status") == TaskStatus.DONE and task.status != TaskStatus.DONE
     if "status" in changes:
         if changes["status"] != TaskStatus.DONE:
             changes["completed_at"] = None
@@ -85,7 +96,8 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
         await uow.tasks.replace_projects(task, [project.id for project in projects])
     log_id = await uow.record("update_task", task, before=before)
     message = "Встреча изменена" if kind == TaskKind.MEETING else "Задача изменена"
-    return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+    result = Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+    return await _repeat(uow, task, result) if becomes_done else result
 
 
 async def update_tasks(
@@ -149,8 +161,64 @@ async def complete_task(uow: UnitOfWork, task_id: int) -> Result:
     task.completed_at = now
     task.updated_at = now
     log_id = await uow.record("complete_task", task, before=before)
-    message = "Встреча выполнена" if task.kind == TaskKind.MEETING else "Задача выполнена"
-    return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+    result = Result(
+        ok=True, message=f"{noun} выполнена", entity_ids=[task.id], action_log_id=log_id
+    )
+    return await _repeat(uow, task, result)
+
+
+async def _repeat(uow: UnitOfWork, task: Task, result: Result) -> Result:
+    """Create the next task of a completed recurring one and name its date in the result.
+
+    A task reopened by hand may already have it, then nothing is created.
+    """
+    if task.recurrence_rule is None or await uow.tasks.next_instance(task.id) is not None:
+        return result
+    now = uow.clock.now()
+    zone = await user_timezone(uow)
+    try:
+        due_at = next_due(task.recurrence_rule, task.due_at, task.due_has_time, now, zone)
+    except InvalidInput:  # a rule saved before rules were checked must not block «done»
+        logger.warning("bad recurrence rule", extra={"user_id": uow.user_id})
+        return result
+    if due_at is None:
+        return result
+    following = Task(
+        title=task.title,
+        description=task.description,
+        due_at=due_at,
+        due_has_time=task.due_has_time,
+        kind=task.kind,
+        priority=task.priority,
+        category_id=task.category_id,
+        recurrence_rule=task.recurrence_rule,
+        recurrence_parent_id=task.id,
+        source=task.source,
+        source_ref=task.source_ref,
+        created_at=now,
+        updated_at=now,
+    )
+    uow.tasks.add(following)
+    await uow.tasks.link_projects(following, await uow.tasks.project_ids(task.id))
+    await uow.record("create_task", following, before=None)
+    when = due_at.astimezone(zone).strftime(
+        "%d.%m.%Y %H:%M" if following.due_has_time else "%d.%m.%Y"
+    )
+    return result.model_copy(
+        update={"message": f"{result.message}. Следующая — {when}", "next_task_id": following.id}
+    )
+
+
+async def _recurrence(
+    uow: UnitOfWork, rule: str | None, due_at: datetime | None
+) -> tuple[str | None, datetime | None]:
+    """The checked rule and the due date; a task without one starts at the rule's first day."""
+    if rule is None:
+        return None, due_at
+    zone = await user_timezone(uow)
+    now = uow.clock.now()
+    rule = normalize_rule(rule, (due_at or now).astimezone(zone).date())
+    return rule, due_at or first_due(rule, now, zone)
 
 
 async def move_to_tomorrow(uow: UnitOfWork, task_id: int) -> Result:

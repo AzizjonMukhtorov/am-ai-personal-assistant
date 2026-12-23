@@ -4,9 +4,10 @@ from datetime import date, datetime, time
 from enum import Enum
 from typing import Any
 
-from app.db.models import Task
+from app.db.models import ActionLog, Task, TaskStatus
 from app.services.errors import InvalidInput, NotFound
 from app.services.results import Result
+from app.services.tasks.repository import OPEN_STATUSES
 from app.services.uow import SNAPSHOT_SKIP, UnitOfWork
 
 # Upper bound of action_log.id (BIGSERIAL), so a huge ID is "not found" and not a database error.
@@ -42,7 +43,24 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
     task.updated_at = now
     log.undone_at = now
     await uow.record("undo", task, before=current)
+    if _was_completion(log):
+        await _drop_next_instance(uow, task)
     return Result(ok=True, message="Действие отменено", entity_ids=[task.id])
+
+
+def _was_completion(log: ActionLog) -> bool:
+    before, after = log.before or {}, log.after or {}
+    return before.get("status") != TaskStatus.DONE and after.get("status") == TaskStatus.DONE
+
+
+async def _drop_next_instance(uow: UnitOfWork, task: Task) -> None:
+    """Archive the task the completion made, unless it is done or cancelled itself."""
+    following = await uow.tasks.next_instance(task.id)
+    if following is None or following.status not in OPEN_STATUSES:
+        return
+    before = await uow.snapshot(following)
+    following.archived_at = following.updated_at = uow.clock.now()
+    await uow.record("undo", following, before=before)
 
 
 async def _restore(uow: UnitOfWork, task: Task, before: dict[str, Any]) -> None:
