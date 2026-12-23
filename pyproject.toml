@@ -54,6 +54,7 @@ select = ["E", "W", "F", "I", "UP", "B", "BLE", "SIM", "RUF"]
 # Assertions on Russian button labels and replies.
 "tests/test_recurrence.py" = ["RUF001"]
 "tests/test_commands.py" = ["RUF001"]
+"tests/test_menu_keyboard.py" = ["RUF001"]
 "tests/test_task_list.py" = ["RUF001", "RUF002", "RUF003"]
 
 [tool.ruff.lint.isort]
