@@ -21,6 +21,10 @@ class ProjectArchived(InvalidInput):
     """A project with this name exists in the archive."""
 
 
+class ProjectExists(InvalidInput):
+    """An active project already uses this name or alias."""
+
+
 class UnknownProject(InvalidInput):
     """A search names a project that matches none of the user's active ones."""
 

@@ -50,6 +50,12 @@ PROJECT_PICK_LIMIT = 20
 # Longest name of a project the bot offers to create, in characters.
 PROJECT_NAME_MAX = 100
 
+# Most aliases of one project: the model's context shows no more (PROMPT_MAX_ALIASES).
+PROJECT_ALIASES_MAX = 10
+
+# Longest project description: the confirm message with it fits Telegram.
+PROJECT_DESCRIPTION_MAX = 1000
+
 # Most tasks a text search returns.
 SEARCH_LIMIT = 20
 

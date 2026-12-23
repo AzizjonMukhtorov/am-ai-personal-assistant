@@ -56,6 +56,8 @@ from app.services.errors import (
     NoMatch,
     NotFound,
     NotSupported,
+    ProjectArchived,
+    ProjectExists,
     ServiceError,
     UnknownProject,
 )
@@ -268,7 +270,11 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_NO_MATCH
     if isinstance(error, NotFound):
         return texts.REASON_NOT_FOUND
-    # UnknownProject is an InvalidInput, so it is checked first.
+    # The project errors are InvalidInput, so they are checked first.
+    if isinstance(error, ProjectExists):
+        return texts.REASON_PROJECT_EXISTS
+    if isinstance(error, ProjectArchived):
+        return texts.REASON_PROJECT_ARCHIVED
     if isinstance(error, UnknownProject):
         return texts.REASON_UNKNOWN_PROJECT
     if error is not None:

@@ -4,7 +4,7 @@ Each call is parsed and checked (`app.services.tools`), its names and dates are
 resolved to IDs and UTC, then the task service runs it. Every call has its own
 savepoint: a bad call is rolled back and reported, the others still run in the
 caller's transaction, which the entry point commits. Tools of later features
-(projects, messages, settings) are reported as `NotSupported`.
+(messages, settings) are reported as `NotSupported`.
 
 A task named in words (`task_ref.query`) is looked up with the full-text search:
 one match runs the call, none is `NoMatch`, several save the call as a pending
@@ -39,13 +39,14 @@ from app.services.errors import (
     ServiceError,
 )
 from app.services.pending.service import create_pending, register_tool
-from app.services.projects.service import match_projects
+from app.services.projects.service import match_projects, propose_project
 from app.services.results import Ambiguous, PendingAction, Result, TaskBrief, TaskList
 from app.services.search.service import search_tasks, search_text
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
 from app.services.tools import (
     CompleteTaskArgs,
+    CreateProjectArgs,
     CreateTaskArgs,
     DeleteTaskArgs,
     ParsedCall,
@@ -201,6 +202,16 @@ async def _execute(
         return await _create(uow, parsed, args, forwarded, transcript)
     if isinstance(args, SearchTasksArgs):
         return CallOutcome(tool=parsed.name, result=await _find(uow, args))
+    if isinstance(args, CreateProjectArgs):
+        category = args.default_category
+        proposal = await propose_project(
+            uow,
+            name=args.name,
+            aliases=args.aliases,
+            default_category_id=await _category_id(uow, category) if category else None,
+            description=args.description,
+        )
+        return _outcome(parsed, proposal)
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id

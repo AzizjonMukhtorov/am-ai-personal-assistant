@@ -69,7 +69,8 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
         return f"{outcome.tool}: показан список; задачи: {tasks}"
     if isinstance(result, PendingAction):
         task_ids = await _pending_task_ids(uow, result)
-        line = f"{outcome.tool}: ждёт подтверждения кнопкой — {result.summary}"
+        summary = " ".join(result.summary.split())
+        line = f"{outcome.tool}: ждёт подтверждения кнопкой — {summary}"
         return line + await _tasks_suffix(uow, task_ids)
     assert isinstance(result, Result)
     return f"{outcome.tool}: {result.message}" + await _tasks_suffix(uow, result.entity_ids)

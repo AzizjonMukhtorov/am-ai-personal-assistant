@@ -1,4 +1,7 @@
-"""Unknown project offers: create it, pick an existing one, or leave the task alone.
+"""Projects: finding them by name, creating them, offers for unknown ones.
+
+`propose_project` saves a `create_project` action the owner asked for; the project
+appears when it is confirmed. A name or alias belongs to one active project only.
 
 A task naming a project that does not exist is saved without it, and the offer is
 a pending action `create_project` with the task ID and the name. Creating the
@@ -10,10 +13,21 @@ from collections.abc import Sequence
 from typing import Any
 from uuid import UUID
 
-from app.config import PROJECT_NAME_MAX, PROJECT_PICK_LIMIT
+from app.config import (
+    PROJECT_ALIASES_MAX,
+    PROJECT_DESCRIPTION_MAX,
+    PROJECT_NAME_MAX,
+    PROJECT_PICK_LIMIT,
+)
 from app.db.models import PendingAction as PendingRow
 from app.db.models import Project, ProjectStatus
-from app.services.errors import InvalidInput, NotFound, PendingExpired, ProjectArchived
+from app.services.errors import (
+    InvalidInput,
+    NotFound,
+    PendingExpired,
+    ProjectArchived,
+    ProjectExists,
+)
 from app.services.pending.service import confirm_pending, create_pending, register_tool
 from app.services.results import PendingAction, Result
 from app.services.tasks.schemas import UpdateTaskData
@@ -39,6 +53,85 @@ async def match_projects(uow: UnitOfWork, names: Sequence[str]) -> tuple[list[Pr
         else:
             found.setdefault(match.id, match)
     return list(found.values()), unknown
+
+
+async def propose_project(
+    uow: UnitOfWork,
+    *,
+    name: str,
+    aliases: Sequence[str] = (),
+    default_category_id: int | None = None,
+    description: str | None = None,
+) -> PendingAction:
+    """Ask to create a project; nothing is created until the action is confirmed.
+
+    The summary shows everything that will be saved.
+    """
+    name = _clean_name(name)
+    aliases = _clean_aliases(name, aliases)
+    description = _clean_description(description)
+    if await _find_namesake(uow, name) is not None:
+        raise ProjectExists("a project with this name exists")
+    await _check_aliases(uow, aliases)
+    summary = [f"Создать проект «{name}»?"]
+    if aliases:
+        summary.append(f"Псевдонимы: {', '.join(aliases)}")
+    if default_category_id is not None:
+        category = await uow.categories.get(default_category_id)
+        if category is None:
+            raise InvalidInput(f"unknown category {default_category_id}")
+        summary.append(f"Категория задач: {category.name}")
+    if description:
+        summary.append(f"Описание: {description}")
+    arguments = {
+        "name": name,
+        "aliases": aliases,
+        "default_category_id": default_category_id,
+        "description": description,
+    }
+    return await create_pending(uow, PROJECT_TOOL, arguments, summary="\n".join(summary))
+
+
+def _clean_name(value: Any) -> str:
+    """A project name or alias on one line; raises InvalidInput if empty or too long."""
+    name = " ".join(value.split()) if isinstance(value, str) else ""
+    if not can_create(name) or "\x00" in name:
+        raise InvalidInput(f"name must be 1 to {PROJECT_NAME_MAX} characters")
+    return name
+
+
+def _clean_aliases(name: str, values: Any) -> list[str]:
+    """Aliases in the given order without repeats and the project's own name."""
+    if not isinstance(values, list | tuple) or len(values) > PROJECT_ALIASES_MAX:
+        raise InvalidInput(f"at most {PROJECT_ALIASES_MAX} aliases")
+    unique: dict[str, str] = {}
+    for alias in map(_clean_name, values):
+        unique.setdefault(alias.casefold(), alias)
+    unique.pop(name.casefold(), None)
+    return list(unique.values())
+
+
+def _clean_description(value: Any) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or len(value) > PROJECT_DESCRIPTION_MAX or "\x00" in value:
+        raise InvalidInput(f"description must be up to {PROJECT_DESCRIPTION_MAX} characters")
+    return value.strip() or None
+
+
+async def _find_namesake(uow: UnitOfWork, name: str) -> Project | None:
+    """The active project called `name` or having it as an alias; an archived one is an error."""
+    project = await uow.projects.get_by_name(name)
+    if project is not None and project.status != ProjectStatus.ACTIVE:
+        raise ProjectArchived("a project with this name is archived")
+    found, _ = await match_projects(uow, [name])
+    return project or (found[0] if found else None)
+
+
+async def _check_aliases(uow: UnitOfWork, aliases: Sequence[str]) -> None:
+    taken, _ = await match_projects(uow, aliases)
+    if taken:
+        raise ProjectExists("an alias is taken by another project")
 
 
 async def offer_project(uow: UnitOfWork, task_id: int, name: str) -> PendingAction:
@@ -107,20 +200,31 @@ async def _offer(
 
 async def _create_project(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
     """Pending executor: a project made meanwhile under the same name is reused."""
-    name = arguments.get("name")
-    if not isinstance(name, str) or not can_create(name):
-        raise InvalidInput(f"name must be 1 to {PROJECT_NAME_MAX} characters")
-    name = name.strip()
-    project = await uow.projects.get_by_name(name)
-    if project is not None and project.status != ProjectStatus.ACTIVE:
-        raise ProjectArchived("a project with this name is archived")
+    # Checked again: the arguments may be stale. An offer has only the name and the task.
+    name = _clean_name(arguments.get("name"))
+    aliases = _clean_aliases(name, arguments.get("aliases", []))
+    description = _clean_description(arguments.get("description"))
+    category_id = arguments.get("default_category_id")
+    project = await _find_namesake(uow, name)
+    created = project is None
     if project is None:
+        await _check_aliases(uow, aliases)
+        if category_id is not None and await uow.categories.get(category_id) is None:
+            raise InvalidInput("unknown category")
         now = uow.clock.now()
-        project = Project(name=name, aliases=[], created_at=now, updated_at=now)
+        project = Project(
+            name=name,
+            aliases=aliases,
+            default_category_id=category_id,
+            description=description,
+            created_at=now,
+            updated_at=now,
+        )
         uow.projects.add(project)
         await uow.record("create_project", project, before=None)
     if arguments.get("task_id") is None:
-        return Result(ok=True, message=f"Проект «{project.name}» создан", entity_ids=[])
+        state = "создан" if created else "уже есть"
+        return Result(ok=True, message=f"Проект «{project.name}» {state}")
     return await _link(uow, _task_id(arguments), project)
 
 
