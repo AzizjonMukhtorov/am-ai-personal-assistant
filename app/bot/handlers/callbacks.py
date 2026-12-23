@@ -1,7 +1,7 @@
 """Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
-the result. Other prefixes (edit:, ...) and `move:<id>:pick` belong to later features.
+the result. Buttons of a task card (edit:, card:, `move:<id>:pick`) are in `card`.
 """
 
 import logging
@@ -10,11 +10,12 @@ from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.handlers import card
+from app.bot.handlers.card import View, card_after_undo, redraw
 from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import after_press, project_choice_keyboard
 from app.db.models import Project, User
@@ -43,10 +44,11 @@ def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="callbacks")
     router.callback_query.register(
-        on_action_button, F.data.regexp(r"^(undo|done|move|confirm|reject):")
+        on_action_button, F.data.regexp(r"^(undo|done|move(?!:\d+:pick$)|confirm|reject):")
     )
     router.callback_query.register(on_project_button, F.data.startswith("proj:"))
     router.callback_query.register(on_pick_button, F.data.startswith("pick:"))
+    router.include_router(card.create_router())
     return router
 
 
@@ -100,9 +102,14 @@ async def on_action_button(
         await callback.answer(texts.BUTTON_BAD_DATA)
         return
 
+    message: Any = callback.message
+    markup = message.reply_markup if isinstance(message, Message) else None
+    undone: View | None = None
     try:
         async with UnitOfWork(session_factory, user.id) as uow:
             result = await _run(uow, prefix, raw)
+            if prefix == "undo":
+                undone = await card_after_undo(uow, markup, result)
             await uow.commit()
     except NotFound:
         await callback.answer(texts.BUTTON_NOT_FOUND)
@@ -116,11 +123,12 @@ async def on_action_button(
         return
 
     await callback.answer(_toast(result.message))
-    message: Any = callback.message
-    markup = message.reply_markup if isinstance(message, Message) else None
+    if undone is not None:
+        await redraw(callback, undone.markup, undone.text)
+        return
     # A task list keeps the buttons of its other tasks; everything else has one row.
     undo_id = result.action_log_id if prefix in ("done", "move") else None
-    await _replace_buttons(callback, after_press(markup, callback.data or "", undo_id))
+    await redraw(callback, after_press(markup, callback.data or "", undo_id))
 
 
 async def on_project_button(
@@ -170,7 +178,7 @@ async def on_project_button(
         await callback.answer(texts.NO_PROJECTS_TO_PICK)
     else:
         await callback.answer()
-        await _replace_buttons(callback, project_choice_keyboard(pending_id, projects))
+        await redraw(callback, project_choice_keyboard(pending_id, projects))
 
 
 async def on_pick_button(
@@ -255,16 +263,6 @@ def _parse_project_data(data: str) -> tuple[str, UUID, int | None] | None:
     return action, pending_id, project_id
 
 
-async def _replace_buttons(callback: CallbackQuery, markup: InlineKeyboardMarkup | None) -> None:
-    message: Any = callback.message
-    if not isinstance(message, Message):
-        return
-    try:
-        await message.edit_reply_markup(reply_markup=markup)
-    except TelegramBadRequest:
-        logger.info("could not replace buttons", extra={"action": "replace_buttons"})
-
-
 async def _remove_buttons(callback: CallbackQuery) -> None:
     """The pressed buttons are used up; leaving them would invite a second press."""
-    await _replace_buttons(callback, None)
+    await redraw(callback, None)

@@ -43,6 +43,22 @@ NO_PROJECTS = "Проектов пока нет. Чтобы завести, на
 BUTTON_UNDO = "Отменить"
 BUTTON_EDIT = "Изменить"
 
+BUTTON_DELETE = "Удалить"
+BUTTON_DUE = "Срок"
+BUTTON_PRIORITY = "Приоритет"
+BUTTON_CATEGORY = "Категория"
+BUTTON_PROJECT = "Проект"
+BUTTON_BACK = "Назад"
+# Days from today -> label of a due date button.
+DUE_SHORTCUTS = {0: "Сегодня", 1: "Завтра", 7: "Через неделю"}
+BUTTON_OTHER_DATE = "Другая дата"
+BUTTON_NO_DUE = "Без срока"
+BUTTON_PREVIOUS = "‹"
+BUTTON_NEXT = "›"
+CHOSEN = "✓ {name}"
+TASK_GONE = "Задача не найдена: она удалена или недоступна."
+NO_PROJECTS_YET = "Проектов пока нет. Напишите: «создай проект …»."
+
 BUTTON_BAD_DATA = "Кнопка не распознана."
 BUTTON_NOT_FOUND = "Действие не найдено или уже устарело."
 BUTTON_EXPIRED = "Время подтверждения истекло. Повторите команду."

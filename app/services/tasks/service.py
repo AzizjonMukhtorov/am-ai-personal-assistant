@@ -1,11 +1,11 @@
 """Task scenarios. The entry point commits; see ADR-011."""
 
 import logging
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from app.config import BULK_CONFIRM_THRESHOLD, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
-from app.db.models import Project, Task, TaskKind, TaskStatus
+from app.db.models import Project, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.dates import on_day, user_timezone
 from app.services.errors import InvalidInput, NotFound
 from app.services.pending.service import create_pending, register_tool
@@ -113,7 +113,7 @@ async def update_tasks(
     if len(ids) <= BULK_CONFIRM_THRESHOLD:
         return await _update_many(uow, ids, data)
     for task_id in ids:
-        await _active_task(uow, task_id)
+        await get_task(uow, task_id)
     return await create_pending(
         uow,
         "update_tasks",
@@ -226,23 +226,59 @@ async def move_to_tomorrow(uow: UnitOfWork, task_id: int) -> Result:
 
     A closed task or one already due then is left as it is.
     """
-    task = await _active_task(uow, task_id)
+    zone = await user_timezone(uow)
+    tomorrow = uow.clock.now().astimezone(zone).date() + timedelta(days=1)
+    return await _move(uow, task_id, tomorrow, moved="Перенесено на завтра", same="Срок уже завтра")
+
+
+async def move_to_day(uow: UnitOfWork, task_id: int, day: date | None) -> Result:
+    """Move the open task to the user's local day, keeping its time; None clears the due date.
+
+    A closed task or one already due then is left as it is; a past day is refused.
+    """
+    if day is not None and day < uow.clock.now().astimezone(await user_timezone(uow)).date():
+        raise InvalidInput("the day is in the past")
+    return await _move(uow, task_id, day, moved="Срок изменён", same="Срок уже такой")
+
+
+async def _move(
+    uow: UnitOfWork, task_id: int, day: date | None, *, moved: str, same: str
+) -> Result:
+    task = await get_task(uow, task_id)
     if task.status not in OPEN_STATUSES:
         noun = "Встреча" if task.kind == TaskKind.MEETING else "Задача"
         return Result(ok=True, message=f"{noun} уже закрыта", entity_ids=[task.id])
-    zone = await user_timezone(uow)
-    tomorrow = uow.clock.now().astimezone(zone).date() + timedelta(days=1)
-    due_at = on_day(task.due_at, task.due_has_time, tomorrow, zone)
+    due_at = None
+    if day is not None:
+        due_at = on_day(task.due_at, task.due_has_time, day, await user_timezone(uow))
     if task.due_at == due_at:
-        return Result(ok=True, message="Срок уже завтра", entity_ids=[task.id])
-    data = UpdateTaskData(due_at=due_at, due_has_time=task.due_has_time)
-    result = await update_task(uow, task.id, data)
-    return result.model_copy(update={"message": "Перенесено на завтра"})
+        return Result(ok=True, message=same, entity_ids=[task.id])
+    has_time = task.due_has_time and due_at is not None
+    result = await update_task(uow, task.id, UpdateTaskData(due_at=due_at, due_has_time=has_time))
+    return result.model_copy(update={"message": moved})
+
+
+async def set_priority(uow: UnitOfWork, task_id: int, priority: TaskPriority) -> Result:
+    """Change the priority; the same one again changes nothing."""
+    task = await get_task(uow, task_id)
+    if task.priority == priority:
+        return Result(ok=True, message="Приоритет уже такой", entity_ids=[task.id])
+    result = await update_task(uow, task.id, UpdateTaskData(priority=priority))
+    return result.model_copy(update={"message": "Приоритет изменён"})
+
+
+async def set_category(uow: UnitOfWork, task_id: int, category_id: int) -> Result:
+    """Change the category; the same one again changes nothing."""
+    task = await get_task(uow, task_id)
+    if task.category_id == category_id:
+        return Result(ok=True, message="Категория уже такая", entity_ids=[task.id])
+    result = await update_task(uow, task.id, UpdateTaskData(category_id=category_id))
+    return result.model_copy(update={"message": "Категория изменена"})
 
 
 async def delete_task(uow: UnitOfWork, task_id: int) -> PendingAction:
     """Ask to archive the user's task; nothing changes until the action is confirmed."""
-    task = await _active_task(uow, task_id)
+    task = await get_task(uow, task_id)
     noun = "встречу" if task.kind == TaskKind.MEETING else "задачу"
     return await create_pending(
         uow, "delete_task", {"task_id": task.id}, summary=f"Удалить {noun} «{task.title}»?"
@@ -254,7 +290,7 @@ async def _archive_task(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
     task_id = arguments.get("task_id")
     if not isinstance(task_id, int) or isinstance(task_id, bool):
         raise InvalidInput("task_id must be an integer")
-    task = await _active_task(uow, task_id)
+    task = await get_task(uow, task_id)
     before = await uow.snapshot(task)
     now = uow.clock.now()
     task.archived_at = now
@@ -267,7 +303,8 @@ async def _archive_task(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
 register_tool("delete_task", _archive_task)
 
 
-async def _active_task(uow: UnitOfWork, task_id: int) -> Task:
+async def get_task(uow: UnitOfWork, task_id: int) -> Task:
+    """The user's task that is not archived, else NotFound."""
     task = await uow.tasks.get_active(task_id) if 0 < task_id <= TASK_ID_MAX else None
     if task is None:
         raise NotFound(f"task {task_id}")

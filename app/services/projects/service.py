@@ -31,7 +31,7 @@ from app.services.errors import (
 from app.services.pending.service import confirm_pending, create_pending, register_tool
 from app.services.results import PendingAction, Result
 from app.services.tasks.schemas import UpdateTaskData
-from app.services.tasks.service import update_task
+from app.services.tasks.service import get_task, update_task
 from app.services.uow import UnitOfWork
 
 PROJECT_TOOL = "create_project"
@@ -155,8 +155,32 @@ async def create_offered_project(uow: UnitOfWork, pending_id: UUID) -> Result:
 async def project_choices(uow: UnitOfWork, pending_id: UUID) -> list[Project]:
     """«Выбрать»: the user's active projects by name, at most PROJECT_PICK_LIMIT."""
     await _offer(uow, pending_id)
+    return await active_projects(uow)
+
+
+async def active_projects(uow: UnitOfWork) -> list[Project]:
+    """The user's active projects by name, at most PROJECT_PICK_LIMIT: one button each."""
     projects = sorted(await uow.projects.list_active(), key=lambda p: p.name.casefold())
     return projects[:PROJECT_PICK_LIMIT]
+
+
+async def toggle_project(uow: UnitOfWork, task_id: int, project_id: int | None) -> Result:
+    """Link the active project to the task or unlink a linked one; None unlinks them all."""
+    linked = await uow.tasks.project_ids((await get_task(uow, task_id)).id)
+    if project_id is None:
+        wanted: list[int] = []
+    elif project_id in linked:
+        wanted = [linked_id for linked_id in linked if linked_id != project_id]
+    else:
+        project = await uow.projects.get(project_id)
+        if project is None or project.status != ProjectStatus.ACTIVE:
+            raise NotFound(f"project {project_id}")
+        wanted = [*linked, project_id]
+    if wanted == linked:
+        return Result(ok=True, message="Задача уже без проекта", entity_ids=[task_id])
+    result = await update_task(uow, task_id, UpdateTaskData(project_ids=wanted))
+    message = "Проект добавлен" if len(wanted) > len(linked) else "Проект убран"
+    return result.model_copy(update={"message": message})
 
 
 async def choose_project(uow: UnitOfWork, pending_id: UUID, project_id: int) -> Result:

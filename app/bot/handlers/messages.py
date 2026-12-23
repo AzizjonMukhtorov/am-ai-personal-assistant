@@ -63,6 +63,7 @@ from app.services.errors import (
 )
 from app.services.projects.service import can_create, offer_project
 from app.services.results import Ambiguous, PendingAction, Result, TaskList
+from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
 
@@ -222,7 +223,15 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
         due = format_due(following.due_at, has_time=following.due_has_time, timezone=view.timezone)
         card += "\n" + texts.NEXT_TASK.format(due=due)
     answers: list[Answer] = [
-        (card, task_card_keyboard(task_id=task_id, action_log_id=result.action_log_id))
+        (
+            card,
+            task_card_keyboard(
+                task_id=task_id,
+                action_log_id=result.action_log_id,
+                can_complete=view.task.status in OPEN_STATUSES,
+                can_delete=True,
+            ),
+        )
     ]
     for name in outcome.unknown_projects:
         offer = await offer_project(uow, task_id, name)

@@ -1,6 +1,9 @@
 """Inline keyboards and the menu under the chat. Callback prefixes are listed in docs/API.md."""
 
+import re
+from calendar import Calendar
 from collections.abc import Sequence
+from datetime import date
 from uuid import UUID
 
 from aiogram.types import (
@@ -11,7 +14,8 @@ from aiogram.types import (
 )
 
 from app.bot import texts
-from app.db.models import Project, TaskStatus
+from app.bot.render import MONTH_NAMES, PRIORITY_LABELS, WEEKDAYS_SHORT
+from app.db.models import Category, Project, TaskPriority, TaskStatus
 from app.services.results import TaskBrief
 
 
@@ -25,15 +29,156 @@ def menu_keyboard() -> ReplyKeyboardMarkup:
     )
 
 
-def task_card_keyboard(*, task_id: int, action_log_id: int | None) -> InlineKeyboardMarkup:
-    """Buttons under a task card: "Отменить" (if there is something to undo) and "Изменить"."""
+# How many months ahead the calendar goes.
+CALENDAR_MONTHS = 24
+
+
+def task_card_keyboard(
+    *,
+    task_id: int,
+    action_log_id: int | None,
+    can_complete: bool = False,
+    can_delete: bool = False,
+) -> InlineKeyboardMarkup:
+    """Buttons under a task card: "Отменить" (if there is something to undo) and "Изменить",
+    then «Выполнено» for an open task and «Удалить»."""
     row: list[InlineKeyboardButton] = []
     if action_log_id is not None:
         row.append(
             InlineKeyboardButton(text=texts.BUTTON_UNDO, callback_data=f"undo:{action_log_id}")
         )
     row.append(InlineKeyboardButton(text=texts.BUTTON_EDIT, callback_data=f"edit:{task_id}"))
-    return InlineKeyboardMarkup(inline_keyboard=[row])
+    second = []
+    if can_complete:
+        second.append(_card_button(texts.BUTTON_DONE, task_id, "done"))
+    if can_delete or can_complete:
+        second.append(_card_button(texts.BUTTON_DELETE, task_id, "del"))
+    return InlineKeyboardMarkup(inline_keyboard=[row, second] if second else [row])
+
+
+def edit_menu_keyboard(task_id: int, *, undo_id: int | None = None) -> InlineKeyboardMarkup:
+    """What to change in the task."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                _card_button(texts.BUTTON_DUE, task_id, "due"),
+                _card_button(texts.BUTTON_PRIORITY, task_id, "prio"),
+            ],
+            [
+                _card_button(texts.BUTTON_CATEGORY, task_id, "cat"),
+                _card_button(texts.BUTTON_PROJECT, task_id, "proj"),
+            ],
+            _back_row(task_id, undo_id),
+        ]
+    )
+
+
+def due_keyboard(
+    task_id: int, *, can_clear: bool, undo_id: int | None = None
+) -> InlineKeyboardMarkup:
+    """Close days, the calendar and, if the date can be cleared, «Без срока»."""
+    days = [
+        _card_button(label, task_id, f"due:{offset}")
+        for offset, label in texts.DUE_SHORTCUTS.items()
+    ]
+    other = [_card_button(texts.BUTTON_OTHER_DATE, task_id, "cal")]
+    if can_clear:
+        other.append(_card_button(texts.BUTTON_NO_DUE, task_id, "due:none"))
+    return InlineKeyboardMarkup(inline_keyboard=[days, other, _back_row(task_id, undo_id)])
+
+
+def calendar_keyboard(
+    task_id: int, month: date, today: date, *, undo_id: int | None = None
+) -> InlineKeyboardMarkup:
+    """A month as a grid from Monday; days before `today` are blank."""
+    first = _month_number(today)
+    shown = min(max(_month_number(month), first), first + CALENDAR_MONTHS)
+    year, index = divmod(shown, 12)
+    header = [_card_button(f"{MONTH_NAMES[index]} {year}", task_id, "nop")]
+    if shown > first:
+        header.insert(0, _month_button(texts.BUTTON_PREVIOUS, task_id, shown - 1))
+    if shown < first + CALENDAR_MONTHS:
+        header.append(_month_button(texts.BUTTON_NEXT, task_id, shown + 1))
+    rows = [header, [_card_button(name, task_id, "nop") for name in WEEKDAYS_SHORT]]
+    for week in Calendar().monthdatescalendar(year, index + 1):
+        days = [day if day.month == index + 1 and day >= today else None for day in week]
+        if any(days):
+            rows.append(
+                [
+                    _card_button(str(day.day), task_id, f"day:{day.isoformat()}")
+                    if day is not None
+                    else _card_button(" ", task_id, "nop")
+                    for day in days
+                ]
+            )
+    rows.append(_back_row(task_id, undo_id))
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def priority_keyboard(
+    task_id: int, current: TaskPriority, *, undo_id: int | None = None
+) -> InlineKeyboardMarkup:
+    row = [
+        _card_button(_mark(label, priority == current), task_id, f"prio:{priority.value}")
+        for priority, label in PRIORITY_LABELS.items()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[row, _back_row(task_id, undo_id)])
+
+
+def category_keyboard(
+    task_id: int, categories: Sequence[Category], current: int, *, undo_id: int | None = None
+) -> InlineKeyboardMarkup:
+    buttons = [
+        _card_button(_mark(_short(c.name), c.id == current), task_id, f"cat:{c.id}")
+        for c in categories
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[*_pairs(buttons), _back_row(task_id, undo_id)])
+
+
+def project_keyboard(
+    task_id: int,
+    projects: Sequence[Project],
+    linked: Sequence[int],
+    *,
+    undo_id: int | None = None,
+) -> InlineKeyboardMarkup:
+    """The projects, linked ones marked, and «Без проекта» if there are any."""
+    buttons = [
+        _card_button(_mark(_short(p.name), p.id in linked), task_id, f"proj:{p.id}")
+        for p in projects
+    ]
+    rows = _pairs(buttons)
+    if linked:
+        rows.append([_card_button(texts.BUTTON_NO_PROJECT, task_id, "proj:0")])
+    return InlineKeyboardMarkup(inline_keyboard=[*rows, _back_row(task_id, undo_id)])
+
+
+def undo_id_of(markup: InlineKeyboardMarkup | None) -> int | None:
+    """The action the card's «Отменить» reverts, also while its menu is open."""
+    for data in _data(markup):
+        found = re.fullmatch(r"(?:undo|card:[0-9]+:back):([0-9]+)", data)
+        if found is not None:
+            return int(found[1])
+    return None
+
+
+def is_card(markup: InlineKeyboardMarkup, task_id: int) -> bool:
+    """Whether the keyboard belongs to the task's card and not to a list."""
+    return any(
+        data == f"edit:{task_id}" or data.startswith(f"card:{task_id}:") for data in _data(markup)
+    )
+
+
+def without_task(markup: InlineKeyboardMarkup, task_id: int) -> InlineKeyboardMarkup | None:
+    """The keyboard for a task that is gone: a card loses all buttons, a list the task's row."""
+    if is_card(markup, task_id):
+        return None
+    rows = [
+        row
+        for row in markup.inline_keyboard
+        if not any((b.callback_data or "").split(":")[1:2] == [str(task_id)] for b in row)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
 def confirm_keyboard(pending_id: UUID) -> InlineKeyboardMarkup:
@@ -132,6 +277,37 @@ def after_press(
             text = f"{number}. {texts.BUTTON_UNDO}"
             rows.append([InlineKeyboardButton(text=text, callback_data=f"undo:{undo_id}")])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _card_button(text: str, task_id: int, action: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=f"card:{task_id}:{action}")
+
+
+def _back_row(task_id: int, undo_id: int | None) -> list[InlineKeyboardButton]:
+    action = "back" if undo_id is None else f"back:{undo_id}"
+    return [_card_button(texts.BUTTON_BACK, task_id, action)]
+
+
+def _month_number(day: date) -> int:
+    return day.year * 12 + day.month - 1
+
+
+def _month_button(text: str, task_id: int, number: int) -> InlineKeyboardButton:
+    year, index = divmod(number, 12)
+    return _card_button(text, task_id, f"cal:{year}-{index + 1:02}")
+
+
+def _pairs(buttons: Sequence[InlineKeyboardButton]) -> list[list[InlineKeyboardButton]]:
+    return [list(buttons[i : i + 2]) for i in range(0, len(buttons), 2)]
+
+
+def _mark(name: str, chosen: bool) -> str:
+    return texts.CHOSEN.format(name=name) if chosen else name
+
+
+def _data(markup: InlineKeyboardMarkup | None) -> list[str]:
+    rows = markup.inline_keyboard if markup is not None else []
+    return [button.callback_data or "" for row in rows for button in row]
 
 
 def _short(name: str) -> str:
