@@ -1,13 +1,28 @@
-"""Inline keyboards. Callback prefixes are listed in docs/API.md."""
+"""Inline keyboards and the menu under the chat. Callback prefixes are listed in docs/API.md."""
 
 from collections.abc import Sequence
 from uuid import UUID
 
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+from aiogram.types import (
+    InlineKeyboardButton,
+    InlineKeyboardMarkup,
+    KeyboardButton,
+    ReplyKeyboardMarkup,
+)
 
 from app.bot import texts
 from app.db.models import Project, TaskStatus
 from app.services.results import TaskBrief
+
+
+def menu_keyboard() -> ReplyKeyboardMarkup:
+    """The persistent keyboard under the chat: the task lists, two per row."""
+    buttons = [KeyboardButton(text=label) for label in texts.MENU_BUTTONS.values()]
+    return ReplyKeyboardMarkup(
+        keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)],
+        is_persistent=True,
+        resize_keyboard=True,
+    )
 
 
 def task_card_keyboard(*, task_id: int, action_log_id: int | None) -> InlineKeyboardMarkup:

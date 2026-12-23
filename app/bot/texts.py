@@ -22,6 +22,14 @@ LIST_TITLES = {
     "overdue": "Просрочено",
     "tasks": "Все открытые задачи",
 }
+# Labels of the keyboard under the chat. A press sends the label as a message; the emoji keeps
+# it apart from the word «сегодня», which may answer «к какому сроку?».
+MENU_BUTTONS = {
+    "today": "📅 Сегодня",
+    "week": "🗓 Неделя",
+    "overdue": "⏰ Просрочено",
+    "tasks": "📋 Все задачи",
+}
 LIST_EMPTY = {
     "today": "На сегодня задач нет.",
     "week": "На ближайшие 7 дней задач нет.",
