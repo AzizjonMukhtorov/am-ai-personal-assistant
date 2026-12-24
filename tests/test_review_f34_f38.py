@@ -199,9 +199,9 @@ async def test_search_shows_title_matches_first(session_factory: Factory) -> Non
     await run(session_factory, create("Магазин", description="хлеб, ещё хлеб и снова хлеб"))
 
     async with UnitOfWork(session_factory, await owner_id(session_factory)) as uow:
-        found = await search_tasks(uow, SearchTasksArgs(keywords="хлеб"))
+        found = [t.title for t in await search_tasks(uow, SearchTasksArgs(keywords="хлеб"))]
 
-    assert [task.title for task in found] == ["Купить хлеб", "Магазин"]
+    assert found == ["Купить хлеб", "Магазин"]
 
 
 # --- the history ------------------------------------------------------------------------------
@@ -268,7 +268,8 @@ def test_rare_or_ending_rule_is_accepted(rule: str, start: date) -> None:
 
 
 @pytest.mark.parametrize(
-    ("menu", "choice"), [("Приоритет", "высокий"), ("Категория", "Health"), ("Срок", "Завтра")]
+    ("menu", "choice"),
+    [("Приоритет", "высокий"), ("Категория", "Health & Fitness"), ("Срок", "Завтра")],
 )
 async def test_same_choice_again_keeps_the_undo_button(
     session_factory: Factory,  # noqa: F811
