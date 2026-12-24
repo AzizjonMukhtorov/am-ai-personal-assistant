@@ -1,18 +1,35 @@
 #!/usr/bin/env python3
-"""PostToolUse hook: when a commit marks plan features as done, ask for a review.
+"""Hook that drives the review chain: finished feature -> tester -> fixer.
 
-Compares the features marked `[x]` in the committed docs/PLAN.md with the ones
-already announced (kept inside .git, shared by all worktrees). For new ones it
-tells the working session to start the tester (.claude/agents/tester.md).
+A commit that marks plan features `[x]` opens a chain owned by the committing
+session. The Stop hook does not let that session end its turn while the next
+agent of the chain has not been started. State is kept inside .git, so all
+worktrees share it: the tester works in his own worktree and his final message
+is saved from there.
+
+Stages: `finished` (start the tester) -> `testing` (wait for the report) ->
+`reported` (start the fixer) -> the chain is closed.
+
+`plan_review.py skip F-NN` closes a chain by hand.
 """
 
 import json
 import os
 import re
 import subprocess
+import sys
+from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 DONE = re.compile(r"^### \[x\] (F-\d+[a-z]?)\.", re.MULTILINE)
+FEATURE = re.compile(r"F-\d+[a-z]?")
+VERDICT = re.compile(r"\bпринят[аоы]?\b", re.IGNORECASE)
+FINDINGS = re.compile(
+    r"\[(критично|важно|мелочь)\]|требования без теста|с замечаниями|не принят", re.IGNORECASE
+)
+
+Chain = dict[str, Any]
 
 
 def git(root: str, *args: str) -> str:
@@ -22,49 +39,180 @@ def git(root: str, *args: str) -> str:
     return result.stdout
 
 
+class Chains:
+    """Open review chains, saved in .git/review-chains.json."""
+
+    def __init__(self, common: Path) -> None:
+        self.path = common / "review-chains.json"
+        self.items: list[Chain] = json.loads(self.path.read_text()) if self.path.exists() else []
+
+    def save(self) -> None:
+        temporary = self.path.with_suffix(f".{os.getpid()}.tmp")
+        temporary.write_text(json.dumps(self.items, ensure_ascii=False, indent=1))
+        temporary.replace(self.path)
+
+    def drop(self, features: set[str]) -> None:
+        self.items = [chain for chain in self.items if not features & set(chain["features"])]
+
+
+def newly_done(root: str, common: Path) -> list[str]:
+    done = DONE.findall(git(root, "show", "HEAD:docs/PLAN.md"))
+    state = common / "tester-announced"
+    if not state.exists():
+        # First run on this clone: features finished earlier are not reviewed.
+        state.write_text("\n".join(done) + "\n")
+        return []
+    announced = set(state.read_text().split())
+    new = [feature for feature in done if feature not in announced]
+    if new:
+        with state.open("a") as file:
+            file.write("\n".join(new) + "\n")
+    return new
+
+
+def tester_request(chain: Chain, main_checkout: Path) -> str:
+    features, sha = ", ".join(chain["features"]), chain["sha"]
+    return (
+        f"В docs/PLAN.md отмечено готовым: {features} (коммит {sha}). По правилу владельца из "
+        "AGENTS.md («Ревью готовой функции») запусти тестировщика в новой сессии сейчас, до "
+        "следующей функции и без вопроса владельцу: mcp__ccd_session__start_session, initiation "
+        f"«user_asked», context «fresh», use_worktree true, title «Ревью {features}». В prompt: "
+        f"прочитать {main_checkout}/.claude/agents/tester.md и действовать по нему; функции "
+        f"{features}; в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
+        f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен — "
+        "запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, сразу "
+        "передай его исправителю (AGENTS.md, «Исправление находок»)."
+    )
+
+
+def fixer_request(chain: Chain) -> str:
+    features = ", ".join(chain["features"])
+    return (
+        f"Тестировщик закончил ревью {features}, отчёт сохранён: {chain['report']}. По правилу "
+        "владельца из AGENTS.md («Исправление находок») запусти исправителя сейчас и без вопроса "
+        f"владельцу: субагент fixer, description «Исправить {features}», в prompt — полный текст "
+        "отчёта. Сначала закоммить свою работу. Если в основной папке уже работает другой "
+        "исправитель, дождись его и запусти этого следом."
+    )
+
+
+def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> dict[str, Any]:
+    if data.get("tool_name") == "Bash":
+        new = newly_done(root, common)
+        if not new:
+            return {}
+        chain = {
+            "features": new,
+            "sha": git(root, "rev-parse", "HEAD").strip(),
+            "session": data.get("session_id"),
+            "stage": "finished",
+        }
+        chains.items.append(chain)
+        chains.save()
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": "PostToolUse",
+                "additionalContext": tester_request(chain, common.parent),
+            }
+        }
+
+    # An agent or a session has been started: is it the next one of a chain?
+    call = data.get("tool_input") or {}
+    prompt = str(call.get("prompt", ""))
+    kind = call.get("subagent_type")
+    is_fixer = kind == "fixer" or "agents/fixer.md" in prompt
+    is_tester = kind == "tester" or "agents/tester.md" in prompt
+    if not (is_fixer or is_tester):
+        return {}
+    title = f"{call.get('title', '')} {call.get('description', '')}"
+    named = set(FEATURE.findall(title)) or set(FEATURE.findall(prompt[:200]))
+    stage = "reported" if is_fixer else "finished"
+    started = [
+        chain
+        for chain in chains.items
+        if chain["stage"] == stage
+        and (
+            named & set(chain["features"]) if named else chain["session"] == data.get("session_id")
+        )
+    ]
+    for chain in started:
+        if is_fixer:
+            chains.items.remove(chain)
+        else:
+            chain["stage"] = "testing"
+    if started:
+        chains.save()
+    return {}
+
+
+def take_report(data: dict[str, Any], common: Path, chains: Chains) -> None:
+    """Saves the tester's final message and moves his chain on."""
+    text = str(data.get("last_assistant_message") or "")
+    if not VERDICT.search(text):
+        return
+    named = set(FEATURE.findall(text))
+    for chain in list(chains.items):
+        own = chain["session"] == data.get("session_id")
+        if data["hook_event_name"] == "Stop" and own:
+            continue  # the working session retells the report to the owner
+        if chain["stage"] != "testing" or not named & set(chain["features"]):
+            continue
+        folder = common.parent / ".autopilot" / "reviews"
+        folder.mkdir(parents=True, exist_ok=True)
+        report = folder / f"{chain['features'][0]}-{datetime.now():%Y%m%d-%H%M%S}.md"
+        report.write_text(text)
+        if FINDINGS.search(text):
+            chain.update(stage="reported", report=str(report))
+        else:
+            chains.items.remove(chain)
+        chains.save()
+
+
+def on_stop(data: dict[str, Any], common: Path, chains: Chains) -> dict[str, Any]:
+    if data.get("stop_hook_active"):
+        return {}  # already reminded in this turn
+    requests = []
+    for chain in chains.items:
+        if chain["session"] != data.get("session_id"):
+            continue
+        if chain["stage"] == "finished":
+            requests.append(tester_request(chain, common.parent))
+        elif chain["stage"] == "reported":
+            requests.append(fixer_request(chain))
+    if not requests:
+        return {}
+    requests.append(
+        "Только если владелец сам отказался от этого шага: "
+        "`python3 .claude/hooks/plan_review.py skip F-NN`."
+    )
+    return {"decision": "block", "reason": "\n\n".join(requests)}
+
+
 def main() -> None:
-    # scripts/autopilot.sh runs the tester itself.
+    # scripts/autopilot.sh runs both agents itself.
     if os.environ.get("AM_AUTOPILOT"):
         return
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
     try:
-        done = DONE.findall(git(root, "show", "HEAD:docs/PLAN.md"))
-        sha = git(root, "rev-parse", "HEAD").strip()
-        common = git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip()
-    except (subprocess.SubprocessError, OSError):
+        common = Path(git(root, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        chains = Chains(common)
+        if sys.argv[1:2] == ["skip"]:
+            chains.drop(set(sys.argv[2:]))
+            chains.save()
+            return
+        data = json.load(sys.stdin)
+        event = data.get("hook_event_name")
+        output: dict[str, Any] = {}
+        if event == "PostToolUse":
+            output = on_tool(data, root, common, chains)
+        elif event in ("Stop", "SubagentStop"):
+            take_report(data, common, chains)
+            if event == "Stop":
+                output = on_stop(data, common, chains)
+    except (subprocess.SubprocessError, OSError, ValueError):
         return
-
-    state = Path(common) / "tester-announced"
-    if not state.exists():
-        # First run on this clone: features finished earlier are not reviewed.
-        state.write_text("\n".join(done) + "\n")
-        return
-    announced = set(state.read_text().split())
-    new = [feature for feature in done if feature not in announced]
-    if not new:
-        return
-    with state.open("a") as file:
-        file.write("\n".join(new) + "\n")
-
-    features = ", ".join(new)
-    main_checkout = Path(common).parent
-    message = (
-        f"В docs/PLAN.md отмечено готовым: {features} (коммит {sha}). По правилу владельца из "
-        "AGENTS.md («Ревью готовой функции») запусти тестировщика в новой сессии сейчас, до "
-        "следующей функции: mcp__ccd_session__start_session, initiation «user_asked», context "
-        f"«fresh», use_worktree true, title «Ревью {features}». В prompt: прочитать "
-        f"{main_checkout}/.claude/agents/tester.md и действовать по нему; функции {features}; "
-        f"в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
-        f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен — "
-        "запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, передай его "
-        "исправителю (AGENTS.md, «Исправление находок»)."
-    )
-    print(
-        json.dumps(
-            {"hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}},
-            ensure_ascii=False,
-        )
-    )
+    if output:
+        print(json.dumps(output, ensure_ascii=False))
 
 
 if __name__ == "__main__":
