@@ -63,6 +63,9 @@ SEARCH_LIMIT = 20
 # Most tasks shown in one list: with their buttons they fit one Telegram message.
 TASK_LIST_LIMIT = 20
 
+# Local time of the morning briefing, for a user without settings.
+DEFAULT_MORNING_TIME = time(8, 0)
+
 # Local time of the evening messages, for a user without settings.
 DEFAULT_EVENING_TIME = time(20, 0)
 

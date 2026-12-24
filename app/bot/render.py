@@ -10,7 +10,7 @@ from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
-from app.services.results import TaskBrief, TaskList
+from app.services.results import DayPlan, TaskBrief, TaskList
 
 WEEKDAYS = (
     "понедельник",
@@ -152,6 +152,31 @@ def render_task_list(found: TaskList) -> str:
     return "\n\n".join([header.format(count=count), *items])
 
 
+def render_day_plan(plan: DayPlan) -> str:
+    """The morning briefing; the numbers run through all groups and match the buttons."""
+    if not plan.tasks:
+        return texts.MORNING_FREE
+    parts = [texts.MORNING_BRIEFING]
+    number = 1
+    for title, tasks in (
+        (texts.PLAN_OVERDUE, plan.overdue),
+        (texts.PLAN_TODAY, plan.today),
+        (texts.PLAN_MEETINGS, plan.meetings),
+    ):
+        if not tasks:
+            continue
+        lines = [title]
+        for task in tasks:
+            # Today's tasks need no date, and the overdue group no mark on every line.
+            with_date = tasks is plan.overdue
+            lines.append(_plan_item(number, task, plan.timezone, with_date=with_date))
+            number += 1
+        parts.append("\n".join(lines))
+    if plan.has_more:
+        parts.append(texts.PLAN_MORE.format(count=len(plan.tasks)))
+    return "\n\n".join(parts)
+
+
 def render_projects(projects: Sequence[ProjectContext]) -> str:
     """Project names with their aliases and default category."""
     if not projects:
@@ -171,10 +196,24 @@ def render_projects(projects: Sequence[ProjectContext]) -> str:
     return "\n".join(lines)
 
 
+def _plan_item(number: int, task: TaskBrief, timezone: str, *, with_date: bool) -> str:
+    line = f"{number}. <b>{escape(_list_title(task))}</b>"
+    if task.due_at is None:
+        return line
+    if with_date:
+        return f"{line} · {format_due(task.due_at, has_time=task.due_has_time, timezone=timezone)}"
+    if task.due_has_time:
+        line += f" · {task.due_at.astimezone(ZoneInfo(timezone)):%H:%M}"
+    return line
+
+
+def _list_title(task: TaskBrief) -> str:
+    if len(task.title) <= LIST_TITLE_MAX:
+        return task.title
+    return task.title[: LIST_TITLE_MAX - 1] + "…"
+
+
 def _list_item(number: int, task: TaskBrief, timezone: str) -> str:
-    title = task.title
-    if len(title) > LIST_TITLE_MAX:
-        title = title[: LIST_TITLE_MAX - 1] + "…"
     details = [
         format_due(task.due_at, has_time=task.due_has_time, timezone=timezone)
         if task.due_at is not None
@@ -184,4 +223,4 @@ def _list_item(number: int, task: TaskBrief, timezone: str) -> str:
         details.append(OVERDUE)
     if task.status != TaskStatus.TODO:
         details.append(STATUS_LABELS[task.status])
-    return f"{number}. <b>{escape(title)}</b>\n📅 " + " · ".join(details)
+    return f"{number}. <b>{escape(_list_title(task))}</b>\n📅 " + " · ".join(details)

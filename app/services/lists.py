@@ -8,7 +8,7 @@ from app.db.models import TaskKind
 from app.services.assistant import CallOutcome, find_tasks, task_brief
 from app.services.dates import user_timezone
 from app.services.dialog.service import remember_results
-from app.services.results import TaskList
+from app.services.results import DayPlan, TaskBrief, TaskList
 from app.services.tasks.repository import OPEN_STATUSES, TaskFilter
 from app.services.tools import Period, SearchStatus, SearchTasksArgs
 from app.services.uow import UnitOfWork
@@ -64,3 +64,51 @@ async def deadlines_tomorrow(uow: UnitOfWork) -> TaskList:
     if found.tasks:
         await remember_results(uow, [CallOutcome(tool="search_tasks", result=found)])
     return found
+
+
+async def day_plan(uow: UnitOfWork) -> DayPlan:
+    """The user's local day: overdue tasks, today's deadlines and meetings, if any remembered.
+
+    Overdue is what was due before today. Tasks go by priority, meetings by time. When there
+    are more than TASK_LIST_LIMIT, today's are kept and overdue ones take the room left.
+    """
+    zone = await user_timezone(uow)
+    today = uow.clock.now().astimezone(zone).date()
+    start = datetime.combine(today, time.min, tzinfo=zone)
+    end = datetime.combine(today + timedelta(days=1), time.min, tzinfo=zone)
+
+    room = TASK_LIST_LIMIT
+    has_more = False
+
+    async def take(criteria: TaskFilter) -> list[TaskBrief]:
+        nonlocal room, has_more
+        found = await uow.tasks.find(criteria, room + 1)
+        has_more = has_more or len(found) > room
+        shown = [task_brief(uow, task) for task in found[:room]]
+        room -= len(shown)
+        return shown
+
+    meetings = await take(
+        TaskFilter(due_from=start, due_before=end, statuses=OPEN_STATUSES, kind=TaskKind.MEETING)
+    )
+    due_today = await take(
+        TaskFilter(
+            due_from=start,
+            due_before=end,
+            statuses=OPEN_STATUSES,
+            kind=TaskKind.TASK,
+            by_priority=True,
+        )
+    )
+    overdue = await take(TaskFilter(due_before=start, statuses=OPEN_STATUSES, by_priority=True))
+    plan = DayPlan(
+        overdue=overdue,
+        today=due_today,
+        meetings=meetings,
+        timezone=zone.key,
+        has_more=has_more,
+    )
+    if plan.tasks:
+        shown = TaskList(tasks=plan.tasks, timezone=plan.timezone, has_more=has_more)
+        await remember_results(uow, [CallOutcome(tool="search_tasks", result=shown)])
+    return plan

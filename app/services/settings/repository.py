@@ -5,7 +5,7 @@ from datetime import time
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import DEFAULT_EVENING_TIME, DEFAULT_REMINDER_MINUTES
+from app.config import DEFAULT_EVENING_TIME, DEFAULT_MORNING_TIME, DEFAULT_REMINDER_MINUTES
 from app.db.models import UserSettings
 
 
@@ -28,6 +28,19 @@ class SettingsRepository:
             )
         )
         return DEFAULT_REMINDER_MINUTES if minutes is None else minutes
+
+    async def morning_briefing_time(self) -> time | None:
+        """Local time of the morning briefing; None if it is switched off."""
+        row = (
+            await self._session.execute(
+                select(
+                    UserSettings.morning_briefing_enabled, UserSettings.morning_briefing_time
+                ).where(UserSettings.user_id == self._user_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return DEFAULT_MORNING_TIME
+        return row.morning_briefing_time if row.morning_briefing_enabled else None
 
     async def evening_time(self) -> time:
         """Local time of the evening messages."""

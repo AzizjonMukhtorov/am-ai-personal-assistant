@@ -27,7 +27,13 @@ from app.bot.handlers import callbacks, commands, messages
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
-from app.scheduler.jobs import JobContext, configure, schedule_reminders, schedule_user_jobs
+from app.scheduler.jobs import (
+    JobContext,
+    configure,
+    schedule_briefings,
+    schedule_reminders,
+    schedule_user_jobs,
+)
 from app.scheduler.service import create_scheduler
 from app.services.users import get_or_create_user
 from app.web import create_app, ping_database
@@ -114,6 +120,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     async with components.session_factory() as session:
         await get_or_create_user(session, settings.owner_telegram_id, settings.default_timezone)
     await schedule_user_jobs(components.scheduler, components.session_factory)
+    await schedule_briefings(components.scheduler, components.session_factory)
     logger.info("scheduler started", extra={"action": "scheduler"})
 
 

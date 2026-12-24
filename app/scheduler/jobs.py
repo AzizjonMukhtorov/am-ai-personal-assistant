@@ -11,25 +11,27 @@ from dataclasses import dataclass
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
+from aiogram.types import InlineKeyboardMarkup
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
 from app.bot.keyboards import task_card_keyboard, task_list_keyboard
-from app.bot.render import render_task_card, render_task_list
+from app.bot.render import render_day_plan, render_task_card, render_task_list
 from app.db.models import User
 from app.scheduler.service import schedule_daily
 from app.services.assistant import task_view
 from app.services.clock import Clock
 from app.services.dates import user_timezone
-from app.services.lists import deadlines_tomorrow
+from app.services.lists import day_plan, deadlines_tomorrow
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.uow import UnitOfWork
 from app.services.users import get_user, list_users
 
 REMINDERS_JOB_ID = "reminders"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
+MORNING_JOB_PREFIX = "morning_briefing:"
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +77,23 @@ async def schedule_user_jobs(
         )
 
 
+async def schedule_briefings(
+    scheduler: AsyncIOScheduler, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Every user's morning briefing by their settings; a switched off one loses its job."""
+    async with session_factory() as session:
+        users = await list_users(session)
+    for user in users:
+        async with UnitOfWork(session_factory, user.id, origin="scheduler") as uow:
+            at = await uow.settings.morning_briefing_time()
+            timezone = (await user_timezone(uow)).key
+        job_id = f"{MORNING_JOB_PREFIX}{user.id}"
+        if at is not None:
+            schedule_daily(scheduler, job_id, morning_job, at=at, timezone=timezone, args=[user.id])
+        elif scheduler.get_job(job_id) is not None:
+            scheduler.remove_job(job_id)
+
+
 def _configured() -> JobContext:
     if _context is None:
         raise RuntimeError("configure() was not called")
@@ -89,6 +108,51 @@ async def reminders_job() -> None:
 async def deadline_job(user_id: int) -> None:
     context = _configured()
     await send_deadline_eve(context.bot, context.session_factory, user_id)
+
+
+async def morning_job(user_id: int) -> None:
+    context = _configured()
+    await send_morning_briefing(context.bot, context.session_factory, user_id)
+
+
+async def send_morning_briefing(
+    bot: Bot,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: int,
+    *,
+    clock: Clock | None = None,
+) -> None:
+    """Send the plan of the day; a free day is a short message."""
+    async with session_factory() as session:
+        user = await get_user(session, user_id)
+    if user is None:
+        return
+    async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+        plan = await day_plan(uow)
+        if await _send_daily(
+            bot,
+            user,
+            render_day_plan(plan),
+            task_list_keyboard(plan.tasks),
+            action="morning_briefing",
+        ):
+            await uow.commit()
+
+
+async def _send_daily(
+    bot: Bot, user: User, text: str, markup: InlineKeyboardMarkup | None, *, action: str
+) -> bool:
+    """Whether Telegram took the message; a refused one is logged and not repeated."""
+    extra = {"user_id": user.id, "action": action}
+    try:
+        await bot.send_message(
+            chat_id=user.telegram_id, text=text, reply_markup=markup, parse_mode=ParseMode.HTML
+        )
+    except TelegramAPIError as exc:
+        logger.warning("daily message not sent: %s", type(exc).__name__, extra=extra)
+        return False
+    logger.info("daily message sent", extra=extra)
+    return True
 
 
 async def send_deadline_eve(
@@ -107,22 +171,14 @@ async def send_deadline_eve(
         found = await deadlines_tomorrow(uow)
         if not found.tasks:
             return
-        try:
-            await bot.send_message(
-                chat_id=user.telegram_id,
-                text=f"{texts.DEADLINE_EVE}\n{render_task_list(found)}",
-                reply_markup=task_list_keyboard(found.tasks, due_tomorrow=True),
-                parse_mode=ParseMode.HTML,
-            )
-        except TelegramAPIError as exc:
-            logger.warning(
-                "deadline message not sent: %s",
-                type(exc).__name__,
-                extra={"user_id": user_id, "action": "deadline_eve"},
-            )
-            return
-        await uow.commit()
-    logger.info("deadline message sent", extra={"user_id": user_id, "action": "deadline_eve"})
+        if await _send_daily(
+            bot,
+            user,
+            f"{texts.DEADLINE_EVE}\n{render_task_list(found)}",
+            task_list_keyboard(found.tasks, due_tomorrow=True),
+            action="deadline_eve",
+        ):
+            await uow.commit()
 
 
 async def send_due_reminders(

@@ -28,6 +28,8 @@ class TaskFilter:
     kind: TaskKind | None = None
     # Leave out tasks the owner asked to be reminded of.
     without_explicit_reminders: bool = False
+    # Highest priority first, then by due date; without keywords only.
+    by_priority: bool = False
 
 
 def _title_matches(tsquery: ColumnElement[Any]) -> ColumnElement[bool]:
@@ -183,6 +185,8 @@ class TaskRepository:
                 Task.id.desc(),
             )
         else:
+            if criteria.by_priority:  # the enum is declared from high to low
+                query = query.order_by(Task.priority)
             query = query.order_by(Task.due_at.asc().nulls_last(), Task.id)
         return list(await self._session.scalars(query.limit(limit)))
 

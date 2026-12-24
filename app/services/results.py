@@ -49,3 +49,18 @@ class TaskList(BaseModel):
     timezone: str
     # The filters match more tasks than the list holds.
     has_more: bool = False
+
+
+class DayPlan(BaseModel):
+    """Open tasks of the morning briefing, group by group in the order they are shown."""
+
+    overdue: list[TaskBrief]
+    today: list[TaskBrief]
+    meetings: list[TaskBrief]
+    timezone: str
+    # More tasks belong here than are shown.
+    has_more: bool = False
+
+    @property
+    def tasks(self) -> list[TaskBrief]:
+        return [*self.overdue, *self.today, *self.meetings]
