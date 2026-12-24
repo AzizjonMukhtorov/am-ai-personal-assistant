@@ -56,7 +56,8 @@ def main() -> None:
         f"{main_checkout}/.claude/agents/tester.md и действовать по нему; функции {features}; "
         f"в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
         f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен — "
-        "запусти субагента tester с тем же заданием."
+        "запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, передай его "
+        "исправителю (AGENTS.md, «Исправление находок»)."
     )
     print(
         json.dumps(

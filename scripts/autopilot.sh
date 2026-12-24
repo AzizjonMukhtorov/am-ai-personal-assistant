@@ -17,8 +17,9 @@ MAX=${MAX:-3}
 STATE=.autopilot
 LOGS=$STATE/logs
 REVIEWS=$STATE/reviews
+FIXES=$STATE/fixes
 QUESTION=$STATE/QUESTION
-mkdir -p "$LOGS" "$REVIEWS"
+mkdir -p "$LOGS" "$REVIEWS" "$FIXES"
 # The review hook stays silent: this script runs the tester itself.
 export AM_AUTOPILOT=1
 
@@ -185,16 +186,42 @@ $choice
 }
 
 # Reviews a finished feature in a fresh session and prints the report.
+# Leaves the report path in REPORT, empty if the review failed.
 review_feature() {
   local f=$1 report
+  REPORT=""
   report=$REVIEWS/$f-$(date +%Y%m%d-%H%M%S).md
   say "${c_bold}=== $f: ревью в новой сессии ===${c_off}"
   if claude -p "Проверь функцию $f, коммит $(git rev-parse HEAD). Ты в основной папке проекта, интерпретатор — .venv/bin/python." \
       --agent tester --allowedTools "${REVIEW_TOOLS[@]}" </dev/null >"$report"; then
     cat "$report"
     say "${c_dim}Отчёт: $report${c_off}"
+    REPORT=$report
   else
     say "${c_red}Ревью $f не удалось. Вывод: $report${c_off}"
+  fi
+}
+
+# Gives the tester's report to the fixer. Stops the autopilot if the fixer
+# leaves uncommitted changes or red tests: the next feature needs a clean base.
+fix_feature() {
+  local f=$1 review=$2 report
+  if ! grep -qiE '\[(критично|важно|мелочь)\]|требования без теста|не принято' "$review"; then
+    say "${c_green}Находок нет, исправлять нечего.${c_off}"
+    return 0
+  fi
+  report=$FIXES/$f-$(date +%Y%m%d-%H%M%S).md
+  say "${c_bold}=== $f: исправление находок в новой сессии ===${c_off}"
+  if claude -p "Исправь находки тестировщика по $f. Его отчёт: $review. Ты в основной папке проекта." \
+      --agent fixer --allowedTools "${ALLOWED_TOOLS[@]}" </dev/null >"$report"; then
+    cat "$report"
+    say "${c_dim}Отчёт: $report${c_off}"
+  else
+    say "${c_red}Исправление $f не удалось. Вывод: $report${c_off}"
+  fi
+  if [ -n "$(git status --porcelain --untracked-files=no)" ] || ! "$PYTEST" -q >/dev/null 2>&1; then
+    say "${c_red}После исправлений остались незакоммиченные изменения или pytest красный. Автопилот остановлен.${c_off}"
+    exit 1
   fi
 }
 
@@ -220,6 +247,7 @@ for _ in $(seq 1 "$MAX"); do
   fi
   do_feature "$f"
   review_feature "$f"
+  if [ -n "$REPORT" ]; then fix_feature "$f" "$REPORT"; fi
   if [ -n "${ONLY:-}" ]; then break; fi
 done
 
