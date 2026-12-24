@@ -1,0 +1,85 @@
+# Phrases where the owner changes their mind; same format as phrases.yaml.
+# Run against the real model: pytest -m live -s tests/test_corrections.py
+# 2026-03-06 is a Friday.
+
+timezone: Asia/Dushanbe
+
+cases:
+  - id: reminder_time_corrected
+    now: 2026-03-06T08:30
+    text: добавь напоминание в 10 проверить домашнее задание, нет, передумал, в 12
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: домашн}
+          due: "2026-03-06T12:00"
+
+  - id: meeting_time_corrected
+    now: 2026-03-06T08:30
+    text: завтра в 10 созвон с Алишером, хотя нет, давай в 12
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: Алишер}
+          due: "2026-03-07T12:00"
+
+  - id: day_corrected
+    now: 2026-03-06T08:30
+    text: завтра оплатить интернет, ой, не завтра, а в понедельник
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: интернет}
+          due: "2026-03-09"
+
+  - id: spoken_without_a_cue
+    now: 2026-03-06T08:30
+    text: отчёт нужно до 10 сегодня до 12 сегодня закончить
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: отчёт}
+          due: "2026-03-06T12:00"
+
+  - id: reminder_in_minutes
+    now: 2026-03-06T08:30
+    text: напомни через 5 минут проверить домашнее задание
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: домашн}
+          due: "2026-03-06T08:35"
+
+  # Two different things are not a correction.
+  - id: two_times_two_tasks
+    now: 2026-03-06T08:30
+    text: в 10 позвонить маме, в 12 забрать посылку
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: мам}
+          due: "2026-03-06T10:00"
+      - tool: create_task
+        args:
+          title: {contains: посылк}
+          due: "2026-03-06T12:00"
+
+  # Said after task #4 was created, see `tests/test_corrections.py`.
+  - id: next_message_corrects
+    now: 2026-03-06T08:30
+    text: нет, передумал, лучше в 12
+    expect:
+      - tool: update_task
+        args:
+          task_ref: {id: 4}
+          changes: {due: "2026-03-06T12:00"}
+
+  # The bot asked for the due date of task #4.
+  - id: due_answer_corrected
+    now: 2026-03-06T08:30
+    text: нужно до 10 сегодня, нет, до 12 сегодня закончить
+    expect:
+      - tool: update_task
+        args:
+          task_ref: {id: 4}
+          changes: {due: "2026-03-06T12:00"}
