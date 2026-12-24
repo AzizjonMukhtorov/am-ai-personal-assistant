@@ -6,12 +6,19 @@ moving or closing a task changes only that table.
 """
 
 import logging
+from asyncio import sleep
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import (
+    TelegramAPIError,
+    TelegramNetworkError,
+    TelegramRetryAfter,
+    TelegramServerError,
+)
 from aiogram.types import InlineKeyboardMarkup
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -23,7 +30,7 @@ from app.bot.render import render_day_plan, render_task_card, render_task_list
 from app.db.models import User
 from app.scheduler.service import MISFIRE_GRACE_SECONDS, schedule_daily
 from app.services.assistant import task_view
-from app.services.clock import Clock
+from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, deadlines_after
 from app.services.reminders.service import due_reminders, take_reminder
@@ -33,6 +40,9 @@ from app.services.users import get_user, list_users
 REMINDERS_JOB_ID = "reminders"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
 MORNING_JOB_PREFIX = "morning_briefing:"
+# A daily message Telegram could not take is tried again this often, for this long.
+RETRY_EVERY = timedelta(minutes=1)
+RETRY_FOR = timedelta(hours=1)
 
 logger = logging.getLogger(__name__)
 
@@ -124,36 +134,67 @@ async def send_morning_briefing(
     clock: Clock | None = None,
 ) -> None:
     """Send the plan of the day; a free day is a short message."""
+    clock = clock or SystemClock()
     async with session_factory() as session:
         user = await get_user(session, user_id)
     if user is None:
         return
-    async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        plan = await day_plan(uow)
-        if await _send_daily(
-            bot,
-            user,
-            render_day_plan(plan),
-            task_list_keyboard(plan.tasks),
-            action="morning_briefing",
-        ):
+
+    async def send() -> None:
+        async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+            plan = await day_plan(uow)
+            await _send_message(
+                bot,
+                user,
+                render_day_plan(plan),
+                task_list_keyboard(plan.tasks),
+                action="morning_briefing",
+            )
             await uow.commit()
+
+    await _send_daily(send, clock, user_id=user_id, action="morning_briefing")
 
 
 async def _send_daily(
+    send: Callable[[], Awaitable[None]], clock: Clock, *, user_id: int, action: str
+) -> None:
+    """Run `send`, and again while Telegram is out of reach; a refusal is only logged.
+
+    `send` opens its own transaction: each attempt reads the tasks anew, and none is held
+    open during the wait.
+    """
+    give_up_at = clock.now() + RETRY_FOR
+    while True:
+        try:
+            return await send()
+        except TelegramAPIError as exc:
+            logger.warning(
+                "daily message not sent: %s",
+                type(exc).__name__,
+                extra={"user_id": user_id, "action": action},
+            )
+            pause = _retry_pause(exc)
+            if pause is None or clock.now() + pause > give_up_at:
+                return
+        await sleep(pause.total_seconds())
+
+
+def _retry_pause(error: TelegramAPIError) -> timedelta | None:
+    """How long to wait before the next attempt; None if it would fail the same way."""
+    if isinstance(error, TelegramRetryAfter):
+        return max(RETRY_EVERY, timedelta(seconds=error.retry_after))
+    if isinstance(error, TelegramNetworkError | TelegramServerError):
+        return RETRY_EVERY
+    return None
+
+
+async def _send_message(
     bot: Bot, user: User, text: str, markup: InlineKeyboardMarkup | None, *, action: str
-) -> bool:
-    """Whether Telegram took the message; a refused one is logged and not repeated."""
-    extra = {"user_id": user.id, "action": action}
-    try:
-        await bot.send_message(
-            chat_id=user.telegram_id, text=text, reply_markup=markup, parse_mode=ParseMode.HTML
-        )
-    except TelegramAPIError as exc:
-        logger.warning("daily message not sent: %s", type(exc).__name__, extra=extra)
-        return False
-    logger.info("daily message sent", extra=extra)
-    return True
+) -> None:
+    await bot.send_message(
+        chat_id=user.telegram_id, text=text, reply_markup=markup, parse_mode=ParseMode.HTML
+    )
+    logger.info("daily message sent", extra={"user_id": user.id, "action": action})
 
 
 async def send_deadline_eve(
@@ -167,26 +208,31 @@ async def send_deadline_eve(
 
     A run delayed past midnight still names the day after the evening it was planned for.
     """
+    clock = clock or SystemClock()
     async with session_factory() as session:
         user = await get_user(session, user_id)
     if user is None:
         return
     async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        today = uow.clock.now().astimezone(await user_timezone(uow)).date()
-        evening = await _planned_evening(uow)
-        found = await deadlines_after(uow, evening)
-        if not found.tasks:
-            return
-        in_time = evening == today
-        title = texts.DEADLINE_EVE if in_time else texts.DEADLINE_TODAY
-        if await _send_daily(
-            bot,
-            user,
-            f"{title}\n{render_task_list(found)}",
-            task_list_keyboard(found.tasks, due_tomorrow=in_time),
-            action="deadline_eve",
-        ):
+        evening = await _planned_evening(uow)  # once: retries may end long after midnight
+
+    async def send() -> None:
+        async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+            found = await deadlines_after(uow, evening)
+            if not found.tasks:
+                return
+            in_time = evening == uow.clock.now().astimezone(await user_timezone(uow)).date()
+            title = texts.DEADLINE_EVE if in_time else texts.DEADLINE_TODAY
+            await _send_message(
+                bot,
+                user,
+                f"{title}\n{render_task_list(found)}",
+                task_list_keyboard(found.tasks, due_tomorrow=in_time),
+                action="deadline_eve",
+            )
             await uow.commit()
+
+    await _send_daily(send, clock, user_id=user_id, action="deadline_eve")
 
 
 async def _planned_evening(uow: UnitOfWork) -> date:
