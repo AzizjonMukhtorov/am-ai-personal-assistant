@@ -34,7 +34,7 @@ class ReminderRepository:
         )
         return list(await self._session.scalars(query.order_by(Reminder.remind_at, Reminder.id)))
 
-    async def replaces_default(self, task_id: int, now: datetime, *, waiting_only: bool) -> bool:
+    async def replaces_default(self, task_id: int, now: datetime) -> bool:
         """Whether a reminder the owner asked for stands in place of the one by the rule."""
         found = await self._session.scalar(
             select(Reminder.id)
@@ -42,14 +42,27 @@ class ReminderRepository:
                 Reminder.user_id == self._user_id,
                 Reminder.task_id == task_id,
                 in_force(now),
-                *([waiting(now)] if waiting_only else []),
+            )
+            .limit(1)
+        )
+        return found is not None
+
+    async def has_default(self, task_id: int) -> bool:
+        """Whether the task has an unsent reminder made by the rules."""
+        found = await self._session.scalar(
+            select(Reminder.id)
+            .where(
+                Reminder.user_id == self._user_id,
+                Reminder.task_id == task_id,
+                Reminder.is_explicit.is_(False),
+                Reminder.sent_at.is_(None),
             )
             .limit(1)
         )
         return found is not None
 
     async def delete_default(self, task_id: int) -> None:
-        """Drop the task's unsent reminder made by the rule."""
+        """Drop the task's unsent reminders made by the rules."""
         await self._session.execute(
             delete(Reminder).where(
                 Reminder.user_id == self._user_id,

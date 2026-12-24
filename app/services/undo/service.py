@@ -51,7 +51,7 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
     task.updated_at = now
     log.undone_at = now
     await uow.record("undo", task, before=current)
-    await move_reminders(uow, task, old_due, old_has_time)
+    await move_reminders(uow, task, old_due, old_has_time, undoing=True)
     if _was_completion(log):
         await _drop_next_instance(uow, task)
     return Result(ok=True, message="Действие отменено", entity_ids=[task.id])

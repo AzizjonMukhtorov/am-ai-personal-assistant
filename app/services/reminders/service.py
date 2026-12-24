@@ -10,7 +10,7 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.db.models import Task
+from app.db.models import Task, TaskKind
 from app.services.dates import on_day, user_timezone
 from app.services.uow import UnitOfWork
 
@@ -25,25 +25,37 @@ async def plan_reminders(uow: UnitOfWork, task: Task, explicit: Sequence[datetim
 
 
 async def move_reminders(
-    uow: UnitOfWork, task: Task, old_due: datetime | None, old_has_time: bool
+    uow: UnitOfWork,
+    task: Task,
+    old_due: datetime | None,
+    old_has_time: bool,
+    *,
+    undoing: bool = False,
 ) -> None:
     """Make the reminders follow the task's new due date.
 
     One already sent moves too: it is sent again if its new moment is ahead. One that ends up
-    in the past gives way to the default reminder.
+    in the past gives way to the default reminder. A date set after a cleared one says nothing
+    about the owner's reminder: it stays where it is, with the default ones beside it. Undoing
+    the clearing just returns the old date.
     """
     if (task.due_at, task.due_has_time) == (old_due, old_has_time):
         return
     zone = await user_timezone(uow)
+    now = uow.clock.now()
+    beside = (old_due is None and not undoing) or (
+        await uow.reminders.has_default(task.id)
+        and await uow.reminders.replaces_default(task.id, now)
+    )
     for reminder in await uow.reminders.explicit(task.id):
         reminder.remind_at = _moved(reminder.remind_at, old_due, old_has_time, task, zone)
     await uow.reminders.delete_default(task.id)
     await uow.session.flush()
-    # Without an old date a sent reminder could not be moved and says nothing about the new one.
-    if not await uow.reminders.replaces_default(
-        task.id, uow.clock.now(), waiting_only=old_due is None
-    ):
+    if not await uow.reminders.replaces_default(task.id, now):
         await _add_default(uow, task)
+    elif beside:
+        await _add_default(uow, task)
+        await _add_evening(uow, task, zone)
     await uow.session.flush()
 
 
@@ -85,6 +97,16 @@ async def _add_default(uow: UnitOfWork, task: Task) -> None:
     moment = task.due_at - timedelta(minutes=await uow.settings.default_reminder_minutes())
     # Too late to remind in advance: remind at the time itself.
     uow.reminders.add(task.id, moment if moment > now else task.due_at, is_explicit=False)
+
+
+async def _add_evening(uow: UnitOfWork, task: Task, zone: ZoneInfo) -> None:
+    """Remind on the evening before: the common evening message skips the task."""
+    if task.due_at is None or task.kind != TaskKind.TASK:
+        return
+    eve = task.due_at.astimezone(zone).date() - timedelta(days=1)
+    moment = datetime.combine(eve, await uow.settings.evening_time(), tzinfo=zone)
+    if moment > uow.clock.now():
+        uow.reminders.add(task.id, moment, is_explicit=False)
 
 
 def _moved(
