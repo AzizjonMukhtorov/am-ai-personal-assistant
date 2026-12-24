@@ -53,6 +53,8 @@ select = ["E", "W", "F", "I", "UP", "B", "BLE", "SIM", "RUF"]
 "app/ai/prompts.py" = ["RUF001"]
 "app/bot/texts.py" = ["RUF001"]
 "app/bot/render.py" = ["RUF001", "RUF002"]
+# Russian instruction for the working session.
+".claude/hooks/plan_review.py" = ["RUF001"]
 # Assertions on Russian button labels and replies.
 "tests/test_recurrence.py" = ["RUF001"]
 "tests/test_card_buttons.py" = ["RUF001"]

@@ -16,8 +16,11 @@ cd "$(dirname "$0")/.."
 MAX=${MAX:-3}
 STATE=.autopilot
 LOGS=$STATE/logs
+REVIEWS=$STATE/reviews
 QUESTION=$STATE/QUESTION
-mkdir -p "$LOGS"
+mkdir -p "$LOGS" "$REVIEWS"
+# The review hook stays silent: this script runs the tester itself.
+export AM_AUTOPILOT=1
 
 if [ -x .venv/bin/pytest ]; then
   PYTEST=.venv/bin/pytest
@@ -34,6 +37,16 @@ ALLOWED_TOOLS=(
   "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
   "Bash(git add:*)" "Bash(git commit:*)" "Bash(git push:*)"
   "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)" "Bash(mkdir:*)"
+)
+
+# The tester only reads, runs the checks and writes probes to a temporary folder.
+REVIEW_TOOLS=(
+  Read Glob Grep "Write(//tmp/**)"
+  "Bash(env -u TEST_DATABASE_URL .venv/bin/python -m pytest:*)"
+  "Bash(.venv/bin/python -m ruff check:*)" "Bash(.venv/bin/python -m ruff format --check:*)"
+  "Bash(.venv/bin/python -m mypy:*)"
+  "Bash(git status:*)" "Bash(git diff:*)" "Bash(git log:*)" "Bash(git show:*)"
+  "Bash(ls:*)" "Bash(cat:*)" "Bash(grep:*)"
 )
 
 c_bold=$'\e[1m'; c_yellow=$'\e[33m'; c_red=$'\e[31m'; c_green=$'\e[32m'; c_dim=$'\e[2m'; c_off=$'\e[0m'
@@ -171,6 +184,20 @@ $choice
   done
 }
 
+# Reviews a finished feature in a fresh session and prints the report.
+review_feature() {
+  local f=$1 report
+  report=$REVIEWS/$f-$(date +%Y%m%d-%H%M%S).md
+  say "${c_bold}=== $f: ревью в новой сессии ===${c_off}"
+  if claude -p "Проверь функцию $f, коммит $(git rev-parse HEAD). Ты в основной папке проекта, интерпретатор — .venv/bin/python." \
+      --agent tester --allowedTools "${REVIEW_TOOLS[@]}" </dev/null >"$report"; then
+    cat "$report"
+    say "${c_dim}Отчёт: $report${c_off}"
+  else
+    say "${c_red}Ревью $f не удалось. Вывод: $report${c_off}"
+  fi
+}
+
 command -v claude >/dev/null || { say "Не найден claude CLI"; exit 1; }
 command -v jq >/dev/null || { say "Не найден jq"; exit 1; }
 
@@ -192,6 +219,7 @@ for _ in $(seq 1 "$MAX"); do
     exit 0
   fi
   do_feature "$f"
+  review_feature "$f"
   if [ -n "${ONLY:-}" ]; then break; fi
 done
 
