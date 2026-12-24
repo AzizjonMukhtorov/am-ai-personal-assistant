@@ -1,5 +1,6 @@
-"""A message that names a time is almost always about a task: a reply without a tool call
-is asked for once more, so the task is not lost. Small talk costs no second request.
+"""A message that names a clock time or a reminder is almost surely about a task: a reply
+without a tool call is asked for once more, so the task is not lost. Small talk and a day
+alone cost no second request.
 """
 
 import pytest
@@ -24,8 +25,8 @@ Factory = async_sessionmaker[AsyncSession]
     [
         "добавь напоминание в 10 проверить домашнее задание, нет, передумал, в 12",
         "Напомни проверить домашнее задание",
-        "проверить домашнее задание завтра",
-        "в пятницу проверить домашнее задание",
+        "проверить домашнее задание завтра до 9",
+        "передумал, проверить домашнее задание в пятницу",
         "лучше в 12:30",
     ],
 )
@@ -52,7 +53,7 @@ async def test_second_plain_answer_is_shown(
     ai = ScriptedAI(first, said("Какое дело записать?"))
     harness = Harness(session_factory, ai)
 
-    await harness.say("завтра")
+    await harness.say("завтра в 9")
 
     assert [message.text for message in harness.sent()] == ["Какое дело записать?"]
 
@@ -63,12 +64,12 @@ async def test_first_answer_stays_if_the_model_is_gone(
     ai = ScriptedAI(said("Какое дело записать?"), AIReply(ok=False, error="модель недоступна"))
     harness = Harness(session_factory, ai)
 
-    await harness.say("завтра")
+    await harness.say("завтра в 9")
 
     assert [message.text for message in harness.sent()] == ["Какое дело записать?"]
 
 
-@pytest.mark.parametrize("text", ["как дела?", "спасибо!", "что ты умеешь?"])
+@pytest.mark.parametrize("text", ["как дела?", "спасибо!", "что ты умеешь?", "до завтра!"])
 async def test_small_talk_is_asked_once(
     session_factory: Factory,  # noqa: F811
     text: str,
