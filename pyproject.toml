@@ -56,6 +56,7 @@ select = ["E", "W", "F", "I", "UP", "B", "BLE", "SIM", "RUF"]
 # Russian instruction for the working session.
 ".claude/hooks/plan_review.py" = ["RUF001"]
 # Assertions on Russian button labels and replies.
+"tests/test_review_chain_hook.py" = ["RUF001"]
 "tests/test_recurrence.py" = ["RUF001"]
 "tests/test_card_buttons.py" = ["RUF001"]
 "tests/test_commands.py" = ["RUF001"]
