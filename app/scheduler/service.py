@@ -43,10 +43,22 @@ def schedule_daily(
     timezone: str,
     args: Sequence[Any] = (),
 ) -> None:
-    """Run the function every day at the local time; the job with this ID is replaced."""
+    """Run the function every day at the local time; the job with this ID is replaced.
+
+    A job that would stay the same is left alone: replacing it at a restart would lose a
+    run missed while the bot was off.
+    """
+    trigger = CronTrigger(hour=at.hour, minute=at.minute, timezone=ZoneInfo(timezone))
+    stored = scheduler.get_job(job_id)
+    if (
+        stored is not None
+        and (stored.func, stored.args) == (function, tuple(args))
+        and (str(stored.trigger), str(stored.trigger.timezone)) == (str(trigger), timezone)
+    ):
+        return
     scheduler.add_job(
         function,
-        CronTrigger(hour=at.hour, minute=at.minute, timezone=ZoneInfo(timezone)),
+        trigger,
         args=list(args),
         id=job_id,
         replace_existing=True,

@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Task, TaskKind, TaskProject, TaskStatus
+from app.db.models import Reminder, Task, TaskKind, TaskProject, TaskStatus
 
 OPEN_STATUSES = (TaskStatus.TODO, TaskStatus.IN_PROGRESS)
 
@@ -26,6 +26,8 @@ class TaskFilter:
     category_ids: Sequence[int] = ()
     keywords: str | None = None
     kind: TaskKind | None = None
+    # Leave out tasks the owner asked to be reminded of.
+    without_explicit_reminders: bool = False
 
 
 def _title_matches(tsquery: ColumnElement[Any]) -> ColumnElement[bool]:
@@ -168,6 +170,11 @@ class TaskRepository:
             query = query.where(Task.category_id.in_(criteria.category_ids))
         if criteria.kind is not None:
             query = query.where(Task.kind == criteria.kind)
+        if criteria.without_explicit_reminders:
+            reminded = select(Reminder.task_id).where(
+                Reminder.user_id == self._user_id, Reminder.is_explicit
+            )
+            query = query.where(Task.id.not_in(reminded))
         if criteria.keywords is not None:
             tsquery = func.plainto_tsquery("russian", criteria.keywords)
             query = query.where(Task.search_vector.bool_op("@@")(tsquery)).order_by(

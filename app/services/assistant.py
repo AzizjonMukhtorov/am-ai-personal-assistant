@@ -263,7 +263,7 @@ async def _ambiguous(
         {"tool": call.name, "arguments": arguments, "candidates": [t.id for t in matches]},
         summary=f"Какую задачу: «{query}»?",
     )
-    candidates = [_brief(uow, task) for task in matches]
+    candidates = [task_brief(uow, task) for task in matches]
     return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
 
 
@@ -272,13 +272,13 @@ async def find_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> TaskList:
     limit = min(args.limit, TASK_LIST_LIMIT)
     found = await search_tasks(uow, args.model_copy(update={"limit": limit + 1}))
     return TaskList(
-        tasks=[_brief(uow, task) for task in found[:limit]],
+        tasks=[task_brief(uow, task) for task in found[:limit]],
         timezone=(await user_timezone(uow)).key,
         has_more=len(found) > limit,
     )
 
 
-def _brief(uow: UnitOfWork, task: Task) -> TaskBrief:
+def task_brief(uow: UnitOfWork, task: Task) -> TaskBrief:
     return TaskBrief(
         id=task.id,
         title=task.title,

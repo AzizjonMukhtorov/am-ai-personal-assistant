@@ -5,6 +5,7 @@ logs or reprs. See docs/SETUP.md for the variable list.
 """
 
 import re
+from datetime import time
 from functools import lru_cache
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,6 +62,9 @@ SEARCH_LIMIT = 20
 
 # Most tasks shown in one list: with their buttons they fit one Telegram message.
 TASK_LIST_LIMIT = 20
+
+# Local time of the evening messages, for a user without settings.
+DEFAULT_EVENING_TIME = time(20, 0)
 
 # Minutes before a task with a time, for a user without settings.
 DEFAULT_REMINDER_MINUTES = 30

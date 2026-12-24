@@ -27,8 +27,9 @@ from app.bot.handlers import callbacks, commands, messages
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
-from app.scheduler.jobs import JobContext, configure, schedule_reminders
+from app.scheduler.jobs import JobContext, configure, schedule_reminders, schedule_user_jobs
 from app.scheduler.service import create_scheduler
+from app.services.users import get_or_create_user
 from app.web import create_app, ping_database
 
 Mode = Literal["polling", "webhook"]
@@ -100,7 +101,7 @@ def build(settings: Settings) -> Components:
     )
 
 
-def start_scheduler(components: Components) -> None:
+async def start_scheduler(components: Components, settings: Settings) -> None:
     """Start the stored jobs and make sure the permanent ones are there."""
     if components.scheduler is None:
         return
@@ -109,6 +110,10 @@ def start_scheduler(components: Components) -> None:
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
     components.scheduler.start()
     schedule_reminders(components.scheduler)
+    # On an empty database the owner is not there yet, and the daily jobs are per user.
+    async with components.session_factory() as session:
+        await get_or_create_user(session, settings.owner_telegram_id, settings.default_timezone)
+    await schedule_user_jobs(components.scheduler, components.session_factory)
     logger.info("scheduler started", extra={"action": "scheduler"})
 
 
@@ -155,7 +160,7 @@ async def run(mode: Mode, settings: Settings) -> None:
     components = build(settings)
     try:
         await set_command_menu(components.bot)
-        start_scheduler(components)
+        await start_scheduler(components, settings)
         if mode == "polling":
             await run_polling(components)
         else:

@@ -1,9 +1,11 @@
 """User settings queries, always limited to one user."""
 
+from datetime import time
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import DEFAULT_REMINDER_MINUTES
+from app.config import DEFAULT_EVENING_TIME, DEFAULT_REMINDER_MINUTES
 from app.db.models import UserSettings
 
 
@@ -26,3 +28,10 @@ class SettingsRepository:
             )
         )
         return DEFAULT_REMINDER_MINUTES if minutes is None else minutes
+
+    async def evening_time(self) -> time:
+        """Local time of the evening messages."""
+        at = await self._session.scalar(
+            select(UserSettings.evening_briefing_time).where(UserSettings.user_id == self._user_id)
+        )
+        return at or DEFAULT_EVENING_TIME

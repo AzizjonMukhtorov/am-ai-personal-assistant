@@ -242,15 +242,22 @@ def task_pick_keyboard(pending_id: UUID, candidates: Sequence[TaskBrief]) -> Inl
     )
 
 
-def task_list_keyboard(tasks: Sequence[TaskBrief]) -> InlineKeyboardMarkup | None:
-    """Buttons «done» and «to tomorrow» per open task, with its number in the list."""
+def task_list_keyboard(
+    tasks: Sequence[TaskBrief], *, due_tomorrow: bool = False
+) -> InlineKeyboardMarkup | None:
+    """Buttons «done» and «to tomorrow» per open task, with its number in the list.
+
+    Tasks already due tomorrow get a choice of the date instead.
+    """
+    label = texts.BUTTON_OTHER_DATE if due_tomorrow else texts.BUTTON_TOMORROW
+    action = "pick" if due_tomorrow else "tomorrow"
     rows = [
         [
             InlineKeyboardButton(
                 text=f"{number}. {texts.BUTTON_DONE}", callback_data=f"done:{task.id}"
             ),
             InlineKeyboardButton(
-                text=f"{number}. {texts.BUTTON_TOMORROW}", callback_data=f"move:{task.id}:tomorrow"
+                text=f"{number}. {label}", callback_data=f"move:{task.id}:{action}"
             ),
         ]
         for number, task in enumerate(tasks, start=1)
