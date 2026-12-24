@@ -69,8 +69,9 @@ async def deadlines_after(uow: UnitOfWork, evening: date) -> TaskList:
 async def day_plan(uow: UnitOfWork) -> DayPlan:
     """The user's local day: overdue tasks, today's deadlines and meetings, if any remembered.
 
-    Overdue is what was due before today. Tasks go by priority, meetings by time. When there
-    are more than TASK_LIST_LIMIT, today's are kept and overdue ones take the room left.
+    Overdue is what was due before today, except meetings: a past one can no longer be held
+    and stays only in the overdue list. Tasks go by priority, meetings by time. When there are
+    more than TASK_LIST_LIMIT, today's are kept and overdue ones take the room left.
     """
     zone = await user_timezone(uow)
     today = uow.clock.now().astimezone(zone).date()
@@ -100,7 +101,9 @@ async def day_plan(uow: UnitOfWork) -> DayPlan:
             by_priority=True,
         )
     )
-    overdue = await take(TaskFilter(due_before=start, statuses=OPEN_STATUSES, by_priority=True))
+    overdue = await take(
+        TaskFilter(due_before=start, statuses=OPEN_STATUSES, kind=TaskKind.TASK, by_priority=True)
+    )
     plan = DayPlan(
         overdue=overdue,
         today=due_today,
