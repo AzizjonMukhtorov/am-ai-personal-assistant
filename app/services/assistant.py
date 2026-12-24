@@ -233,14 +233,19 @@ def _outcome(parsed: ParsedCall, result: Result | PendingAction) -> CallOutcome:
 
 
 async def _match_tasks(uow: UnitOfWork, tool: str, ref: TaskRef) -> list[Task]:
-    """Tasks matching the text reference, best first; `complete_task` sees open ones only."""
+    """Tasks matching the text reference, best first; `complete_task` sees open ones only.
+
+    Descriptions count only if no title matches: tasks of one voice message share its
+    whole transcript there, so each of them would match words of the others.
+    """
     assert ref.query is not None  # parse_call: exactly one of id and query
-    found = await search_text(uow, ref.query, limit=SEARCH_LIMIT)
-    if tool == "complete_task":
-        found = [task for task in found if task.status in OPEN_STATUSES]
-    if not found:
-        raise NoMatch("task_ref.query")
-    return found[:TASK_PICK_LIMIT]
+    for title_only in (True, False):
+        found = await search_text(uow, ref.query, limit=SEARCH_LIMIT, title_only=title_only)
+        if tool == "complete_task":
+            found = [task for task in found if task.status in OPEN_STATUSES]
+        if found:
+            return found[:TASK_PICK_LIMIT]
+    raise NoMatch("task_ref.query")
 
 
 async def _ambiguous(

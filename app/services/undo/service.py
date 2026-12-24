@@ -1,10 +1,14 @@
-"""Undo of logged actions: restore the "before" snapshot. The entry point commits."""
+"""Undo of logged actions: put back what the action changed. The entry point commits.
+
+Only the columns and project links that differ between the action's `before` and `after`
+are restored, so later changes of other fields stay (ADR-013).
+"""
 
 from datetime import date, datetime, time
 from enum import Enum
 from typing import Any
 
-from app.db.models import ActionLog, Task, TaskStatus
+from app.db.models import ActionLog, Task, TaskKind, TaskStatus
 from app.services.errors import InvalidInput, NotFound
 from app.services.results import Result
 from app.services.tasks.repository import OPEN_STATUSES
@@ -14,6 +18,8 @@ from app.services.uow import SNAPSHOT_SKIP, UnitOfWork
 LOG_ID_MAX = 2**63 - 1
 # Never restored: identity, owner and the bot's own due question marks (ADR-020).
 KEEP_COLUMNS = {"id", "user_id", "due_asked_at", "due_question_closed_at"}
+# Columns that make sense only together: if one is restored, all are.
+LINKED_COLUMNS = ({"due_at", "due_has_time"}, {"status", "completed_at"})
 
 
 async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
@@ -39,7 +45,7 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
         # The action created the task: undo archives it.
         task.archived_at = now
     else:
-        await _restore(uow, task, log.before)
+        await _restore(uow, task, log.before, log.after or {})
     task.updated_at = now
     log.undone_at = now
     await uow.record("undo", task, before=current)
@@ -63,15 +69,28 @@ async def _drop_next_instance(uow: UnitOfWork, task: Task) -> None:
     await uow.record("undo", following, before=before)
 
 
-async def _restore(uow: UnitOfWork, task: Task, before: dict[str, Any]) -> None:
+async def _restore(
+    uow: UnitOfWork, task: Task, before: dict[str, Any], after: dict[str, Any]
+) -> None:
+    """Restore what the action changed; InvalidInput if later changes do not allow it."""
+    changed = {name for name, value in before.items() if name not in after or after[name] != value}
+    for linked in LINKED_COLUMNS:
+        if changed & linked:
+            changed |= linked & before.keys()
+    current_projects = await uow.tasks.project_ids(task.id)
+
     columns = Task.__mapper__.columns
-    for name, value in before.items():
-        if name in KEEP_COLUMNS or name in SNAPSHOT_SKIP or name not in columns:
-            continue
-        setattr(task, name, _from_json(columns[name].type.python_type, value))
-    project_ids = before.get("project_ids")
-    if project_ids is not None:
-        await uow.tasks.replace_projects(task, list(project_ids))
+    for name in changed - KEEP_COLUMNS - SNAPSHOT_SKIP:
+        if name in columns:
+            setattr(task, name, _from_json(columns[name].type.python_type, before[name]))
+    # Checked before the next query: it would send the task to the database.
+    if task.kind == TaskKind.MEETING and not task.due_has_time:
+        raise InvalidInput("a meeting needs a date and time")
+
+    if "project_ids" in changed:
+        old, new = set(before["project_ids"] or ()), set(after.get("project_ids") or ())
+        wanted = (set(current_projects) - (new - old)) | (old - new)
+        await uow.tasks.replace_projects(task, sorted(wanted))
 
 
 def _from_json(python_type: type, value: Any) -> Any:

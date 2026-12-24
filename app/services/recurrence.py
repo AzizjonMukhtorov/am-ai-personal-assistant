@@ -8,7 +8,7 @@ from its own due date, so it would never run out.
 
 import re
 from collections.abc import Iterator
-from datetime import date, datetime, time, timedelta
+from datetime import MAXYEAR, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from dateutil.rrule import rrule, rrulestr
@@ -18,6 +18,7 @@ from app.services.dates import on_day
 from app.services.errors import InvalidInput
 
 RULE_MAX_LENGTH = 200
+CALENDAR_CYCLE = 400  # years
 WEEKDAY_CODES = ("MO", "TU", "WE", "TH", "FR", "SA", "SU")
 
 _DAY = r"(MO|TU|WE|TH|FR|SA|SU)"
@@ -70,8 +71,12 @@ def normalize_rule(rule: str, start: date) -> str:
     if freq in ("MONTHLY", "YEARLY") and not by_day:
         parts.setdefault("BYMONTHDAY", str(start.day))
     normalized = _join(parts)
-    if next(_days(normalized, start), None) is None:
+    days = _days(normalized, start)
+    if next(days, None) is None:
         raise InvalidInput("recurrence rule has no dates")
+    # With UNTIL one date may be the last; without it the task would silently not repeat.
+    if "UNTIL" not in parts and next(days, None) is None:
+        raise InvalidInput("recurrence rule repeats too rarely")
     return normalized
 
 
@@ -103,14 +108,23 @@ def _days(rule: str, start: date) -> Iterator[date]:
     """Days of the rule from `start` on, inclusive, within the years a due date may be in."""
     parts = parse_rule(rule)
     until = parts.pop("UNTIL", None)
-    # The limit also stops rules that never match, like 30 February.
     last = start + timedelta(days=DUE_MAX_FUTURE_DAYS)
     try:
         if until is not None:
             last = min(last, datetime.strptime(until[:8], "%Y%m%d").date())
-        days = rrulestr(_join(parts), dtstart=datetime.combine(start, time.min))
+        # `dateutil` looks for a rule that never matches, like 30 February, up to the year
+        # 9999, for seconds. The calendar repeats every 400 years, weekdays included, so
+        # the same days are counted close to that end.
+        shift = (MAXYEAR - last.year) // CALENDAR_CYCLE * CALENDAR_CYCLE
+        first = datetime.combine(_shifted(start, shift), time.min)
+        days = rrulestr(_join(parts), dtstart=first)
     except (ValueError, IndexError):
         raise InvalidInput("unsupported recurrence rule") from None
     assert isinstance(days, rrule)  # one rule, not a set
-    limited = days.replace(until=datetime.combine(last, time.min))
-    return (moment.date() for moment in limited)
+    limited = days.replace(until=datetime.combine(_shifted(last, shift), time.min))
+    return (_shifted(moment.date(), -shift) for moment in limited)
+
+
+def _shifted(day: date, years: int) -> date:
+    """The day `years` later; a multiple of CALENDAR_CYCLE, so 29 February exists there too."""
+    return day.replace(year=day.year + years)

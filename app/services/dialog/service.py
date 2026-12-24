@@ -18,6 +18,9 @@ from app.services.uow import UnitOfWork
 
 # Longest task title written into a result line.
 TITLE_MAX = 100
+# The same in a list of up to TASK_LIST_LIMIT tasks: with their IDs all of them must fit
+# HISTORY_TOOL_LINE_MAX of `app.ai.prompts`, or the model would not see the last ones.
+LIST_TITLE_MAX = 60
 
 
 async def remember_turn(
@@ -65,7 +68,7 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
     if isinstance(result, TaskList):
         if not result.tasks:
             return f"{outcome.tool}: ничего не найдено"
-        tasks = ", ".join(_task(t.id, t.title) for t in result.tasks)
+        tasks = ", ".join(_task(t.id, t.title, LIST_TITLE_MAX) for t in result.tasks)
         return f"{outcome.tool}: показан список; задачи: {tasks}"
     if isinstance(result, PendingAction):
         task_ids = await _pending_task_ids(uow, result)
@@ -91,8 +94,8 @@ async def _tasks_suffix(uow: UnitOfWork, task_ids: Sequence[int]) -> str:
     return f"; задачи: {', '.join(named)}" if named else ""
 
 
-def _task(task_id: int, title: str) -> str:
+def _task(task_id: int, title: str, limit: int = TITLE_MAX) -> str:
     title = " ".join(title.split())
-    if len(title) > TITLE_MAX:
-        title = title[: TITLE_MAX - 1] + "…"
+    if len(title) > limit:
+        title = title[: limit - 1] + "…"
     return f"#{task_id} «{title}»"

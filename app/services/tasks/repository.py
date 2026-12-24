@@ -3,6 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,6 +26,10 @@ class TaskFilter:
     category_ids: Sequence[int] = ()
     keywords: str | None = None
     kind: TaskKind | None = None
+
+
+def _title_matches(tsquery: ColumnElement[Any]) -> ColumnElement[bool]:
+    return func.to_tsvector("russian", Task.title).bool_op("@@")(tsquery)
 
 
 class TaskRepository:
@@ -116,15 +121,20 @@ class TaskRepository:
         )
         return result.scalar_one_or_none()
 
-    async def search(self, query: str, limit: int) -> list[Task]:
-        """Active tasks whose title or description match every word of `query`, best first."""
+    async def search(self, query: str, limit: int, *, title_only: bool = False) -> list[Task]:
+        """Active tasks whose title or description match every word of `query`, best first.
+
+        With `title_only` the title alone must match.
+        """
         tsquery = func.plainto_tsquery("russian", query)
+        in_title = [_title_matches(tsquery)] if title_only else []
         result = await self._session.scalars(
             select(Task)
             .where(
                 Task.user_id == self._user_id,
                 Task.archived_at.is_(None),
                 Task.search_vector.bool_op("@@")(tsquery),
+                *in_title,
             )
             .order_by(func.ts_rank(Task.search_vector, tsquery).desc(), Task.id.desc())
             .limit(limit)
@@ -132,7 +142,10 @@ class TaskRepository:
         return list(result)
 
     async def find(self, criteria: TaskFilter, limit: int) -> list[Task]:
-        """Active tasks matching all `criteria`: best match or soonest due date first."""
+        """Active tasks matching all `criteria`, soonest due date first.
+
+        With keywords: title matches first, then the best match.
+        """
         query = select(Task).where(Task.user_id == self._user_id, Task.archived_at.is_(None))
         if criteria.due_from is not None:
             query = query.where(Task.due_at >= criteria.due_from)
@@ -158,7 +171,9 @@ class TaskRepository:
         if criteria.keywords is not None:
             tsquery = func.plainto_tsquery("russian", criteria.keywords)
             query = query.where(Task.search_vector.bool_op("@@")(tsquery)).order_by(
-                func.ts_rank(Task.search_vector, tsquery).desc(), Task.id.desc()
+                _title_matches(tsquery).desc(),
+                func.ts_rank(Task.search_vector, tsquery).desc(),
+                Task.id.desc(),
             )
         else:
             query = query.order_by(Task.due_at.asc().nulls_last(), Task.id)

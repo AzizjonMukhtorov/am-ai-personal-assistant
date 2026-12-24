@@ -25,20 +25,22 @@ from app.services.uow import UnitOfWork
 OVERDUE = "overdue"
 
 
-async def search_text(uow: UnitOfWork, query: str, *, limit: int = SEARCH_LIMIT) -> list[Task]:
+async def search_text(
+    uow: UnitOfWork, query: str, *, limit: int = SEARCH_LIMIT, title_only: bool = False
+) -> list[Task]:
     """The user's active tasks matching `query`, best match first, at most `limit`."""
     if not 1 <= limit <= SEARCH_LIMIT:
         raise InvalidInput(f"limit must be from 1 to {SEARCH_LIMIT}")
     _check_query(query)
     if not query.strip():
         return []
-    return await uow.tasks.search(query, limit)
+    return await uow.tasks.search(query, limit, title_only=title_only)
 
 
 async def search_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> list[Task]:
     """The user's active tasks matching every given filter, at most `args.limit`.
 
-    With keywords the best match comes first, otherwise the soonest due date,
+    With keywords title matches come first, the best ones ahead, otherwise the soonest due date,
     tasks without one last. An unknown project or category is InvalidInput:
     ignoring it would answer another question.
     """

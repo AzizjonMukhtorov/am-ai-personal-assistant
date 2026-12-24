@@ -222,6 +222,8 @@ async def _act(
         return View(text=text, markup=_due_menu(task, None), new_message=True)
     if action == "done" or (value is not None and action != "cal"):
         result = await _change(uow, task.id, action, value or "")
+        if result.action_log_id is None:  # nothing changed: «Отменить» stays for the last change
+            result = result.model_copy(update={"action_log_id": undo_id})
         text, markup = await _changed_card(uow, result)
         return View(toast=result.message, text=text, markup=markup)
     menu = await _menu(uow, task, action, value, undo_id)

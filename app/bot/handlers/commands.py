@@ -26,10 +26,13 @@ MENU_LISTS = {label: ListName(name) for name, label in texts.MENU_BUTTONS.items(
 UNSUPPORTED = {
     ContentType.ANIMATION,
     ContentType.AUDIO,
+    ContentType.CHECKLIST,
     ContentType.CONTACT,
     ContentType.DICE,
     ContentType.DOCUMENT,
+    ContentType.GAME,
     ContentType.LOCATION,
+    ContentType.PAID_MEDIA,
     ContentType.PHOTO,
     ContentType.POLL,
     ContentType.STICKER,
