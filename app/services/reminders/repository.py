@@ -2,10 +2,11 @@
 
 from datetime import datetime
 
-from sqlalchemy import delete, select
+from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Reminder, Task
+from app.services.reminders.conditions import in_force, waiting
 from app.services.tasks.repository import OPEN_STATUSES
 
 
@@ -24,16 +25,28 @@ class ReminderRepository:
             )
         )
 
-    async def explicit(self, task_id: int, *, unsent_only: bool = False) -> list[Reminder]:
-        """The task's reminders the owner asked for, soonest first."""
+    async def explicit(self, task_id: int) -> list[Reminder]:
+        """The task's reminders the owner asked for, sent ones too, soonest first."""
         query = select(Reminder).where(
             Reminder.user_id == self._user_id,
             Reminder.task_id == task_id,
             Reminder.is_explicit,
         )
-        if unsent_only:
-            query = query.where(Reminder.sent_at.is_(None))
         return list(await self._session.scalars(query.order_by(Reminder.remind_at, Reminder.id)))
+
+    async def replaces_default(self, task_id: int, now: datetime, *, waiting_only: bool) -> bool:
+        """Whether a reminder the owner asked for stands in place of the one by the rule."""
+        found = await self._session.scalar(
+            select(Reminder.id)
+            .where(
+                Reminder.user_id == self._user_id,
+                Reminder.task_id == task_id,
+                in_force(now),
+                *([waiting(now)] if waiting_only else []),
+            )
+            .limit(1)
+        )
+        return found is not None
 
     async def delete_default(self, task_id: int) -> None:
         """Drop the task's unsent reminder made by the rule."""
@@ -46,33 +59,27 @@ class ReminderRepository:
             )
         )
 
-    async def due_ids(self, since: datetime, now: datetime) -> list[int]:
-        """Unsent reminders of open tasks from `since` to `now`, soonest first."""
-        result = await self._session.scalars(
-            select(Reminder.id)
+    async def due_ids(self, now: datetime) -> list[int]:
+        """Reminders of open tasks to send now, soonest first."""
+        query = self._due(now).order_by(Reminder.remind_at, Reminder.id)
+        return [reminder.id for reminder in await self._session.scalars(query)]
+
+    async def lock_due(self, reminder_id: int, now: datetime) -> Reminder | None:
+        """The reminder if it is still to be sent now and no one else is sending it."""
+        query = self._due(now).where(Reminder.id == reminder_id)
+        result = await self._session.scalars(query.with_for_update(of=Reminder, skip_locked=True))
+        return result.first()
+
+    def _due(self, now: datetime) -> Select[Reminder]:
+        return (
+            select(Reminder)
             .join(Task, Task.id == Reminder.task_id)
             .where(
                 Reminder.user_id == self._user_id,
                 Task.user_id == self._user_id,
-                Reminder.sent_at.is_(None),
-                Reminder.remind_at >= since,
+                waiting(now),
                 Reminder.remind_at <= now,
                 Task.archived_at.is_(None),
                 Task.status.in_(OPEN_STATUSES),
             )
-            .order_by(Reminder.remind_at, Reminder.id)
         )
-        return list(result)
-
-    async def lock_unsent(self, reminder_id: int) -> Reminder | None:
-        """The reminder if it is still unsent and no one else is sending it."""
-        result = await self._session.scalars(
-            select(Reminder)
-            .where(
-                Reminder.id == reminder_id,
-                Reminder.user_id == self._user_id,
-                Reminder.sent_at.is_(None),
-            )
-            .with_for_update(skip_locked=True)
-        )
-        return result.first()

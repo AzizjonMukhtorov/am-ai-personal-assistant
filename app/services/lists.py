@@ -1,6 +1,6 @@
 """Ready-made task lists behind the bot's commands and scheduled messages, without the model."""
 
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
 from app.config import TASK_LIST_LIMIT
@@ -38,21 +38,21 @@ async def open_list(uow: UnitOfWork, name: ListName) -> TaskList:
     return found
 
 
-async def deadlines_tomorrow(uow: UnitOfWork) -> TaskList:
-    """Open tasks due on the user's next local day, remembered in the dialog if any.
+async def deadlines_after(uow: UnitOfWork, evening: date) -> TaskList:
+    """Open tasks due on the local day after `evening`, remembered in the dialog if any.
 
     Meetings have their own reminder; so do tasks with one the owner asked for, and that
     wish is stronger than this rule.
     """
     zone = await user_timezone(uow)
-    tomorrow = uow.clock.now().astimezone(zone).date() + timedelta(days=1)
+    day = evening + timedelta(days=1)
     tasks = await uow.tasks.find(
         TaskFilter(
-            due_from=datetime.combine(tomorrow, time.min, tzinfo=zone),
-            due_before=datetime.combine(tomorrow + timedelta(days=1), time.min, tzinfo=zone),
+            due_from=datetime.combine(day, time.min, tzinfo=zone),
+            due_before=datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone),
             statuses=OPEN_STATUSES,
             kind=TaskKind.TASK,
-            without_explicit_reminders=True,
+            not_reminded_at=uow.clock.now(),
         ),
         TASK_LIST_LIMIT + 1,
     )

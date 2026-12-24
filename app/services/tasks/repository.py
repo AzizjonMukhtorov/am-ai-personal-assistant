@@ -9,6 +9,7 @@ from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Reminder, Task, TaskKind, TaskProject, TaskStatus
+from app.services.reminders.conditions import in_force
 
 OPEN_STATUSES = (TaskStatus.TODO, TaskStatus.IN_PROGRESS)
 
@@ -26,8 +27,8 @@ class TaskFilter:
     category_ids: Sequence[int] = ()
     keywords: str | None = None
     kind: TaskKind | None = None
-    # Leave out tasks the owner asked to be reminded of.
-    without_explicit_reminders: bool = False
+    # Leave out tasks with a reminder the owner asked for that is in force at this moment.
+    not_reminded_at: datetime | None = None
     # Highest priority first, then by due date; without keywords only.
     by_priority: bool = False
 
@@ -172,9 +173,9 @@ class TaskRepository:
             query = query.where(Task.category_id.in_(criteria.category_ids))
         if criteria.kind is not None:
             query = query.where(Task.kind == criteria.kind)
-        if criteria.without_explicit_reminders:
+        if criteria.not_reminded_at is not None:
             reminded = select(Reminder.task_id).where(
-                Reminder.user_id == self._user_id, Reminder.is_explicit
+                Reminder.user_id == self._user_id, in_force(criteria.not_reminded_at)
             )
             query = query.where(Task.id.not_in(reminded))
         if criteria.keywords is not None:

@@ -67,6 +67,7 @@ BUTTON_REJECT = "Не надо"
 
 REMINDER = "⏰ <b>Напоминание</b>"
 DEADLINE_EVE = "⏳ <b>Завтра дедлайн</b>"
+DEADLINE_TODAY = "⏳ <b>Сегодня дедлайн</b>"  # the evening message sent after midnight
 MORNING_BRIEFING = "☀️ <b>План на сегодня</b>"
 MORNING_FREE = "☀️ Доброе утро! На сегодня задач нет."
 PLAN_OVERDUE = "⚠️ <b>Просрочено</b>"

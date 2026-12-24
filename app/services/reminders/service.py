@@ -10,7 +10,6 @@ from collections.abc import Sequence
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from app.config import REMINDER_LATE_MINUTES
 from app.db.models import Task
 from app.services.dates import on_day, user_timezone
 from app.services.uow import UnitOfWork
@@ -28,15 +27,22 @@ async def plan_reminders(uow: UnitOfWork, task: Task, explicit: Sequence[datetim
 async def move_reminders(
     uow: UnitOfWork, task: Task, old_due: datetime | None, old_has_time: bool
 ) -> None:
-    """Make unsent reminders follow the task's new due date."""
+    """Make the reminders follow the task's new due date.
+
+    One already sent moves too: it is sent again if its new moment is ahead. One that ends up
+    in the past gives way to the default reminder.
+    """
     if (task.due_at, task.due_has_time) == (old_due, old_has_time):
         return
     zone = await user_timezone(uow)
-    waiting = await uow.reminders.explicit(task.id, unsent_only=True)
-    for reminder in waiting:
+    for reminder in await uow.reminders.explicit(task.id):
         reminder.remind_at = _moved(reminder.remind_at, old_due, old_has_time, task, zone)
     await uow.reminders.delete_default(task.id)
-    if not waiting:
+    await uow.session.flush()
+    # Without an old date a sent reminder could not be moved and says nothing about the new one.
+    if not await uow.reminders.replaces_default(
+        task.id, uow.clock.now(), waiting_only=old_due is None
+    ):
         await _add_default(uow, task)
     await uow.session.flush()
 
@@ -54,19 +60,20 @@ async def copy_reminders(uow: UnitOfWork, task: Task, following: Task) -> None:
 
 async def due_reminders(uow: UnitOfWork) -> list[int]:
     """IDs of reminders to send now; those missed for long are skipped."""
-    now = uow.clock.now()
-    return await uow.reminders.due_ids(now - timedelta(minutes=REMINDER_LATE_MINUTES), now)
+    return await uow.reminders.due_ids(uow.clock.now())
 
 
 async def take_reminder(uow: UnitOfWork, reminder_id: int) -> int | None:
-    """Mark the reminder sent and return its task ID; None if it is already sent.
+    """Mark the reminder sent and return its task ID; None if it is not to be sent any more.
 
+    The task may have been moved or closed since `due_reminders`, so all is checked again.
     The caller sends the message before the commit, so a failed one is tried again.
     """
-    reminder = await uow.reminders.lock_unsent(reminder_id)
+    now = uow.clock.now()
+    reminder = await uow.reminders.lock_due(reminder_id, now)
     if reminder is None:
         return None
-    reminder.sent_at = uow.clock.now()
+    reminder.sent_at = now
     await uow.session.flush()
     return reminder.task_id
 

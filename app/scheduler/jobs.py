@@ -7,6 +7,7 @@ moving or closing a task changes only that table.
 
 import logging
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
@@ -20,11 +21,11 @@ from app.bot import texts
 from app.bot.keyboards import task_card_keyboard, task_list_keyboard
 from app.bot.render import render_day_plan, render_task_card, render_task_list
 from app.db.models import User
-from app.scheduler.service import schedule_daily
+from app.scheduler.service import MISFIRE_GRACE_SECONDS, schedule_daily
 from app.services.assistant import task_view
 from app.services.clock import Clock
 from app.services.dates import user_timezone
-from app.services.lists import day_plan, deadlines_tomorrow
+from app.services.lists import day_plan, deadlines_after
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.uow import UnitOfWork
 from app.services.users import get_user, list_users
@@ -162,23 +163,40 @@ async def send_deadline_eve(
     *,
     clock: Clock | None = None,
 ) -> None:
-    """Tell the user which tasks are due tomorrow; nothing is sent if there are none."""
+    """Tell the user which tasks are due tomorrow; nothing is sent if there are none.
+
+    A run delayed past midnight still names the day after the evening it was planned for.
+    """
     async with session_factory() as session:
         user = await get_user(session, user_id)
     if user is None:
         return
     async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        found = await deadlines_tomorrow(uow)
+        today = uow.clock.now().astimezone(await user_timezone(uow)).date()
+        evening = await _planned_evening(uow)
+        found = await deadlines_after(uow, evening)
         if not found.tasks:
             return
+        in_time = evening == today
+        title = texts.DEADLINE_EVE if in_time else texts.DEADLINE_TODAY
         if await _send_daily(
             bot,
             user,
-            f"{texts.DEADLINE_EVE}\n{render_task_list(found)}",
-            task_list_keyboard(found.tasks, due_tomorrow=True),
+            f"{title}\n{render_task_list(found)}",
+            task_list_keyboard(found.tasks, due_tomorrow=in_time),
             action="deadline_eve",
         ):
             await uow.commit()
+
+
+async def _planned_evening(uow: UnitOfWork) -> date:
+    """The local day of the evening run happening now: yesterday if it is late past midnight."""
+    zone = await user_timezone(uow)
+    now = uow.clock.now()
+    yesterday = now.astimezone(zone).date() - timedelta(days=1)
+    planned = datetime.combine(yesterday, await uow.settings.evening_time(), tzinfo=zone)
+    late = now - planned <= timedelta(seconds=MISFIRE_GRACE_SECONDS)
+    return yesterday if late else yesterday + timedelta(days=1)
 
 
 async def send_due_reminders(
