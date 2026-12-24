@@ -27,6 +27,8 @@ class CreateTaskData(BaseModel):
     category_id: CategoryId | None = None
     project_ids: list[ProjectId] = []
     recurrence_rule: str | None = None
+    # Moments to remind at, in place of the default reminder.
+    remind_at: list[AwareDatetime] = []
     source: TaskSource = TaskSource.TEXT
     source_ref: str | None = None
 

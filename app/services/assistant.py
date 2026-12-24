@@ -28,7 +28,7 @@ from pydantic import ValidationError
 
 from app.config import FALLBACK_CATEGORY, SEARCH_LIMIT, TASK_LIST_LIMIT, TASK_PICK_LIMIT
 from app.db.models import Task, TaskKind, TaskPriority, TaskSource, TaskStatus
-from app.services.dates import normalize_due, user_timezone
+from app.services.dates import Due, normalize_due, normalize_moment, user_timezone
 from app.services.errors import (
     ForwardedOnly,
     InvalidInput,
@@ -303,6 +303,9 @@ async def _create(
     if category_id is None and not any(p.default_category_id is not None for p in projects):
         category_id = await _category_id(uow, FALLBACK_CATEGORY)
     due = await normalize_due(uow, args.due) if args.due is not None else None
+    remind_at = [await normalize_moment(uow, value) for value in args.reminders]
+    if due is None and remind_at:  # «напомни в 12»: the time is the due date too
+        due = Due(at=min(remind_at), has_time=True)
     description = args.description
     source = TaskSource.TEXT
     if transcript:
@@ -322,6 +325,7 @@ async def _create(
             category_id=category_id,
             project_ids=[project.id for project in projects],
             recurrence_rule=args.recurrence,
+            remind_at=remind_at,
             source=source,
             source_ref=forwarded.source_ref if forwarded else None,
         )

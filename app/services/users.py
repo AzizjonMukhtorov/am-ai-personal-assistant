@@ -40,3 +40,8 @@ async def list_categories(session: AsyncSession, user_id: int) -> Sequence[Categ
         .order_by(Category.sort_order, Category.id)
     )
     return result.scalars().all()
+
+
+async def list_users(session: AsyncSession) -> Sequence[User]:
+    """Everyone the scheduled jobs work for."""
+    return (await session.scalars(select(User).order_by(User.id))).all()

@@ -26,6 +26,14 @@ def database_url() -> str:
     return get_settings().database_url.get_secret_value()
 
 
+# Created by APScheduler itself; autogenerate must not offer to drop it.
+FOREIGN_TABLES = {"apscheduler_jobs"}
+
+
+def include_name(name: str | None, type_: str, _parents: object) -> bool:
+    return type_ != "table" or name not in FOREIGN_TABLES
+
+
 def run_migrations_offline() -> None:
     context.configure(url=database_url(), target_metadata=target_metadata, literal_binds=True)
     with context.begin_transaction():
@@ -33,7 +41,9 @@ def run_migrations_offline() -> None:
 
 
 def do_run_migrations(connection: Connection) -> None:
-    context.configure(connection=connection, target_metadata=target_metadata)
+    context.configure(
+        connection=connection, target_metadata=target_metadata, include_name=include_name
+    )
     with context.begin_transaction():
         context.run_migrations()
 

@@ -15,6 +15,7 @@ from typing import Any, Literal
 import httpx
 import uvicorn
 from aiogram import Bot, Dispatcher
+from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
@@ -26,6 +27,8 @@ from app.bot.handlers import callbacks, commands, messages
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
+from app.scheduler.jobs import JobContext, configure, schedule_reminders
+from app.scheduler.service import create_scheduler
 from app.web import create_app, ping_database
 
 Mode = Literal["polling", "webhook"]
@@ -49,6 +52,7 @@ class Components:
     session_factory: async_sessionmaker[AsyncSession]
     http: httpx.AsyncClient
     ai: AIClient
+    scheduler: AsyncIOScheduler | None = None
 
 
 def parse_mode(argv: Sequence[str]) -> Mode:
@@ -92,10 +96,25 @@ def build(settings: Settings) -> Components:
         session_factory=session_factory,
         http=http,
         ai=ai,
+        scheduler=create_scheduler(settings.database_url.get_secret_value()),
     )
 
 
+def start_scheduler(components: Components) -> None:
+    """Start the stored jobs and make sure the permanent ones are there."""
+    if components.scheduler is None:
+        return
+    configure(JobContext(bot=components.bot, session_factory=components.session_factory))
+    # It logs every run, and reminders are checked every minute.
+    logging.getLogger("apscheduler").setLevel(logging.WARNING)
+    components.scheduler.start()
+    schedule_reminders(components.scheduler)
+    logger.info("scheduler started", extra={"action": "scheduler"})
+
+
 async def close(components: Components) -> None:
+    if components.scheduler is not None and components.scheduler.running:
+        components.scheduler.shutdown(wait=False)
     await components.bot.session.close()
     await components.http.aclose()
     await components.engine.dispose()
@@ -136,6 +155,7 @@ async def run(mode: Mode, settings: Settings) -> None:
     components = build(settings)
     try:
         await set_command_menu(components.bot)
+        start_scheduler(components)
         if mode == "polling":
             await run_polling(components)
         else:

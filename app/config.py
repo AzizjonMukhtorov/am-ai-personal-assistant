@@ -62,6 +62,12 @@ SEARCH_LIMIT = 20
 # Most tasks shown in one list: with their buttons they fit one Telegram message.
 TASK_LIST_LIMIT = 20
 
+# Minutes before a task with a time, for a user without settings.
+DEFAULT_REMINDER_MINUTES = 30
+
+# A reminder missed for longer (the bot was off) is not sent late.
+REMINDER_LATE_MINUTES = 60
+
 # Longest text search query, in characters.
 SEARCH_MAX_QUERY_LENGTH = 500
 

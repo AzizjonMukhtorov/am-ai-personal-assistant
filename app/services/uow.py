@@ -19,6 +19,7 @@ from app.services.dialog.repository import DialogRepository
 from app.services.messages.repository import RecipientRepository
 from app.services.pending.repository import PendingRepository
 from app.services.projects.repository import ProjectRepository
+from app.services.reminders.repository import ReminderRepository
 from app.services.settings.repository import SettingsRepository
 from app.services.tasks.repository import TaskRepository
 from app.services.undo.repository import ActionLogRepository
@@ -54,6 +55,7 @@ class UnitOfWork:
         self.action_log = ActionLogRepository(self.session, self.user_id)
         self.recipients = RecipientRepository(self.session, self.user_id)
         self.dialog = DialogRepository(self.session, self.user_id)
+        self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)
         return self
 

@@ -10,6 +10,7 @@ from typing import Any
 
 from app.db.models import ActionLog, Task, TaskKind, TaskStatus
 from app.services.errors import InvalidInput, NotFound
+from app.services.reminders.service import move_reminders
 from app.services.results import Result
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.uow import SNAPSHOT_SKIP, UnitOfWork
@@ -40,6 +41,7 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
         return Result(ok=True, message="Действие уже отменено", entity_ids=[task.id])
 
     current = await uow.snapshot(task)
+    old_due, old_has_time = task.due_at, task.due_has_time
     now = uow.clock.now()
     if log.before is None:
         # The action created the task: undo archives it.
@@ -49,6 +51,7 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
     task.updated_at = now
     log.undone_at = now
     await uow.record("undo", task, before=current)
+    await move_reminders(uow, task, old_due, old_has_time)
     if _was_completion(log):
         await _drop_next_instance(uow, task)
     return Result(ok=True, message="Действие отменено", entity_ids=[task.id])

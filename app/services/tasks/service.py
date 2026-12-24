@@ -10,6 +10,7 @@ from app.services.dates import on_day, user_timezone
 from app.services.errors import InvalidInput, NotFound
 from app.services.pending.service import create_pending, register_tool
 from app.services.recurrence import first_due, next_due, normalize_rule
+from app.services.reminders.service import copy_reminders, move_reminders, plan_reminders
 from app.services.results import PendingAction, Result
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
@@ -49,6 +50,7 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     uow.tasks.add(task)
     await uow.tasks.link_projects(task, [project.id for project in projects])
     log_id = await uow.record("create_task", task, before=None)
+    await plan_reminders(uow, task, data.remind_at)
     message = "Встреча создана" if data.kind == TaskKind.MEETING else "Задача создана"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
 
@@ -89,12 +91,14 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
             changes["completed_at"] = None
         elif task.completed_at is None:
             changes["completed_at"] = now
+    old_due, old_has_time = task.due_at, task.due_has_time
     for name, value in changes.items():
         setattr(task, name, value)
     task.updated_at = now
     if projects is not None:
         await uow.tasks.replace_projects(task, [project.id for project in projects])
     log_id = await uow.record("update_task", task, before=before)
+    await move_reminders(uow, task, old_due, old_has_time)
     message = "Встреча изменена" if kind == TaskKind.MEETING else "Задача изменена"
     result = Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
     return await _repeat(uow, task, result) if becomes_done else result
@@ -201,6 +205,7 @@ async def _repeat(uow: UnitOfWork, task: Task, result: Result) -> Result:
     uow.tasks.add(following)
     await uow.tasks.link_projects(following, await uow.tasks.project_ids(task.id))
     await uow.record("create_task", following, before=None)
+    await copy_reminders(uow, task, following)
     when = due_at.astimezone(zone).strftime(
         "%d.%m.%Y %H:%M" if following.due_has_time else "%d.%m.%Y"
     )
