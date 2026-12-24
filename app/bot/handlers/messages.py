@@ -9,6 +9,10 @@ one message, and the question about a missing due date, if any, comes last.
 A message the model answered closes the due date question it was asked with
 and is remembered with the results of its calls for the next message.
 
+A reply that claims an action («Готово!») without a tool call is never shown: the model
+is asked once more, then the owner is told that nothing was saved. It is also asked once
+more when the message names a time or a reminder but no tool was called.
+
 A forwarded text goes to the model as data with `create_task` as the only tool,
 and the services refuse any other call it proposes.
 
@@ -33,8 +37,8 @@ from aiogram.types import (
 )
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.ai.client import UNAVAILABLE_MESSAGE, AIClient
-from app.ai.prompts import build_messages
+from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
+from app.ai.prompts import build_messages, claims_action, names_time, retry_messages
 from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
@@ -160,6 +164,11 @@ async def _handle(
     if not reply.ok:
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
+    if not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
+        again = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
+        reply = again if again.ok else reply
+        if not reply.tool_calls and claims_action(reply.text or ""):
+            reply = AIReply(ok=True, text=texts.NOTHING_SAVED)
     awaiting = context.awaiting_due
     if not reply.tool_calls:
         answer = _shorten((reply.text or "").strip() or texts.NOTHING_TO_DO, TELEGRAM_TEXT_MAX)
