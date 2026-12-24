@@ -401,7 +401,7 @@
 
 - **Тесты:** вечером накануне дедлайна приходит напоминание; для выполненной задачи — нет.
 - **Зависит от:** F-40.
-- **Сделано:** `deadlines_tomorrow` в `app/services/lists.py`, отправка — `send_deadline_eve` в `app/scheduler/jobs.py`, расписание по пользователям — `schedule_user_jobs`; тесты — `tests/test_deadline_eve.py`.
+- **Сделано:** `deadlines_after` в `app/services/lists.py`, отправка — `send_deadline_eve` в `app/scheduler/jobs.py`, расписание по пользователям — `schedule_user_jobs`; тесты — `tests/test_deadline_eve.py`.
 
 ### [x] F-42. Пересчёт напоминаний
 

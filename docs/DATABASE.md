@@ -157,7 +157,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `task_id` | `bigint` NOT NULL, FK `(task_id, user_id)` → tasks `(id, user_id)` ON DELETE CASCADE | Пользователь напоминания совпадает с пользователем задачи |
 | `remind_at` | `timestamptz` NOT NULL | |
 | `is_explicit` | `boolean` default `false` | `true` — пользователь сказал «напомни…», перекрывает правила |
-| `sent_at` | `timestamptz` | |
+| `sent_at` | `timestamptz` | Последняя отправка. При переносе задачи не стирается: `sent_at < remind_at` — напоминание снова ждёт отправки |
 
 Индекс: `(remind_at) WHERE sent_at IS NULL`.
 
