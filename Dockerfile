@@ -12,12 +12,13 @@ WORKDIR /srv
 # The cache mount keeps finished downloads outside the image, even if the build fails.
 COPY pyproject.toml README.md ./
 RUN --mount=type=cache,target=/root/.cache/pip \
-    python -c "import tomllib; print(*tomllib.load(open('pyproject.toml', 'rb'))['project']['dependencies'], sep='\n')" > /tmp/requirements.txt \
+    python -c "import tomllib; p = tomllib.load(open('pyproject.toml', 'rb')); print(*p['build-system']['requires'], *p['project']['dependencies'], sep='\n')" > /tmp/requirements.txt \
     && pip install -r /tmp/requirements.txt
 
 COPY app ./app
 COPY alembic.ini ./
-RUN --mount=type=cache,target=/root/.cache/pip pip install --no-deps .
+# Offline: the build tools came with the dependencies.
+RUN pip install --no-cache-dir --no-deps --no-build-isolation .
 
 USER app
 
