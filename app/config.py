@@ -83,6 +83,16 @@ DEFAULT_REMINDER_MINUTES = 30
 # A reminder missed for longer (the bot was off) is not sent late.
 REMINDER_LATE_MINUTES = 60
 
+# Outgoing changes to Notion (F-50). Between two requests, to stay at about 3 a second.
+NOTION_REQUEST_INTERVAL_S = 0.34
+# Delay before a failed change is sent again; it doubles up to the maximum.
+NOTION_RETRY_FIRST_S = 5
+NOTION_RETRY_MAX_S = 600
+# How often the queue is looked at.
+NOTION_QUEUE_IDLE_S = 5
+# Notion refuses a larger request.
+NOTION_REQUEST_MAX_BYTES = 500_000
+
 # Longest text search query, in characters.
 SEARCH_MAX_QUERY_LENGTH = 500
 

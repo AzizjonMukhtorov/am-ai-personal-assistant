@@ -6,6 +6,7 @@ python -m app.main             # production: FastAPI webhook behind HTTPS
 
 import argparse
 import asyncio
+import contextlib
 import logging
 import sys
 from collections.abc import Sequence
@@ -43,6 +44,7 @@ from app.scheduler.jobs import (
     schedule_weekly_reports,
 )
 from app.scheduler.service import create_scheduler
+from app.services.notion.sync import NotionSync
 from app.services.users import get_or_create_user
 from app.web import create_app, ping_database
 
@@ -68,6 +70,9 @@ class Components:
     http: httpx.AsyncClient
     ai: AIClient
     scheduler: AsyncIOScheduler | None = None
+    # The queue of outgoing changes to Notion (F-50); None without the token.
+    sync: NotionSync | None = None
+    sync_task: asyncio.Task[None] | None = None
 
 
 def parse_mode(argv: Sequence[str]) -> Mode:
@@ -106,7 +111,9 @@ def build(settings: Settings) -> Components:
     dispatcher.include_router(command_router)
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
-    dispatcher.workflow_data["notion"] = notion_setup(settings, http)
+    token = settings.notion_token
+    notion = None if token is None else NotionClient(token, http)
+    dispatcher.workflow_data["notion"] = notion_setup(settings, notion)
     scheduler = create_scheduler(settings.database_url.get_secret_value())
     dispatcher.workflow_data["reschedule"] = partial(reschedule, scheduler, session_factory)
     return Components(
@@ -117,15 +124,24 @@ def build(settings: Settings) -> Components:
         http=http,
         ai=ai,
         scheduler=scheduler,
+        sync=None if notion is None else NotionSync(session_factory, notion),
     )
 
 
-def notion_setup(settings: Settings, http: httpx.AsyncClient) -> NotionSetup | None:
-    """None without the token or the page: the synchronisation is off."""
-    token, page = settings.notion_token, settings.notion_parent_page_id
-    if token is None or not page:
+def notion_setup(settings: Settings, client: NotionClient | None) -> NotionSetup | None:
+    """None without the token or the page: there is nothing to connect."""
+    page = settings.notion_parent_page_id
+    if client is None or not page:
         return None
-    return NotionSetup(NotionClient(token, http), page)
+    return NotionSetup(client, page)
+
+
+def start_sync(components: Components) -> None:
+    """Send queued changes to Notion in the background."""
+    # Tests of the start run the application without the parts they do not need.
+    sync = getattr(components, "sync", None)
+    if sync is not None:
+        components.sync_task = asyncio.create_task(sync.run())
 
 
 async def start_scheduler(components: Components, settings: Settings) -> None:
@@ -162,6 +178,10 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
 async def close(components: Components) -> None:
     if components.scheduler is not None and components.scheduler.running:
         components.scheduler.shutdown(wait=False)
+    if components.sync_task is not None:
+        components.sync_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await components.sync_task
     await components.bot.session.close()
     await components.http.aclose()
     await components.engine.dispose()
@@ -203,6 +223,7 @@ async def run(mode: Mode, settings: Settings) -> None:
     try:
         await set_command_menu(components.bot)
         await start_scheduler(components, settings)
+        start_sync(components)
         if mode == "polling":
             await run_polling(components)
         else:

@@ -17,6 +17,7 @@ from app.services.categories.repository import CategoryRepository
 from app.services.clock import Clock, SystemClock
 from app.services.dialog.repository import DialogRepository
 from app.services.messages.repository import RecipientRepository
+from app.services.notion.repository import OutboxRepository
 from app.services.pending.repository import PendingRepository
 from app.services.projects.repository import ProjectRepository
 from app.services.reminders.repository import ReminderRepository
@@ -57,6 +58,7 @@ class UnitOfWork:
         self.dialog = DialogRepository(self.session, self.user_id)
         self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)
+        self.outbox = OutboxRepository(self.session, self.user_id)
         return self
 
     async def __aexit__(

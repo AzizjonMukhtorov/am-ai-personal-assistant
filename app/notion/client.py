@@ -28,6 +28,7 @@ NOT_PROCESSED = frozenset({429, 529})
 TOKEN = re.compile(r"[\x21-\x7e]+")
 
 Sleep = Callable[[float], Awaitable[None]]
+Pace = Callable[[], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
@@ -42,11 +43,21 @@ class NotionError(Exception):
 
 class NotionClient:
     def __init__(
-        self, token: SecretStr, http: httpx.AsyncClient, *, sleep: Sleep = asyncio.sleep
+        self,
+        token: SecretStr,
+        http: httpx.AsyncClient,
+        *,
+        sleep: Sleep = asyncio.sleep,
+        pace: Pace | None = None,
     ) -> None:
         self._token = token
         self._http = http
         self._sleep = sleep
+        self._pace = pace
+
+    def paced(self, pace: Pace) -> "NotionClient":
+        """The same client that awaits `pace` before every request, repeated ones too."""
+        return NotionClient(self._token, self._http, sleep=self._sleep, pace=pace)
 
     async def request(
         self,
@@ -69,6 +80,8 @@ class NotionClient:
         for attempt in range(1, ATTEMPTS + 1):
             last = attempt == ATTEMPTS
             delay = float(attempt)
+            if self._pace is not None:
+                await self._pace()
             try:
                 response = await self._http.request(
                     method,

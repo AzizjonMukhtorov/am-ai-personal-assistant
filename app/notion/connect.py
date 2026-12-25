@@ -89,7 +89,7 @@ async def ensure_databases(
             projects = await _create(client, page, PROJECTS_TITLE, schema)
             bases.created.append(PROJECTS_TITLE)
         bases.projects_id = projects["id"]
-        projects_source = await _source(client, bases.projects_id, schema)
+        projects_source = await data_source(client, bases.projects_id, schema)
 
         schema = tasks_schema(categories, projects_source["id"])
         if tasks is None:
@@ -98,7 +98,7 @@ async def ensure_databases(
             tasks = await _create(client, page, TASKS_TITLE, schema)
             bases.created.append(TASKS_TITLE)
         bases.tasks_id = tasks["id"]
-        tasks_source = await _source(client, bases.tasks_id, schema)
+        tasks_source = await data_source(client, bases.tasks_id, schema)
 
         await _name_back_relation(client, projects_source["id"], tasks_source["id"])
     except NotionError as error:
@@ -187,7 +187,7 @@ async def _find(client: NotionClient, page: str, title: str, schema: Schema) -> 
                 continue  # a linked view of a database cannot be read
             if database is None or not database.get("data_sources"):
                 continue
-            source = await _source(client, database["id"], schema)
+            source = await data_source(client, database["id"], schema)
             if _fits(source, schema):
                 return database
         if not answer.get("has_more"):
@@ -207,7 +207,7 @@ async def _create(client: NotionClient, page: str, title: str, schema: Schema) -
     )
 
 
-async def _source(client: NotionClient, database_id: str, schema: Schema) -> dict[str, Any]:
+async def data_source(client: NotionClient, database_id: str, schema: Schema) -> dict[str, Any]:
     """The data source of the database that has the fields, or else its first one."""
     database = await client.request("GET", f"/databases/{database_id}")
     first = None
