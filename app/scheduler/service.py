@@ -110,6 +110,8 @@ def _schedule(
         function,
         trigger,
         args=list(args),
+        # The job's own notes (what was sent, what is unfinished) outlive a new time.
+        kwargs=None if stored is None else dict(stored.kwargs),
         id=job_id,
         misfire_grace_time=grace_seconds,
         replace_existing=True,

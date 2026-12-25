@@ -14,8 +14,10 @@ from app.services.results import (
     DayPlan,
     DayReview,
     GroupCount,
+    MessageSchedule,
     MonthlyReport,
     PeriodReport,
+    SettingsView,
     TaskBrief,
     TaskList,
     WeeklyReport,
@@ -310,3 +312,25 @@ def _list_item(number: int, task: TaskBrief, timezone: str) -> str:
     if task.status != TaskStatus.TODO:
         details.append(STATUS_LABELS[task.status])
     return f"{number}. <b>{escape(_list_title(task))}</b>\n📅 " + " · ".join(details)
+
+
+def render_settings(view: SettingsView) -> str:
+    """The settings as `/settings` shows them (HTML)."""
+    lines = [texts.SETTINGS_TITLE]
+    for field, (label, _) in texts.SETTINGS_MESSAGES.items():
+        message: MessageSchedule = getattr(view, field)
+        at = f"{message.at:%H:%M}"
+        if not message.enabled:
+            value = texts.SETTINGS_OFF.format(at=at)
+        elif field == "weekly_report":
+            weekday = texts.SETTINGS_WEEKDAYS[view.weekly_report_weekday - 1]
+            value = texts.SETTINGS_WEEKLY.format(weekday=weekday, at=at)
+        elif field == "monthly_report":
+            value = texts.SETTINGS_MONTHLY.format(day=view.monthly_report_day, at=at)
+        else:
+            value = at
+        lines.append(f"{label}: {value}")
+    lines.append(texts.SETTINGS_ZONE.format(zone=escape(view.timezone)))
+    lines.append(texts.SETTINGS_LANGUAGE)
+    lines.append(f"\n{texts.SETTINGS_HINT}")
+    return "\n".join(lines)

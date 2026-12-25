@@ -16,7 +16,32 @@ from aiogram.types import (
 from app.bot import texts
 from app.bot.render import MONTH_NAMES, PRIORITY_LABELS, WEEKDAYS_SHORT
 from app.db.models import Category, Project, TaskPriority, TaskStatus
-from app.services.results import TaskBrief
+from app.services.results import MessageSchedule, SettingsView, TaskBrief
+
+# Key in the callback data -> prefix of the setting fields.
+SETTINGS_FIELDS = {
+    "morning": "morning_briefing",
+    "evening": "evening_briefing",
+    "weekly": "weekly_report",
+    "monthly": "monthly_report",
+}
+# Times offered by the buttons; any other one is set by a phrase.
+SETTINGS_TIMES = {
+    "morning": ("06:00", "07:00", "07:30", "08:00", "09:00", "10:00"),
+    "evening": ("18:00", "19:00", "20:00", "21:00", "22:00", "23:00"),
+    "weekly": ("10:00", "12:00", "17:00", "19:00", "20:00", "21:00"),
+    "monthly": ("08:00", "09:00", "10:00", "12:00", "18:00", "20:00"),
+}
+SETTINGS_ZONES = (
+    "Asia/Dushanbe",
+    "Asia/Tashkent",
+    "Asia/Almaty",
+    "Asia/Dubai",
+    "Europe/Moscow",
+    "Europe/Istanbul",
+    "Europe/Berlin",
+    "Europe/London",
+)
 
 
 def menu_keyboard() -> ReplyKeyboardMarkup:
@@ -344,3 +369,42 @@ def _short(name: str) -> str:
     if len(name) <= texts.BUTTON_NAME_MAX:
         return name
     return name[: texts.BUTTON_NAME_MAX - 1] + "…"
+
+
+def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup:
+    """A row per briefing and report: switch it on or off, choose its time."""
+    rows = []
+    for key, field in SETTINGS_FIELDS.items():
+        message: MessageSchedule = getattr(view, field)
+        label = texts.BUTTON_SWITCH_OFF if message.enabled else texts.BUTTON_SWITCH_ON
+        rows.append(
+            [
+                InlineKeyboardButton(
+                    text=label.format(name=texts.SETTINGS_MESSAGES[field][1]),
+                    callback_data=f"set:on:{key}:{int(not message.enabled)}",
+                ),
+                InlineKeyboardButton(text=texts.BUTTON_TIME, callback_data=f"set:times:{key}"),
+            ]
+        )
+    rows.append([InlineKeyboardButton(text=texts.BUTTON_TIMEZONE, callback_data="set:tz")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def settings_times_keyboard(key: str) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(text=at, callback_data=f"set:at:{key}:{at.replace(':', '')}")
+        for at in SETTINGS_TIMES[key]
+    ]
+    rows = [buttons[i : i + 3] for i in range(0, len(buttons), 3)]
+    rows.append([InlineKeyboardButton(text=texts.BUTTON_BACK, callback_data="set:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def settings_zones_keyboard(current: str) -> InlineKeyboardMarkup:
+    buttons = [
+        InlineKeyboardButton(text=_mark(zone, zone == current), callback_data=f"set:zone:{zone}")
+        for zone in SETTINGS_ZONES
+    ]
+    rows = _pairs(buttons)
+    rows.append([InlineKeyboardButton(text=texts.BUTTON_BACK, callback_data="set:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)

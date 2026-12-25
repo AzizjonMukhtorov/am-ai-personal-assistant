@@ -136,3 +136,38 @@ REASON_UNKNOWN_PROJECT = "не знаю такой проект"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"
 REASON_OTHER = "ошибка"
+
+SETTINGS_TITLE = "⚙️ <b>Настройки</b>"
+SETTINGS_SAVED = "Настройки сохранены."
+# Field prefix -> (name in the list, name on the button).
+SETTINGS_MESSAGES = {
+    "morning_briefing": ("☀️ Утренний брифинг", "Утренний"),
+    "evening_briefing": ("🌙 Вечерний брифинг", "Вечерний"),
+    "weekly_report": ("📊 Недельный отчёт", "Недельный"),
+    "monthly_report": ("📈 Месячный отчёт", "Месячный"),
+}
+SETTINGS_OFF = "выключен (время {at})"
+SETTINGS_WEEKLY = "по {weekday}, {at}"
+SETTINGS_MONTHLY = "{day}-го числа, {at}"
+# ISO weekday 1 ... 7.
+SETTINGS_WEEKDAYS = (
+    "понедельникам",
+    "вторникам",
+    "средам",
+    "четвергам",
+    "пятницам",
+    "субботам",
+    "воскресеньям",
+)
+SETTINGS_ZONE = "🕒 Часовой пояс: {zone}"
+SETTINGS_LANGUAGE = "Язык хранения задач: русский"
+SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
+BUTTON_SWITCH_ON = "{name}: включить"
+BUTTON_SWITCH_OFF = "{name}: выключить"
+BUTTON_TIME = "Время"
+BUTTON_TIMEZONE = "Часовой пояс"
+NIGHT_EVENING = (
+    "вечерний брифинг нельзя ставить с 00:00 до 05:00: он рассказал бы о только что "
+    "начавшемся дне. Назовите другое время, с 05:00."
+)
+SCHEDULE_FAILED = "Настройки сохранены, но расписание обновится только после перезапуска бота."

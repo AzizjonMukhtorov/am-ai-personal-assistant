@@ -1,6 +1,6 @@
 """Shared return types of service functions. Contract: docs/API.md."""
 
-from datetime import date, datetime
+from datetime import date, datetime, time
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -23,6 +23,26 @@ class PendingAction(BaseModel):
     tool_name: str
     summary: str
     expires_at: datetime
+
+
+class MessageSchedule(BaseModel):
+    """A briefing or a report: whether it comes and at what local time."""
+
+    enabled: bool
+    at: time
+
+
+class SettingsView(BaseModel):
+    """The user's settings."""
+
+    morning_briefing: MessageSchedule
+    evening_briefing: MessageSchedule
+    weekly_report: MessageSchedule
+    monthly_report: MessageSchedule
+    weekly_report_weekday: int  # ISO, 1 = Monday
+    monthly_report_day: int
+    timezone: str
+    storage_language: str
 
 
 class TaskBrief(BaseModel):

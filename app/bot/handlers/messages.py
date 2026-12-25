@@ -43,12 +43,14 @@ from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
     confirm_keyboard,
+    settings_keyboard,
     task_card_keyboard,
     task_list_keyboard,
     task_pick_keyboard,
     unknown_project_keyboard,
 )
-from app.bot.render import format_due, render_task_card, render_task_list
+from app.bot.render import format_due, render_settings, render_task_card, render_task_list
+from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PROJECT_NAME_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
@@ -57,6 +59,7 @@ from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
 from app.services.errors import (
     ForwardedOnly,
+    NightEveningTime,
     NoMatch,
     NotFound,
     NotSupported,
@@ -67,6 +70,7 @@ from app.services.errors import (
 )
 from app.services.projects.service import can_create, offer_project
 from app.services.results import Ambiguous, PendingAction, Result, TaskList
+from app.services.settings.service import settings_view
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tools import UnknownTool, tool_definitions
 from app.services.uow import UnitOfWork
@@ -104,8 +108,10 @@ async def on_text(
     user: User,
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
+    reschedule: Reschedule | None = None,
 ) -> None:
-    await _handle(message, user, session_factory, ai, None, message.text or "")
+    text = message.text or ""
+    await _handle(message, user, session_factory, ai, None, text, reschedule=reschedule)
 
 
 async def on_forwarded(
@@ -125,6 +131,7 @@ async def on_voice(
     session_factory: async_sessionmaker[AsyncSession],
     ai: AIClient,
     stt: Transcriber,
+    reschedule: Reschedule | None = None,
 ) -> None:
     voice = message.voice
     assert voice is not None  # the F.voice filter
@@ -141,7 +148,16 @@ async def on_voice(
         _shorten(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX), parse_mode=None
     )
     forwarded = Forwarded(source_ref=_source_ref(message)) if message.forward_origin else None
-    await _handle(message, user, session_factory, ai, forwarded, heard, transcript=heard)
+    await _handle(
+        message,
+        user,
+        session_factory,
+        ai,
+        forwarded,
+        heard,
+        transcript=heard,
+        reschedule=reschedule,
+    )
 
 
 async def _handle(
@@ -153,6 +169,7 @@ async def _handle(
     text: str,
     *,
     transcript: str | None = None,
+    reschedule: Reschedule | None = None,
 ) -> None:
     async with UnitOfWork(session_factory, user.id) as uow:
         context = await build_ai_context(uow)
@@ -197,11 +214,17 @@ async def _handle(
         )
         await uow.commit()
 
+    # Only now: the schedule follows what is stored.
+    changed = any(o.tool == "update_settings" and o.error is None for o in outcomes)
+    applied = not changed or await apply_schedule(reschedule)
+
     for answer_text, markup in answers:
         await message.answer(answer_text, reply_markup=markup, parse_mode=ParseMode.HTML)
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
+    if not applied:
+        await message.answer(texts.SCHEDULE_FAILED)
     if asked is not None:
         await message.answer(
             texts.ASK_DUE.format(title=escape(asked.title)), parse_mode=ParseMode.HTML
@@ -219,6 +242,10 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
         text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
     assert isinstance(result, Result)
+    if outcome.tool == "update_settings":
+        current = await settings_view(uow)
+        saved = f"{texts.SETTINGS_SAVED}\n\n{render_settings(current)}"
+        return [(saved, settings_keyboard(current))]
     if outcome.tool not in CARD_TOOLS or not result.entity_ids:
         return [(escape(result.message), None)]
     task_id = result.entity_ids[0]
@@ -300,6 +327,8 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_PROJECT_ARCHIVED
     if isinstance(error, UnknownProject):
         return texts.REASON_UNKNOWN_PROJECT
+    if isinstance(error, NightEveningTime):
+        return texts.NIGHT_EVENING
     if error is not None:
         return texts.REASON_INVALID
     return texts.REASON_OTHER

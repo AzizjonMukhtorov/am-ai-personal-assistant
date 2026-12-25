@@ -68,6 +68,8 @@ DEFAULT_MORNING_TIME = time(8, 0)
 
 # Local time of the evening messages, for a user without settings.
 DEFAULT_EVENING_TIME = time(20, 0)
+# The evening briefing may not be earlier in the day (the owner's decision, F-47).
+EVENING_EARLIEST = time(5, 0)
 # Same as the database defaults: Sunday (ISO weekday) evening.
 DEFAULT_WEEKLY_REPORT_WEEKDAY = 7
 DEFAULT_WEEKLY_REPORT_TIME = time(19, 0)

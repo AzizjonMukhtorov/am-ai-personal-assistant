@@ -17,6 +17,10 @@ class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 
 
+class NightEveningTime(InvalidInput):
+    """The evening briefing is put between midnight and `EVENING_EARLIEST`."""
+
+
 class ProjectArchived(InvalidInput):
     """A project with this name exists in the archive."""
 

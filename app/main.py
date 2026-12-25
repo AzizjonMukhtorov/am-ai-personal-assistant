@@ -10,6 +10,7 @@ import logging
 import sys
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 from typing import Any, Literal
 
 import httpx
@@ -24,12 +25,14 @@ from app.ai.stt import SpeechToText
 from app.bot.commands import set_command_menu
 from app.bot.dispatcher import create_dispatcher
 from app.bot.handlers import callbacks, commands, messages
+from app.bot.handlers import settings as settings_handlers
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
 from app.scheduler.jobs import (
     JobContext,
     configure,
+    reschedule,
     schedule_briefings,
     schedule_evening_briefings,
     schedule_monthly_reports,
@@ -96,9 +99,13 @@ def build(settings: Settings) -> Components:
         groq_api_key=settings.groq_api_keys, model=settings.stt_model, http=http
     )
     dispatcher.include_router(callbacks.create_router())
-    dispatcher.include_router(commands.create_router())
+    command_router = commands.create_router()
+    command_router.include_router(settings_handlers.create_router())
+    dispatcher.include_router(command_router)
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
+    scheduler = create_scheduler(settings.database_url.get_secret_value())
+    dispatcher.workflow_data["reschedule"] = partial(reschedule, scheduler, session_factory)
     return Components(
         bot=bot,
         dispatcher=dispatcher,
@@ -106,7 +113,7 @@ def build(settings: Settings) -> Components:
         session_factory=session_factory,
         http=http,
         ai=ai,
-        scheduler=create_scheduler(settings.database_url.get_secret_value()),
+        scheduler=scheduler,
     )
 
 

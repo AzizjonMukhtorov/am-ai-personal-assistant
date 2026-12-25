@@ -22,6 +22,16 @@ class SettingsRepository:
         self._session = session
         self._user_id = user_id
 
+    async def row(self) -> UserSettings:
+        """The user's settings row; one with the defaults is added if it is missing."""
+        row = await self._session.get(UserSettings, self._user_id)
+        if row is None:
+            row = UserSettings(user_id=self._user_id)
+            self._session.add(row)
+            await self._session.flush()
+            await self._session.refresh(row)
+        return row
+
     async def timezone(self) -> str | None:
         """The stored time zone name; None if the user has no settings row."""
         return await self._session.scalar(

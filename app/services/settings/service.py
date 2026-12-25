@@ -1,0 +1,79 @@
+"""Changing the user's settings: briefing and report times, time zone, storage language.
+
+The scheduler is not touched here: the entry point reschedules the jobs after the commit.
+"""
+
+from datetime import time
+from typing import Literal
+from zoneinfo import available_timezones
+
+from pydantic import BaseModel, ConfigDict
+
+from app.config import EVENING_EARLIEST
+from app.services.errors import InvalidInput, NightEveningTime
+from app.services.results import MessageSchedule, Result, SettingsView
+from app.services.uow import UnitOfWork
+
+SAVED = "Настройки сохранены"
+# Names zoneinfo lists that are not places.
+NOT_ZONES = frozenset({"localtime", "Factory"})
+
+
+class UpdateSettingsData(BaseModel):
+    """Only the given fields change."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    morning_briefing_time: time | None = None
+    morning_briefing_enabled: bool | None = None
+    evening_briefing_time: time | None = None
+    evening_briefing_enabled: bool | None = None
+    weekly_report_time: time | None = None
+    weekly_report_enabled: bool | None = None
+    monthly_report_time: time | None = None
+    monthly_report_enabled: bool | None = None
+    timezone: str | None = None
+    storage_language: Literal["ru"] | None = None
+
+
+async def update_settings(uow: UnitOfWork, data: UpdateSettingsData) -> Result:
+    """Store the changes, all or none.
+
+    An evening briefing before `EVENING_EARLIEST` is `NightEveningTime`: it would be about
+    the day that has just begun (the owner's decision). Other messages may be at any time.
+    """
+    changes = data.model_dump(exclude_none=True)
+    if not changes:
+        raise InvalidInput("nothing to change")
+    evening = data.evening_briefing_time
+    if evening is not None and evening < EVENING_EARLIEST:
+        raise NightEveningTime("evening briefing at night")
+    zone = data.timezone
+    if zone is not None and (zone in NOT_ZONES or zone not in available_timezones()):
+        raise InvalidInput("unknown time zone")
+    row = await uow.settings.row()
+    for name, value in changes.items():
+        setattr(row, name, value)
+    await uow.session.flush()
+    return Result(ok=True, message=SAVED)
+
+
+async def settings_view(uow: UnitOfWork) -> SettingsView:
+    """The user's settings as `/settings` shows them."""
+    row = await uow.settings.row()
+    return SettingsView(
+        morning_briefing=MessageSchedule(
+            enabled=row.morning_briefing_enabled, at=row.morning_briefing_time
+        ),
+        evening_briefing=MessageSchedule(
+            enabled=row.evening_briefing_enabled, at=row.evening_briefing_time
+        ),
+        weekly_report=MessageSchedule(enabled=row.weekly_report_enabled, at=row.weekly_report_time),
+        monthly_report=MessageSchedule(
+            enabled=row.monthly_report_enabled, at=row.monthly_report_time
+        ),
+        weekly_report_weekday=row.weekly_report_weekday,
+        monthly_report_day=row.monthly_report_day,
+        timezone=row.timezone,
+        storage_language=row.storage_language,
+    )

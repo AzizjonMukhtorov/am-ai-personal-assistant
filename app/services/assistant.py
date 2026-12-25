@@ -3,8 +3,8 @@
 Each call is parsed and checked (`app.services.tools`), its names and dates are
 resolved to IDs and UTC, then the task service runs it. Every call has its own
 savepoint: a bad call is rolled back and reported, the others still run in the
-caller's transaction, which the entry point commits. Tools of later features
-(messages, settings) are reported as `NotSupported`.
+caller's transaction, which the entry point commits. The tool of a later feature
+(messages) is reported as `NotSupported`.
 
 A task named in words (`task_ref.query`) is looked up with the full-text search:
 one match runs the call, none is `NoMatch`, several save the call as a pending
@@ -21,6 +21,7 @@ transcript is kept in the description after the model's own one.
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
+from datetime import time
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -42,6 +43,7 @@ from app.services.pending.service import create_pending, register_tool
 from app.services.projects.service import match_projects, propose_project
 from app.services.results import Ambiguous, PendingAction, Result, TaskBrief, TaskList
 from app.services.search.service import search_tasks, search_text
+from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
 from app.services.tools import (
@@ -52,6 +54,7 @@ from app.services.tools import (
     ParsedCall,
     SearchTasksArgs,
     TaskRef,
+    UpdateSettingsArgs,
     UpdateTaskArgs,
     check_call,
     parse_call,
@@ -212,6 +215,8 @@ async def _execute(
             description=args.description,
         )
         return _outcome(parsed, proposal)
+    if isinstance(args, UpdateSettingsArgs):
+        return _outcome(parsed, await update_settings(uow, _settings_data(args)))
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
@@ -226,6 +231,14 @@ async def _execute(
     if isinstance(args, CompleteTaskArgs):
         return _outcome(parsed, await complete_task(uow, task_id))
     return _outcome(parsed, await delete_task(uow, task_id))
+
+
+def _settings_data(args: UpdateSettingsArgs) -> UpdateSettingsData:
+    values = args.model_dump(exclude_none=True)
+    for name, value in values.items():
+        if name.endswith("_time"):
+            values[name] = time.fromisoformat(value)
+    return UpdateSettingsData(**values)
 
 
 def _outcome(parsed: ParsedCall, result: Result | PendingAction) -> CallOutcome:
