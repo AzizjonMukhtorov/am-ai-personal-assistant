@@ -9,7 +9,8 @@ import logging
 from asyncio import sleep
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
+from typing import Any
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
@@ -25,14 +26,19 @@ from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
-from app.bot.keyboards import task_card_keyboard, task_list_keyboard
-from app.bot.render import render_day_plan, render_task_card, render_task_list
+from app.bot.keyboards import evening_keyboard, task_card_keyboard, task_list_keyboard
+from app.bot.render import (
+    render_day_plan,
+    render_day_review,
+    render_task_card,
+    render_task_list,
+)
 from app.db.models import User
 from app.scheduler.service import MISFIRE_GRACE_SECONDS, schedule_daily
 from app.services.assistant import task_view
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
-from app.services.lists import day_plan, deadlines_after
+from app.services.lists import day_plan, day_review, deadlines_after
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.uow import UnitOfWork
 from app.services.users import get_user, list_users
@@ -40,6 +46,7 @@ from app.services.users import get_user, list_users
 REMINDERS_JOB_ID = "reminders"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
 MORNING_JOB_PREFIX = "morning_briefing:"
+EVENING_JOB_PREFIX = "evening_briefing:"
 # A daily message Telegram could not take is tried again this often, for this long.
 RETRY_EVERY = timedelta(minutes=1)
 RETRY_FOR = timedelta(hours=1)
@@ -99,10 +106,36 @@ async def schedule_briefings(
             at = await uow.settings.morning_briefing_time()
             timezone = (await user_timezone(uow)).key
         job_id = f"{MORNING_JOB_PREFIX}{user.id}"
-        if at is not None:
-            schedule_daily(scheduler, job_id, morning_job, at=at, timezone=timezone, args=[user.id])
-        elif scheduler.get_job(job_id) is not None:
-            scheduler.remove_job(job_id)
+        _schedule_or_remove(scheduler, job_id, morning_job, at, timezone, user.id)
+
+
+async def schedule_evening_briefings(
+    scheduler: AsyncIOScheduler, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Every user's evening briefing by their settings; a switched off one loses its job."""
+    async with session_factory() as session:
+        users = await list_users(session)
+    for user in users:
+        async with UnitOfWork(session_factory, user.id, origin="scheduler") as uow:
+            at = await uow.settings.evening_briefing_time()
+            timezone = (await user_timezone(uow)).key
+        job_id = f"{EVENING_JOB_PREFIX}{user.id}"
+        _schedule_or_remove(scheduler, job_id, evening_job, at, timezone, user.id)
+
+
+def _schedule_or_remove(
+    scheduler: AsyncIOScheduler,
+    job_id: str,
+    function: Callable[..., Any],
+    at: time | None,
+    timezone: str,
+    user_id: int,
+) -> None:
+    """A daily job of the user at `at`; no job if `at` is None."""
+    if at is not None:
+        schedule_daily(scheduler, job_id, function, at=at, timezone=timezone, args=[user_id])
+    elif scheduler.get_job(job_id) is not None:
+        scheduler.remove_job(job_id)
 
 
 def _configured() -> JobContext:
@@ -124,6 +157,47 @@ async def deadline_job(user_id: int) -> None:
 async def morning_job(user_id: int) -> None:
     context = _configured()
     await send_morning_briefing(context.bot, context.session_factory, user_id)
+
+
+async def evening_job(user_id: int) -> None:
+    context = _configured()
+    await send_evening_briefing(context.bot, context.session_factory, user_id)
+
+
+async def send_evening_briefing(
+    bot: Bot,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: int,
+    *,
+    clock: Clock | None = None,
+) -> None:
+    """Send what of the day is done and what is left; an empty day is a short message.
+
+    A run delayed past midnight is still about the day it was planned for.
+    """
+    clock = clock or SystemClock()
+    async with session_factory() as session:
+        user = await get_user(session, user_id)
+    if user is None:
+        return
+    async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+        at = await uow.settings.evening_time()
+        day = await _planned_day(uow, at)  # once: retries may end after midnight
+
+    async def send() -> None:
+        async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+            review = await day_review(uow, day)
+            late = day != uow.clock.now().astimezone(await user_timezone(uow)).date()
+            await _send_message(
+                bot,
+                user,
+                render_day_review(review, late=late),
+                evening_keyboard(review.left),
+                action="evening_briefing",
+            )
+            await uow.commit()
+
+    await _send_daily(send, clock, user_id=user_id, action="evening_briefing")
 
 
 async def send_morning_briefing(
@@ -214,7 +288,8 @@ async def send_deadline_eve(
     if user is None:
         return
     async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        evening = await _planned_evening(uow)  # once: retries may end long after midnight
+        at = await uow.settings.evening_time()
+        evening = await _planned_day(uow, at)  # once: retries may end long after midnight
 
     async def send() -> None:
         async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
@@ -235,12 +310,12 @@ async def send_deadline_eve(
     await _send_daily(send, clock, user_id=user_id, action="deadline_eve")
 
 
-async def _planned_evening(uow: UnitOfWork) -> date:
-    """The local day of the evening run happening now: yesterday if it is late past midnight."""
+async def _planned_day(uow: UnitOfWork, at: time) -> date:
+    """The local day of the daily run at `at` happening now: yesterday if it is late."""
     zone = await user_timezone(uow)
     now = uow.clock.now()
     yesterday = now.astimezone(zone).date() - timedelta(days=1)
-    planned = datetime.combine(yesterday, await uow.settings.evening_time(), tzinfo=zone)
+    planned = datetime.combine(yesterday, at, tzinfo=zone)
     late = now - planned <= timedelta(seconds=MISFIRE_GRACE_SECONDS)
     return yesterday if late else yesterday + timedelta(days=1)
 

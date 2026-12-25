@@ -10,7 +10,7 @@ from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
-from app.services.results import DayPlan, TaskBrief, TaskList
+from app.services.results import DayPlan, DayReview, TaskBrief, TaskList
 
 WEEKDAYS = (
     "понедельник",
@@ -174,6 +174,26 @@ def render_day_plan(plan: DayPlan) -> str:
         parts.append("\n".join(lines))
     if plan.has_more:
         parts.append(texts.PLAN_MORE.format(count=len(plan.tasks)))
+    return "\n\n".join(parts)
+
+
+def render_day_review(review: DayReview, *, late: bool = False) -> str:
+    """The evening briefing; only what is left is numbered, as only it has buttons."""
+    title = texts.EVENING_BRIEFING_LATE if late else texts.EVENING_BRIEFING
+    if not review.tasks:
+        return f"{title}\n{texts.EVENING_EMPTY}"
+    parts = [title]
+    if review.done:
+        lines = [f"• {escape(_list_title(task))}" for task in review.done]
+        parts.append("\n".join([texts.REVIEW_DONE, *lines]))
+    if review.left:
+        lines = [
+            _plan_item(number, task, review.timezone, with_date=False)
+            for number, task in enumerate(review.left, start=1)
+        ]
+        parts.append("\n".join([texts.REVIEW_LEFT, *lines]))
+    if review.has_more:
+        parts.append(texts.PLAN_MORE.format(count=len(review.tasks)))
     return "\n\n".join(parts)
 
 

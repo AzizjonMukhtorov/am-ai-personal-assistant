@@ -20,6 +20,8 @@ class TaskFilter:
 
     due_from: datetime | None = None  # inclusive
     due_before: datetime | None = None  # exclusive
+    completed_from: datetime | None = None  # inclusive
+    completed_before: datetime | None = None  # exclusive
     statuses: Sequence[TaskStatus] = ()
     # Open tasks due before this moment, in addition to `statuses`.
     overdue_at: datetime | None = None
@@ -156,6 +158,10 @@ class TaskRepository:
             query = query.where(Task.due_at >= criteria.due_from)
         if criteria.due_before is not None:
             query = query.where(Task.due_at < criteria.due_before)
+        if criteria.completed_from is not None:
+            query = query.where(Task.completed_at >= criteria.completed_from)
+        if criteria.completed_before is not None:
+            query = query.where(Task.completed_at < criteria.completed_before)
         statuses: list[ColumnElement[bool]] = []
         if criteria.statuses:
             statuses.append(Task.status.in_(criteria.statuses))

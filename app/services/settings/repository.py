@@ -42,6 +42,19 @@ class SettingsRepository:
             return DEFAULT_MORNING_TIME
         return row.morning_briefing_time if row.morning_briefing_enabled else None
 
+    async def evening_briefing_time(self) -> time | None:
+        """Local time of the evening briefing; None if it is switched off."""
+        row = (
+            await self._session.execute(
+                select(
+                    UserSettings.evening_briefing_enabled, UserSettings.evening_briefing_time
+                ).where(UserSettings.user_id == self._user_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return DEFAULT_EVENING_TIME
+        return row.evening_briefing_time if row.evening_briefing_enabled else None
+
     async def evening_time(self) -> time:
         """Local time of the evening messages."""
         at = await self._session.scalar(

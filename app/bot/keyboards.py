@@ -266,6 +266,22 @@ def task_list_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
+def evening_keyboard(tasks: Sequence[TaskBrief]) -> InlineKeyboardMarkup | None:
+    """«To tomorrow» and «choose a date» per task left, with its number in the message."""
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=f"{number}. {texts.BUTTON_TOMORROW}", callback_data=f"move:{task.id}:tomorrow"
+            ),
+            InlineKeyboardButton(
+                text=f"{number}. {texts.BUTTON_PICK_DATE}", callback_data=f"move:{task.id}:pick"
+            ),
+        ]
+        for number, task in enumerate(tasks, start=1)
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
 def after_press(
     markup: InlineKeyboardMarkup | None, data: str, undo_id: int | None
 ) -> InlineKeyboardMarkup | None:

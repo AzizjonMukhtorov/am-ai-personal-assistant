@@ -4,11 +4,11 @@ from datetime import date, datetime, time, timedelta
 from enum import StrEnum
 
 from app.config import TASK_LIST_LIMIT
-from app.db.models import TaskKind
+from app.db.models import TaskKind, TaskStatus
 from app.services.assistant import CallOutcome, find_tasks, task_brief
 from app.services.dates import user_timezone
 from app.services.dialog.service import remember_results
-from app.services.results import DayPlan, TaskBrief, TaskList
+from app.services.results import DayPlan, DayReview, TaskBrief, TaskList
 from app.services.tasks.repository import OPEN_STATUSES, TaskFilter
 from app.services.tools import Period, SearchStatus, SearchTasksArgs
 from app.services.uow import UnitOfWork
@@ -115,3 +115,34 @@ async def day_plan(uow: UnitOfWork) -> DayPlan:
         shown = TaskList(tasks=plan.tasks, timezone=plan.timezone, has_more=has_more)
         await remember_results(uow, [CallOutcome(tool="search_tasks", result=shown)])
     return plan
+
+
+async def day_review(uow: UnitOfWork, day: date) -> DayReview:
+    """The user's local day `day` in the evening, remembered in the dialog if not empty.
+
+    Left are the open tasks and meetings due that day, by priority; done are those completed
+    during it, whatever their due date. When there are more than TASK_LIST_LIMIT, what is
+    left is kept and the done ones take the room that remains.
+    """
+    zone = await user_timezone(uow)
+    start = datetime.combine(day, time.min, tzinfo=zone)
+    end = datetime.combine(day + timedelta(days=1), time.min, tzinfo=zone)
+    left = await uow.tasks.find(
+        TaskFilter(due_from=start, due_before=end, statuses=OPEN_STATUSES, by_priority=True),
+        TASK_LIST_LIMIT + 1,
+    )
+    room = max(TASK_LIST_LIMIT - len(left), 0)
+    done = await uow.tasks.find(
+        TaskFilter(completed_from=start, completed_before=end, statuses=(TaskStatus.DONE,)),
+        room + 1,
+    )
+    review = DayReview(
+        left=[task_brief(uow, task) for task in left[:TASK_LIST_LIMIT]],
+        done=[task_brief(uow, task) for task in done[:room]],
+        timezone=zone.key,
+        has_more=len(left) > TASK_LIST_LIMIT or len(done) > room,
+    )
+    if review.tasks:
+        shown = TaskList(tasks=review.tasks, timezone=zone.key, has_more=review.has_more)
+        await remember_results(uow, [CallOutcome(tool="search_tasks", result=shown)])
+    return review

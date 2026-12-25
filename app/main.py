@@ -31,6 +31,7 @@ from app.scheduler.jobs import (
     JobContext,
     configure,
     schedule_briefings,
+    schedule_evening_briefings,
     schedule_reminders,
     schedule_user_jobs,
 )
@@ -121,6 +122,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
         await get_or_create_user(session, settings.owner_telegram_id, settings.default_timezone)
     await schedule_user_jobs(components.scheduler, components.session_factory)
     await schedule_briefings(components.scheduler, components.session_factory)
+    await schedule_evening_briefings(components.scheduler, components.session_factory)
     logger.info("scheduler started", extra={"action": "scheduler"})
 
 

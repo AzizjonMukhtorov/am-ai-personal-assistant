@@ -51,6 +51,21 @@ class TaskList(BaseModel):
     has_more: bool = False
 
 
+class DayReview(BaseModel):
+    """What of a day is done and what is left, for the evening briefing."""
+
+    left: list[TaskBrief]
+    done: list[TaskBrief]
+    timezone: str
+    # More tasks belong here than are shown.
+    has_more: bool = False
+
+    @property
+    def tasks(self) -> list[TaskBrief]:
+        """The numbered ones first."""
+        return [*self.left, *self.done]
+
+
 class DayPlan(BaseModel):
     """Open tasks of the morning briefing, group by group in the order they are shown."""
 
