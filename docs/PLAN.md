@@ -32,7 +32,7 @@
 | M3. Голос | F-33 – F-34 | 2 / 2 |
 | M4. Поиск, проекты, повторы | F-35 – F-38 | 4 / 4 |
 | M4a. Команды и кнопки | F-38a – F-38c | 3 / 3 |
-| M5. Планировщик | F-39 – F-47 | 5 / 9 |
+| M5. Планировщик | F-39 – F-47 | 6 / 9 |
 | M6. Notion | F-48 – F-54 | 0 / 7 |
 | M7. Сообщения и бэкапы | F-55 – F-58 | 0 / 4 |
 
@@ -415,10 +415,11 @@
 - **Зависит от:** F-39, F-35.
 - **Сделано:** `day_plan` в `app/services/lists.py`, текст — `render_day_plan`, отправка — `send_morning_briefing` в `app/scheduler/jobs.py`, расписание — `schedule_briefings`; тесты — `tests/test_morning_briefing.py`.
 
-### [ ] F-44. Вечерний брифинг
+### [x] F-44. Вечерний брифинг
 
 - **Тесты:** показывает невыполненное за сегодня с кнопками «Перенести на завтра / Выбрать дату»; кнопки работают.
 - **Зависит от:** F-43, F-36.
+- **Сделано:** `day_review` в `app/services/lists.py`, текст — `render_day_review`, кнопки — `evening_keyboard`, отправка — `send_evening_briefing` в `app/scheduler/jobs.py`, расписание — `schedule_evening_briefings`; тесты — `tests/test_evening_briefing.py`.
 
 ### [ ] F-45. Недельный отчёт
 
