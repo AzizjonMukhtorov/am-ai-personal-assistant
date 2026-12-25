@@ -9,11 +9,11 @@ poller's business. «Создана» is Notion's own created time: it is read, 
 written.
 """
 
-import csv
-import io
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, tzinfo
+from itertools import groupby
 from typing import Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -64,6 +64,12 @@ PROJECT_STATUS_LABELS = {ProjectStatus.ACTIVE: "Активен", ProjectStatus.A
 TEXT_CONTENT_MAX = 2000  # one rich text object, counted in UTF-16 units
 TEXT_PARTS_MAX = 100
 RELATION_MAX = 100
+
+# An alias up to the next comma or line. Quotes are special only around a whole alias;
+# any other quote is a character of the name.
+ALIAS = re.compile(r'[^\S\n]*"((?:[^"]|"")*+)"[^\S\n]*(?=[,\n]|\Z)|([^,\n]*)')
+# What an address may lack where it is shown: "example.com" for "https://example.com/".
+URL_PREFIX = re.compile(r"^(?:https?://|mailto:|tel:)")
 
 
 class MappingError(ValueError):
@@ -159,9 +165,9 @@ def task_properties(task: TaskFields, refs: Refs) -> dict[str, Any]:
         KIND: _write_select(KIND, KIND_LABELS, task.kind),
         CATEGORY: _write_select(CATEGORY, refs.categories, task.category_id),
         PROJECTS: {"relation": _write_relation(task.project_ids, refs)},
-        DUE: _write_due(task.due_at, task.due_has_time, refs.zone),
+        DUE: _write_due(DUE, task.due_at, task.due_has_time, refs.zone),
         SOURCE: _write_select(SOURCE, SOURCE_LABELS, task.source),
-        COMPLETED: _write_moment(task.completed_at, refs.zone),
+        COMPLETED: _write_moment(COMPLETED, task.completed_at, refs.zone),
     }
 
 
@@ -211,18 +217,25 @@ def _write_relation(project_ids: Sequence[int], refs: Refs) -> list[dict[str, st
     return [{"id": refs.project_pages[project_id]} for project_id in project_ids]
 
 
-def _write_due(at: datetime | None, has_time: bool, zone: ZoneInfo) -> dict[str, Any]:
+def _write_due(name: str, at: datetime | None, has_time: bool, zone: ZoneInfo) -> dict[str, Any]:
     if at is None:
         return {"date": None}
-    local = at.astimezone(zone)
+    local = _in_zone(name, at, zone)
     start = local.isoformat() if has_time else local.date().isoformat()
     return {"date": {"start": start}}
 
 
-def _write_moment(at: datetime | None, zone: ZoneInfo) -> dict[str, Any]:
+def _write_moment(name: str, at: datetime | None, zone: ZoneInfo) -> dict[str, Any]:
     if at is None:
         return {"date": None}
-    return {"date": {"start": at.astimezone(zone).isoformat(timespec="milliseconds")}}
+    return {"date": {"start": _in_zone(name, at, zone).isoformat(timespec="milliseconds")}}
+
+
+def _in_zone(name: str, at: datetime, zone: tzinfo) -> datetime:
+    try:
+        return at.astimezone(zone)
+    except OverflowError:
+        raise MappingError(f"{name}: the date is out of range") from None
 
 
 def _join_aliases(aliases: Sequence[str]) -> str:
@@ -249,13 +262,15 @@ def parse_task_page(
     due_at, due_has_time = _read_date(properties, DUE, refs.zone)
     completed_at, completed_has_time = _read_date(properties, COMPLETED, refs.zone)
     if known is not None:
-        if _same_date(due_at, due_has_time, known.due_at, known.due_has_time, refs.zone):
+        if _same_date(DUE, due_at, due_has_time, known.due_at, known.due_has_time, refs.zone):
             due_at = known.due_at
-        if _same_date(completed_at, completed_has_time, known.completed_at, True, refs.zone):
+        if _same_date(
+            COMPLETED, completed_at, completed_has_time, known.completed_at, True, refs.zone
+        ):
             completed_at = known.completed_at
     fields = TaskFields(
         title=_read_text(properties, TITLE, "title"),
-        description=_read_text(properties, DESCRIPTION, "rich_text") or None,
+        description=_read_description(properties),
         status=_read_select(properties, STATUS, TASK_STATUS_LABELS),
         priority=_read_select(properties, PRIORITY, PRIORITY_LABELS),
         kind=_read_select(properties, KIND, KIND_LABELS),
@@ -278,7 +293,7 @@ def parse_project_page(page: Mapping[str, Any], refs: Refs) -> ProjectFields:
         aliases=_split_aliases(_read_text(properties, ALIASES, "rich_text")),
         default_category_id=_read_select(properties, CATEGORY, refs.categories),
         status=_read_select(properties, STATUS, PROJECT_STATUS_LABELS),
-        description=_read_text(properties, DESCRIPTION, "rich_text") or None,
+        description=_read_description(properties),
     )
 
 
@@ -291,7 +306,36 @@ def _value(properties: Mapping[str, Any], name: str, kind: str) -> Any:
 
 
 def _read_text(properties: Mapping[str, Any], name: str, kind: str) -> str:
+    """The visible text; formatting and link addresses are left out."""
     return "".join(part["plain_text"] for part in _value(properties, name, kind))
+
+
+def _read_description(properties: Mapping[str, Any]) -> str | None:
+    """The text with the address of every link after it: the database keeps text only.
+
+    An address that is already visible is not repeated, so reading what the bot wrote
+    adds nothing.
+    """
+    parts = _value(properties, DESCRIPTION, "rich_text")
+    # One link may be cut into parts by formatting.
+    links = [
+        (href, "".join(part["plain_text"] for part in group))
+        for href, group in groupby(parts, key=lambda part: part.get("href"))
+    ]
+    result = ""
+    for index, (href, text) in enumerate(links):
+        result += text
+        if not href or _bare_url(href) in map(_bare_url, text.split()):
+            continue
+        address = f" ({href})"
+        if not "".join(after for _, after in links[index + 1 :]).startswith(address):
+            visible = result.rstrip()
+            result = visible + address + result[len(visible) :]
+    return result or None
+
+
+def _bare_url(url: str) -> str:
+    return URL_PREFIX.sub("", url).rstrip("/")
 
 
 def _read_select[K](properties: Mapping[str, Any], name: str, labels: Mapping[K, str]) -> K | None:
@@ -340,7 +384,7 @@ def _read_date(
             day = date.fromisoformat(start)
         except ValueError:
             raise MappingError(f"{name}: not a date: {start!r}") from None
-        return datetime.combine(day, END_OF_DAY, tzinfo=zone).astimezone(UTC), False
+        return _in_zone(name, datetime.combine(day, END_OF_DAY, tzinfo=zone), UTC), False
     if value.get("time_zone"):
         try:
             zone = ZoneInfo(value["time_zone"])
@@ -356,10 +400,11 @@ def _parse_moment(name: str, value: str, zone: ZoneInfo) -> datetime:
         raise MappingError(f"{name}: not a date: {value!r}") from None
     if moment.tzinfo is None:
         moment = moment.replace(tzinfo=zone)
-    return moment.astimezone(UTC)
+    return _in_zone(name, moment, UTC)
 
 
 def _same_date(
+    name: str,
     read: datetime | None,
     read_has_time: bool,
     stored: datetime | None,
@@ -371,10 +416,20 @@ def _same_date(
         return False
     if read_has_time:
         return read.replace(second=0, microsecond=0) == stored.replace(second=0, microsecond=0)
-    return read.astimezone(zone).date() == stored.astimezone(zone).date()
+    return _in_zone(name, read, zone).date() == _in_zone(name, stored, zone).date()
 
 
 def _split_aliases(text: str) -> tuple[str, ...]:
     """Aliases separated by commas or lines, quoted where `_join_aliases` quoted them."""
-    rows = csv.reader(io.StringIO(text, newline=None), skipinitialspace=True)
-    return tuple(alias.strip() for row in rows for alias in row if alias.strip())
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    aliases: list[str] = []
+    start = 0
+    while start < len(text):
+        match = ALIAS.match(text, start)
+        assert match is not None  # the second branch matches anything, an empty string too
+        quoted, plain = match.groups()
+        alias = (plain if quoted is None else quoted.replace('""', '"')).strip()
+        if alias:
+            aliases.append(alias)
+        start = match.end() + 1
+    return tuple(aliases)
