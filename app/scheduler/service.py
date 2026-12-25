@@ -14,7 +14,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy import make_url
 
-# A job missed for longer (the bot was off) is not run late.
+# A job missed for longer (the bot was off) is not run late, unless it has its own limit.
 MISFIRE_GRACE_SECONDS = 60 * 60
 
 
@@ -81,10 +81,11 @@ def schedule_monthly(
     at: time,
     timezone: str,
     args: Sequence[Any] = (),
+    grace_seconds: int = MISFIRE_GRACE_SECONDS,
 ) -> None:
     """Like `schedule_daily`, on one day of the month (1 ... 28, so no month lacks it)."""
     trigger = CronTrigger(day=day, hour=at.hour, minute=at.minute, timezone=ZoneInfo(timezone))
-    _schedule(scheduler, job_id, function, trigger, timezone, args)
+    _schedule(scheduler, job_id, function, trigger, timezone, args, grace_seconds)
 
 
 def _schedule(
@@ -94,6 +95,7 @@ def _schedule(
     trigger: CronTrigger,
     timezone: str,
     args: Sequence[Any],
+    grace_seconds: int = MISFIRE_GRACE_SECONDS,
 ) -> None:
     stored = scheduler.get_job(job_id)
     if (
@@ -101,11 +103,14 @@ def _schedule(
         and (stored.func, stored.args) == (function, tuple(args))
         and (str(stored.trigger), str(stored.trigger.timezone)) == (str(trigger), timezone)
     ):
+        if stored.misfire_grace_time != grace_seconds:  # stored by an older version
+            stored.modify(misfire_grace_time=grace_seconds)
         return
     scheduler.add_job(
         function,
         trigger,
         args=list(args),
         id=job_id,
+        misfire_grace_time=grace_seconds,
         replace_existing=True,
     )

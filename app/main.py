@@ -120,11 +120,14 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
             session_factory=components.session_factory,
             # Tests of the other jobs start the scheduler without an AI client.
             ai=getattr(components, "ai", None),
+            scheduler=components.scheduler,
         )
     )
     # It logs every run, and reminders are checked every minute.
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
-    components.scheduler.start()
+    # Paused until the stored jobs are up to date: a run missed while the bot was off is
+    # judged by the limit of this version, not of the one that stored the job.
+    components.scheduler.start(paused=True)
     schedule_reminders(components.scheduler)
     # On an empty database the owner is not there yet, and the daily jobs are per user.
     async with components.session_factory() as session:
@@ -134,6 +137,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     await schedule_evening_briefings(components.scheduler, components.session_factory)
     await schedule_weekly_reports(components.scheduler, components.session_factory)
     await schedule_monthly_reports(components.scheduler, components.session_factory)
+    components.scheduler.resume()
     logger.info("scheduler started", extra={"action": "scheduler"})
 
 

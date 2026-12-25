@@ -62,6 +62,10 @@ MONTHLY_JOB_PREFIX = "monthly_report:"
 # A scheduled message Telegram could not take is tried again this often, for this long.
 RETRY_EVERY = timedelta(minutes=1)
 RETRY_FOR = timedelta(hours=1)
+# The monthly report is worth sending up to a day after its time (the owner's decision):
+# after the first hour it is tried this often.
+MONTHLY_LATE = timedelta(days=1)
+RETRY_LATER_EVERY = timedelta(minutes=15)
 
 logger = logging.getLogger(__name__)
 
@@ -72,6 +76,8 @@ class JobContext:
     session_factory: async_sessionmaker[AsyncSession]
     # Only the reports ask the model; without it they come with no conclusion.
     ai: AIClient | None = None
+    # Where the monthly job notes that it is not finished yet.
+    scheduler: AsyncIOScheduler | None = None
 
 
 _context: JobContext | None = None
@@ -164,15 +170,23 @@ async def schedule_weekly_reports(
 
 
 async def schedule_monthly_reports(
-    scheduler: AsyncIOScheduler, session_factory: async_sessionmaker[AsyncSession]
+    scheduler: AsyncIOScheduler,
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    clock: Clock | None = None,
 ) -> None:
-    """Every user's monthly report by their settings; a switched off one loses its job."""
+    """Every user's monthly report by their settings; a switched off one loses its job.
+
+    A run the bot stopped in the middle of is due again at its planned time; if that is
+    more than a day ago, the scheduler drops it as any other missed run.
+    """
     async with session_factory() as session:
         users = await list_users(session)
     for user in users:
-        async with UnitOfWork(session_factory, user.id, origin="scheduler") as uow:
+        async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
             schedule = await uow.settings.monthly_report_schedule()
             timezone = (await user_timezone(uow)).key
+            planned = None if schedule is None else await _last_month_time(uow, *schedule)
         job_id = f"{MONTHLY_JOB_PREFIX}{user.id}"
         if schedule is not None:
             day, at = schedule
@@ -184,7 +198,11 @@ async def schedule_monthly_reports(
                 at=at,
                 timezone=timezone,
                 args=[user.id],
+                grace_seconds=int(MONTHLY_LATE.total_seconds()),
             )
+            job = scheduler.get_job(job_id)
+            if job is not None and job.kwargs.get("unfinished"):
+                job.modify(next_run_time=planned)
         elif scheduler.get_job(job_id) is not None:
             scheduler.remove_job(job_id)
 
@@ -235,9 +253,23 @@ async def weekly_report_job(user_id: int) -> None:
     await send_weekly_report(context.bot, context.session_factory, user_id, ai=context.ai)
 
 
-async def monthly_report_job(user_id: int) -> None:
+async def monthly_report_job(user_id: int, unfinished: bool = False) -> None:
+    """Send the report, with a note in the stored job for as long as it is not finished.
+
+    APScheduler counts a run as made when it starts, but this one may wait for Telegram for
+    a day. The note (`unfinished`) is for `schedule_monthly_reports` after a restart.
+    """
     context = _configured()
+    _note_unfinished(context.scheduler, user_id, True)
     await send_monthly_report(context.bot, context.session_factory, user_id, ai=context.ai)
+    # Not in `finally`: a run that was broken off stays unfinished.
+    _note_unfinished(context.scheduler, user_id, False)
+
+
+def _note_unfinished(scheduler: AsyncIOScheduler | None, user_id: int, unfinished: bool) -> None:
+    job = None if scheduler is None else scheduler.get_job(f"{MONTHLY_JOB_PREFIX}{user_id}")
+    if job is not None:  # the report may be switched off while it waits
+        job.modify(kwargs={"unfinished": True} if unfinished else {})
 
 
 async def send_weekly_report(
@@ -254,10 +286,10 @@ async def send_weekly_report(
     """
     clock = clock or SystemClock()
 
-    async def read(uow: UnitOfWork) -> WeeklyReport:
+    async def read(uow: UnitOfWork) -> tuple[WeeklyReport, datetime]:
         schedule = await uow.settings.weekly_report_schedule()
         until = clock.now() if schedule is None else await _last_time(uow, schedule[1])
-        return await weekly_report(uow, until)
+        return await weekly_report(uow, until), clock.now() + RETRY_FOR
 
     await _send_report(
         bot,
@@ -281,14 +313,15 @@ async def send_monthly_report(
 ) -> None:
     """Send the figures of the past month with the model's conclusion, if it gives one.
 
-    The month is the one before the planned run, even if the run is late.
+    The month is the one before the planned run, even if the run is late. While Telegram is
+    out of reach, the report is tried for a day after the planned time.
     """
     clock = clock or SystemClock()
 
-    async def read(uow: UnitOfWork) -> MonthlyReport:
+    async def read(uow: UnitOfWork) -> tuple[MonthlyReport, datetime]:
         schedule = await uow.settings.monthly_report_schedule()
         until = clock.now() if schedule is None else await _last_month_time(uow, *schedule)
-        return await monthly_report(uow, until)
+        return await monthly_report(uow, until), until + MONTHLY_LATE
 
     await _send_report(
         bot,
@@ -306,20 +339,23 @@ async def _send_report[Report: PeriodReport](
     bot: Bot,
     session_factory: async_sessionmaker[AsyncSession],
     user_id: int,
-    read: Callable[[UnitOfWork], Awaitable[Report]],
+    read: Callable[[UnitOfWork], Awaitable[tuple[Report, datetime]]],
     render: Callable[[Report, str | None], str],
     *,
     ai: AIClient | None,
     clock: Clock,
     action: str,
 ) -> None:
-    """The figures are read and the model is asked once: retries send the same text."""
+    """The figures are read and the model is asked once: retries send the same text.
+
+    `read` gives the report and the moment after which it is not sent any more.
+    """
     async with session_factory() as session:
         user = await get_user(session, user_id)
     if user is None:
         return
     async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        report = await read(uow)
+        report, give_up_at = await read(uow)
     # No transaction is open while the model thinks.
     words = None if ai is None or report.empty else await conclusion(ai, report)
     text = render(report, words)
@@ -327,7 +363,7 @@ async def _send_report[Report: PeriodReport](
     async def send() -> None:
         await _send_message(bot, user, text, None, action=action)
 
-    await _send_daily(send, clock, user_id=user_id, action=action)
+    await _send_daily(send, clock, user_id=user_id, action=action, give_up_at=give_up_at)
 
 
 async def send_evening_briefing(
@@ -396,14 +432,22 @@ async def send_morning_briefing(
 
 
 async def _send_daily(
-    send: Callable[[], Awaitable[None]], clock: Clock, *, user_id: int, action: str
+    send: Callable[[], Awaitable[None]],
+    clock: Clock,
+    *,
+    user_id: int,
+    action: str,
+    give_up_at: datetime | None = None,
 ) -> None:
     """Run `send`, and again while Telegram is out of reach; a refusal is only logged.
+
+    It is tried every minute for an hour, then less often till `give_up_at`, if that is later.
 
     `send` opens its own transaction: each attempt reads the tasks anew, and none is held
     open during the wait.
     """
-    give_up_at = clock.now() + RETRY_FOR
+    often_until = clock.now() + RETRY_FOR
+    give_up_at = give_up_at or often_until
     while True:
         try:
             return await send()
@@ -413,18 +457,22 @@ async def _send_daily(
                 type(exc).__name__,
                 extra={"user_id": user_id, "action": action},
             )
-            pause = _retry_pause(exc)
+            pause = _retry_pause(
+                exc, RETRY_EVERY if clock.now() < often_until else RETRY_LATER_EVERY
+            )
             if pause is None or clock.now() + pause > give_up_at:
                 return
         await sleep(pause.total_seconds())
+        if clock.now() > give_up_at:  # the computer slept as well
+            return
 
 
-def _retry_pause(error: TelegramAPIError) -> timedelta | None:
+def _retry_pause(error: TelegramAPIError, usual: timedelta) -> timedelta | None:
     """How long to wait before the next attempt; None if it would fail the same way."""
     if isinstance(error, TelegramRetryAfter):
-        return max(RETRY_EVERY, timedelta(seconds=error.retry_after))
+        return max(usual, timedelta(seconds=error.retry_after))
     if isinstance(error, TelegramNetworkError | TelegramServerError):
-        return RETRY_EVERY
+        return usual
     return None
 
 
