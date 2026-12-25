@@ -626,6 +626,7 @@ async def test_application_has_settings_and_rescheduling() -> None:
     components = build(settings())
     try:
         assert "reschedule" in components.dispatcher.workflow_data
-        assert "settings" in [router.name for router in components.dispatcher.sub_routers]
+        [commands] = [r for r in components.dispatcher.sub_routers if r.name == "commands"]
+        assert "settings" in [router.name for router in commands.sub_routers]
     finally:
         await close(components)
