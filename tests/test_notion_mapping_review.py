@@ -1,4 +1,4 @@
-"""Review of F-48: links kept in descriptions, extreme dates, quotes in aliases."""
+"""Review of F-48: links in descriptions, extreme dates, quotes in aliases, «Создана»."""
 
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -7,8 +7,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from app.db.models import Task
 from app.notion.mapping import (
     MappingError,
+    TaskFields,
     parse_project_page,
     parse_task_page,
     project_properties,
@@ -164,3 +166,45 @@ def test_a_very_long_alias_is_read() -> None:
     page = as_page(project_properties(project, REFS), task=False)
 
     assert parse_project_page(page, REFS) == project
+
+
+# --- «Создана»: the database is the source, Notion only shows it ---
+
+CREATED_AT = datetime(2025, 11, 3, 4, 30, 15, tzinfo=UTC)
+
+
+def test_the_created_date_comes_from_the_stored_task() -> None:
+    task = Task(title="Урок", due_has_time=False, created_at=CREATED_AT)
+
+    assert TaskFields.of(task, []).created_at == CREATED_AT
+
+
+@pytest.mark.parametrize(
+    "edited", [None, date_value("2020-01-01"), date_value("2020-01-01T10:00:00+05:00")]
+)
+def test_an_edit_of_the_created_date_in_notion_changes_nothing(edited: Any) -> None:
+    known = replace(FULL, created_at=CREATED_AT)
+    page = as_page(task_properties(known, REFS))
+    page["properties"]["Создана"]["date"] = edited
+
+    assert parse_task_page(page, REFS, known=known).fields == known
+
+
+def test_the_created_date_of_an_unknown_page_is_not_taken_from_the_property() -> None:
+    page = page_with("Создана", date=date_value("2020-01-01"))
+
+    result = parse_task_page(page, REFS)
+
+    assert result.fields.created_at is None
+    assert result.created_at == datetime(2026, 3, 1, 9, 0, tzinfo=UTC)
+
+
+def test_an_unknown_created_date_is_left_alone_in_notion() -> None:
+    assert "Создана" not in task_properties(FULL, REFS)
+
+
+def test_the_created_property_of_another_type_is_an_error() -> None:
+    page = page_with("Создана", type="created_time", created_time="2026-03-01T09:00:00.000Z")
+
+    with pytest.raises(MappingError, match="Создана"):
+        parse_task_page(page, REFS)

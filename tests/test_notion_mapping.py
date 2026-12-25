@@ -114,7 +114,7 @@ def as_value(name: str, written: dict[str, Any]) -> dict[str, Any]:
 def as_page(properties: dict[str, Any], *, task: bool = True) -> dict[str, Any]:
     values = {name: as_value(name, value) for name, value in properties.items()}
     if task:
-        values["Создана"] = {"id": "crt", "type": "created_time", "created_time": CREATED}
+        values.setdefault("Создана", {"id": "crt", "type": "date", "date": None})
     else:
         values["Задачи"] = {"id": "tsk", "type": "relation", "relation": [], "has_more": False}
     return {
@@ -180,8 +180,12 @@ def test_empty_fields_clear_the_notion_values() -> None:
     assert set(properties) == set(task_properties(FULL, REFS))
 
 
-def test_created_time_is_never_written() -> None:
-    assert "Создана" not in task_properties(FULL, REFS)
+def test_the_created_date_of_the_task_is_written() -> None:
+    created_at = datetime(2025, 11, 3, 4, 30, 15, tzinfo=UTC)
+
+    properties = task_properties(replace(FULL, created_at=created_at), REFS)
+
+    assert properties["Создана"] == {"date": {"start": "2025-11-03T09:30:15.000+05:00"}}
 
 
 @pytest.mark.parametrize(
