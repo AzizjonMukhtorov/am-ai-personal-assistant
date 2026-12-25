@@ -64,6 +64,7 @@ select = ["E", "W", "F", "I", "UP", "B", "BLE", "SIM", "RUF"]
 "tests/test_menu_keyboard.py" = ["RUF001"]
 "tests/test_task_list.py" = ["RUF001", "RUF002", "RUF003"]
 "tests/test_evening_briefing.py" = ["RUF001", "RUF002"]
+"tests/test_weekly_report.py" = ["RUF001"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["app"]
