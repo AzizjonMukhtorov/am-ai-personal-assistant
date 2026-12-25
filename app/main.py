@@ -30,7 +30,7 @@ from app.bot.handlers import settings as settings_handlers
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
-from app.notion.client import NotionClient
+from app.notion.client import NotionClient, Pacer
 from app.notion.connect import NotionSetup
 from app.scheduler.jobs import (
     JobContext,
@@ -112,7 +112,8 @@ def build(settings: Settings) -> Components:
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
     token = settings.notion_token
-    notion = None if token is None else NotionClient(token, http)
+    # One pace for the queue and the button: the limit of requests is one, too.
+    notion = None if token is None else NotionClient(token, http, pace=Pacer())
     dispatcher.workflow_data["notion"] = notion_setup(settings, notion)
     scheduler = create_scheduler(settings.database_url.get_secret_value())
     dispatcher.workflow_data["reschedule"] = partial(reschedule, scheduler, session_factory)

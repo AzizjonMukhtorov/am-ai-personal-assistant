@@ -9,10 +9,14 @@ import asyncio
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime
 from typing import Any
 
 import httpx
 from pydantic import SecretStr
+
+from app.config import NOTION_REQUEST_INTERVAL_S
+from app.services.clock import Clock, SystemClock
 
 BASE_URL = "https://api.notion.com/v1"
 # ADR-028. A newer version changes what requests return: check the whole module first.
@@ -34,11 +38,34 @@ logger = logging.getLogger(__name__)
 
 
 class NotionError(Exception):
-    """A request that failed; `status` is None if Notion gave no usable answer."""
+    """A request that failed; `status` is None if Notion gave no usable answer.
 
-    def __init__(self, status: int | None = None) -> None:
+    `retry_after` is how many seconds Notion asked to wait, if it did.
+    """
+
+    def __init__(self, status: int | None = None, *, retry_after: float | None = None) -> None:
         super().__init__(f"Notion request failed: {status or 'no answer'}")
         self.status = status
+        self.retry_after = retry_after
+
+
+class Pacer:
+    """Keeps requests at least `NOTION_REQUEST_INTERVAL_S` apart; one for all who send them."""
+
+    def __init__(self, *, clock: Clock | None = None, sleep: Sleep = asyncio.sleep) -> None:
+        self._clock: Clock = clock or SystemClock()
+        self._sleep = sleep
+        self._lock = asyncio.Lock()
+        self._requested_at: datetime | None = None
+
+    async def __call__(self) -> None:
+        async with self._lock:
+            if self._requested_at is not None:
+                passed = (self._clock.now() - self._requested_at).total_seconds()
+                wait = min(NOTION_REQUEST_INTERVAL_S - passed, NOTION_REQUEST_INTERVAL_S)
+                if wait > 0:
+                    await self._sleep(wait)
+            self._requested_at = self._clock.now()
 
 
 class NotionClient:
@@ -56,7 +83,12 @@ class NotionClient:
         self._pace = pace
 
     def paced(self, pace: Pace) -> "NotionClient":
-        """The same client that awaits `pace` before every request, repeated ones too."""
+        """The client that awaits `pace` before every request, repeated ones too.
+
+        One that has a pace keeps it: the limit is shared by all who use the client.
+        """
+        if self._pace is not None:
+            return self
         return NotionClient(self._token, self._http, sleep=self._sleep, pace=pace)
 
     async def request(
@@ -80,6 +112,7 @@ class NotionClient:
         for attempt in range(1, ATTEMPTS + 1):
             last = attempt == ATTEMPTS
             delay = float(attempt)
+            asked: float | None = None
             if self._pace is not None:
                 await self._pace()
             try:
@@ -108,11 +141,12 @@ class NotionClient:
                     return _object(response)
                 _log(method, f"{status} {_code(response)}")
                 if status in NOT_PROCESSED:
-                    delay = _retry_after(response, delay)
+                    asked = _retry_after(response)
+                    delay = delay if asked is None else asked
                 elif not (reading and status >= 500):
                     raise NotionError(status)
                 if last or delay > MAX_RETRY_AFTER_S:
-                    raise NotionError(status)
+                    raise NotionError(status, retry_after=asked)
             await self._sleep(delay)
         raise AssertionError("unreachable")
 
@@ -135,9 +169,9 @@ def _code(response: httpx.Response) -> str:
         return ""
 
 
-def _retry_after(response: httpx.Response, default: float) -> float:
+def _retry_after(response: httpx.Response) -> float | None:
     value = response.headers.get("Retry-After", "")
-    return int(value) if value.isascii() and value.isdigit() else default
+    return float(value) if value.isascii() and value.isdigit() else None
 
 
 def _log(method: str, what: str) -> None:

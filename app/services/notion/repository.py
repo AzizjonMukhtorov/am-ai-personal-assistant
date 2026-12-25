@@ -16,25 +16,23 @@ ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Proj
 
 
 async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, str, int]]:
-    """User, type and ID of every record whose oldest queued change is due, longest first.
+    """User, type and ID of every record that has a due change, the longest due first.
 
     Only of users whose Notion is connected.
     """
-    oldest = (
-        select(func.min(NotionOutbox.id))
+    since = func.min(NotionOutbox.next_attempt_at)
+    rows = await session.execute(
+        select(NotionOutbox.user_id, NotionOutbox.entity_type, NotionOutbox.entity_id)
         .join(UserSettings, UserSettings.user_id == NotionOutbox.user_id)
         .where(
             UserSettings.notion_enabled,
             UserSettings.notion_tasks_db_id.is_not(None),
             UserSettings.notion_projects_db_id.is_not(None),
             NotionOutbox.entity_type.in_(ENTITIES),
+            NotionOutbox.next_attempt_at <= now,
         )
         .group_by(NotionOutbox.user_id, NotionOutbox.entity_type, NotionOutbox.entity_id)
-    )
-    rows = await session.execute(
-        select(NotionOutbox.user_id, NotionOutbox.entity_type, NotionOutbox.entity_id)
-        .where(NotionOutbox.id.in_(oldest), NotionOutbox.next_attempt_at <= now)
-        .order_by(NotionOutbox.next_attempt_at, NotionOutbox.id)
+        .order_by(since, func.min(NotionOutbox.id))
     )
     return [(user_id, entity_type, entity_id) for user_id, entity_type, entity_id in rows]
 
@@ -57,22 +55,33 @@ class OutboxRepository:
         )
         return list(result)
 
-    async def postpone(
-        self,
-        ids: Sequence[int],
-        *,
-        attempts: int,
-        next_attempt_at: datetime | None = None,
-        error: str | None = None,
+    async def note_attempt(
+        self, ids: Sequence[int], *, next_attempt_at: datetime | None = None
     ) -> None:
-        """Note an attempt; without a new time the rows stay due."""
-        values: dict[str, Any] = {"attempts": attempts, "last_error": error}
+        """Count an attempt before it is made; without a new time the rows stay due."""
+        values: dict[str, Any] = {"attempts": NotionOutbox.attempts + 1, "last_error": None}
         if next_attempt_at is not None:
             values["next_attempt_at"] = next_attempt_at
         await self._session.execute(
             update(NotionOutbox)
             .where(NotionOutbox.user_id == self._user_id, NotionOutbox.id.in_(ids))
             .values(values)
+            .execution_options(synchronize_session=False)
+        )
+
+    async def postpone(self, row_id: int, next_attempt_at: datetime, *, error: str) -> None:
+        await self._session.execute(
+            update(NotionOutbox)
+            .where(NotionOutbox.user_id == self._user_id, NotionOutbox.id == row_id)
+            .values(next_attempt_at=next_attempt_at, last_error=error)
+        )
+
+    async def hurry(self, moment: datetime) -> None:
+        """Try every queued change at `moment` or earlier, however long it was put off."""
+        await self._session.execute(
+            update(NotionOutbox)
+            .where(NotionOutbox.user_id == self._user_id, NotionOutbox.next_attempt_at > moment)
+            .values(next_attempt_at=moment)
         )
 
     async def delete(self, ids: Sequence[int]) -> None:

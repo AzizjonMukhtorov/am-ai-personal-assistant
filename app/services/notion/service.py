@@ -1,5 +1,8 @@
 """`connect_notion`: the databases in the owner's Notion and their IDs in the settings."""
 
+from datetime import timedelta
+
+from app.config import NOTION_FIND_AFTER_S
 from app.notion.connect import NotionSetup, ensure_databases
 from app.services.errors import NotionNotConfigured
 from app.services.results import NotionConnection
@@ -36,5 +39,7 @@ async def connect_notion(uow: UnitOfWork, setup: NotionSetup | None) -> NotionCo
         row.notion_tasks_db_id = bases.tasks_id
         if bases.problem is None:
             row.notion_enabled = True
+            # What Notion refused may have waited for this: a base or the access is back.
+            await uow.outbox.hurry(uow.clock.now() + timedelta(seconds=NOTION_FIND_AFTER_S))
         await uow.session.flush()
     return NotionConnection(created=bases.created, problem=bases.problem, base=bases.base)

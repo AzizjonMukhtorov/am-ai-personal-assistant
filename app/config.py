@@ -88,6 +88,11 @@ NOTION_REQUEST_INTERVAL_S = 0.34
 # Delay before a failed change is sent again; it doubles up to the maximum.
 NOTION_RETRY_FIRST_S = 5
 NOTION_RETRY_MAX_S = 600
+# The maximum for a change Notion refuses: the same request will hardly be taken. Also the
+# longest wait asked for by Notion that is believed.
+NOTION_RETRY_REFUSED_MAX_S = 24 * 60 * 60
+# How long a page that may have been created is given to appear in the search of Notion.
+NOTION_FIND_AFTER_S = 60
 # How often the queue is looked at.
 NOTION_QUEUE_IDLE_S = 5
 # Notion refuses a larger request.
