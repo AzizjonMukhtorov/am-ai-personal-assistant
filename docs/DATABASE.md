@@ -73,6 +73,8 @@ erDiagram
 | `notion_reports_page_id` | `text` | |
 | `notion_last_sync_at` | `timestamptz` | |
 
+Меняет `update_settings` (F-47). `evening_briefing_time` раньше 05:00 сервис не принимает; ограничения в самой базе нет.
+
 ### categories
 
 Засеваются миграцией `0002` как системные (`user_id = NULL`): Teaching, Team Management, Development, Education Projects, Startup & Business, Family, Finance, Health & Fitness, Self-development, Personal.
