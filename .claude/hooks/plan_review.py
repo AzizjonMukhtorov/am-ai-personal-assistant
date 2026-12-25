@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hook that drives the review chain: finished feature -> tester -> fixer.
+"""Hook that drives the plan loop: feature -> tester -> fixer -> next feature.
 
 A commit that marks plan features `[x]` opens a chain owned by the committing
 session. The Stop hook does not let that session end its turn while the next
@@ -8,9 +8,13 @@ worktrees share it: the tester works in his own worktree and his final message
 is saved from there.
 
 Stages: `finished` (start the tester) -> `testing` (wait for the report) ->
-`reported` (start the fixer) -> the chain is closed.
+`reported` (start the fixer) -> `fixing` (wait for him) -> `reviewed` (start the
+builder with the next feature) -> the chain is closed. A clean report leads
+straight to `reviewed`. The builder's commit opens the next chain; if he stops
+with a question instead, no chain is open and the loop waits for the owner.
 
-`plan_review.py skip F-NN` closes a chain by hand.
+`plan_review.py skip F-NN` closes a chain by hand; `pause` and `resume` stop
+and continue the loop, reviews already open are finished anyway.
 """
 
 import json
@@ -23,11 +27,14 @@ from pathlib import Path
 from typing import Any
 
 DONE = re.compile(r"^### \[x\] (F-\d+[a-z]?)\.", re.MULTILINE)
+TODO = re.compile(r"^### \[ \] (F-\d+[a-z]?)\.", re.MULTILINE)
 FEATURE = re.compile(r"F-\d+[a-z]?")
 VERDICT = re.compile(r"\bпринят[аоы]?\b", re.IGNORECASE)
 FINDINGS = re.compile(
     r"\[(критично|важно|мелочь)\]|требования без теста|с замечаниями|не принят", re.IGNORECASE
 )
+FIXED = re.compile(r"исправлени\w* по ревью", re.IGNORECASE)
+PAUSED = "plan-loop-paused"
 
 Chain = dict[str, Any]
 
@@ -79,9 +86,9 @@ def tester_request(chain: Chain, main_checkout: Path) -> str:
         f"«user_asked», context «fresh», use_worktree true, title «Ревью {features}». В prompt: "
         f"прочитать {main_checkout}/.claude/agents/tester.md и действовать по нему; функции "
         f"{features}; в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
-        f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен — "
-        "запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, сразу "
-        "передай его исправителю (AGENTS.md, «Исправление находок»)."
+        f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен "
+        "или отказал — запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, "
+        "сразу передай его исправителю (AGENTS.md, «Исправление находок»)."
     )
 
 
@@ -96,19 +103,35 @@ def fixer_request(chain: Chain) -> str:
     )
 
 
+def builder_request(feature: str) -> str:
+    return (
+        f"Ревью закончено, следующая функция плана — {feature}. По правилу владельца из "
+        "AGENTS.md («Цикл по плану») передай владельцу итог ревью и сразу, без вопроса, запусти "
+        f"исполнителя: субагент builder, description «Выполнить {feature}», в prompt — номер "
+        "функции и ответы владельца, которые её касаются. Если тип builder недоступен — обычный "
+        "субагент, который прочитает .claude/agents/builder.md и будет действовать по нему. "
+        "Если владелец просил остановиться: `python3 .claude/hooks/plan_review.py pause`."
+    )
+
+
 def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> dict[str, Any]:
     if data.get("tool_name") == "Bash":
         new = newly_done(root, common)
         if not new:
             return {}
+        by_subagent = bool(data.get("agent_id"))
         chain = {
             "features": new,
             "sha": git(root, "rev-parse", "HEAD").strip(),
             "session": data.get("session_id"),
             "stage": "finished",
+            # The stage whose request the working session has already seen.
+            "asked": None if by_subagent else "finished",
         }
         chains.items.append(chain)
         chains.save()
+        if by_subagent:
+            return {}  # the main session starts the tester when the builder ends
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -122,6 +145,14 @@ def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
     kind = call.get("subagent_type")
     is_fixer = kind == "fixer" or "agents/fixer.md" in prompt
     is_tester = kind == "tester" or "agents/tester.md" in prompt
+    if kind == "builder" or "agents/builder.md" in prompt:
+        chains.items = [
+            chain
+            for chain in chains.items
+            if chain["stage"] != "reviewed" or chain["session"] != data.get("session_id")
+        ]
+        chains.save()
+        return {}
     if not (is_fixer or is_tester):
         return {}
     title = f"{call.get('title', '')} {call.get('description', '')}"
@@ -136,10 +167,7 @@ def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
         )
     ]
     for chain in started:
-        if is_fixer:
-            chains.items.remove(chain)
-        else:
-            chain["stage"] = "testing"
+        chain["stage"] = "fixing" if is_fixer else "testing"
     if started:
         chains.save()
     return {}
@@ -164,32 +192,63 @@ def take_report(data: dict[str, Any], common: Path, chains: Chains) -> None:
         if FINDINGS.search(text):
             chain.update(stage="reported", report=str(report))
         else:
-            chains.items.remove(chain)
+            chain["stage"] = "reviewed"
         chains.save()
 
 
-def on_stop(data: dict[str, Any], common: Path, chains: Chains) -> dict[str, Any]:
-    if data.get("stop_hook_active"):
-        return {}  # already reminded in this turn
-    requests = []
+def take_fixes(data: dict[str, Any], chains: Chains) -> None:
+    """Moves a chain on when the fixer's final message arrives."""
+    text = str(data.get("last_assistant_message") or "")
+    if not FIXED.search(text):
+        return  # he has only paused, for example to wait for the tests
+    named = set(FEATURE.findall(text))
     for chain in chains.items:
-        if chain["session"] != data.get("session_id"):
-            continue
+        own = chain["session"] == data.get("session_id")
+        if data["hook_event_name"] == "Stop" and own:
+            continue  # the working session retells the report to the owner
+        if chain["stage"] == "fixing" and named & set(chain["features"]):
+            chain["stage"] = "reviewed"
+            chains.save()
+
+
+def next_feature(root: str) -> str | None:
+    found = TODO.search(git(root, "show", "HEAD:docs/PLAN.md"))
+    return found.group(1) if found else None
+
+
+def on_stop(data: dict[str, Any], root: str, common: Path, chains: Chains) -> dict[str, Any]:
+    own = [chain for chain in chains.items if chain["session"] == data.get("session_id")]
+    # Within one turn every stage is asked for once.
+    repeated = bool(data.get("stop_hook_active"))
+    asking = [chain for chain in own if not repeated or chain.get("asked") != chain["stage"]]
+    requests = []
+    for chain in asking:
         if chain["stage"] == "finished":
             requests.append(tester_request(chain, common.parent))
         elif chain["stage"] == "reported":
             requests.append(fixer_request(chain))
+    if requests:
+        requests.append(
+            "Только если владелец сам отказался от этого шага: "
+            "`python3 .claude/hooks/plan_review.py skip F-NN`."
+        )
+    elif asking and all(chain["stage"] == "reviewed" for chain in own):
+        feature = next_feature(root)
+        if feature is None:
+            chains.items = [chain for chain in chains.items if chain not in own]
+            chains.save()
+        elif not (common / PAUSED).exists():
+            requests.append(builder_request(feature))
     if not requests:
         return {}
-    requests.append(
-        "Только если владелец сам отказался от этого шага: "
-        "`python3 .claude/hooks/plan_review.py skip F-NN`."
-    )
+    for chain in asking:
+        chain["asked"] = chain["stage"]
+    chains.save()
     return {"decision": "block", "reason": "\n\n".join(requests)}
 
 
 def main() -> None:
-    # scripts/autopilot.sh runs both agents itself.
+    # scripts/autopilot.sh runs the whole loop itself.
     if os.environ.get("AM_AUTOPILOT"):
         return
     root = os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
@@ -200,6 +259,12 @@ def main() -> None:
             chains.drop(set(sys.argv[2:]))
             chains.save()
             return
+        if sys.argv[1:] == ["pause"]:
+            (common / PAUSED).touch()
+            return
+        if sys.argv[1:] == ["resume"]:
+            (common / PAUSED).unlink(missing_ok=True)
+            return
         data = json.load(sys.stdin)
         event = data.get("hook_event_name")
         output: dict[str, Any] = {}
@@ -207,8 +272,9 @@ def main() -> None:
             output = on_tool(data, root, common, chains)
         elif event in ("Stop", "SubagentStop"):
             take_report(data, common, chains)
+            take_fixes(data, chains)
             if event == "Stop":
-                output = on_stop(data, common, chains)
+                output = on_stop(data, root, common, chains)
     except (subprocess.SubprocessError, OSError, ValueError):
         return
     if output:
