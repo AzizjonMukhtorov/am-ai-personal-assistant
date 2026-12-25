@@ -285,7 +285,7 @@ class UpdateSettingsArgs(_Args):
             return value
         try:
             ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
+        except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a directory, like Europe
             raise ValueError("unknown IANA time zone") from None
         return value
 

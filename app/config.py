@@ -156,7 +156,7 @@ class Settings(BaseSettings):
     def _known_timezone(cls, value: str) -> str:
         try:
             ZoneInfo(value)
-        except (ZoneInfoNotFoundError, ValueError):
+        except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a directory, like Europe
             raise ValueError("must be an IANA time zone, e.g. Asia/Dushanbe") from None
         return value
 

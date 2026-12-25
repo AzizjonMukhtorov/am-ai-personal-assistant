@@ -85,7 +85,7 @@ async def user_timezone(uow: UnitOfWork) -> ZoneInfo:
     name = await uow.settings.timezone()
     try:
         return ZoneInfo(name or DEFAULT_TIMEZONE)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, OSError):  # OSError: a directory, like Europe
         return ZoneInfo(DEFAULT_TIMEZONE)
 
 

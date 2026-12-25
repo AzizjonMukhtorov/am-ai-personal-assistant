@@ -7,6 +7,10 @@ moving or closing a task changes only that table.
 A change of settings moves the jobs, so a job may come due again in a day or month whose
 message is already sent. What was sent is noted in the `deadline_eve` job, the only one a
 user always has, and the job skips that period (ADR-026).
+
+A change may also come while a message waits for Telegram, or fail to move the jobs. So a
+report is about the time its stored job was planned for, not the one in the settings, and
+every attempt to send checks that the message is still switched on.
 """
 
 import logging
@@ -25,6 +29,7 @@ from aiogram.exceptions import (
     TelegramServerError,
 )
 from aiogram.types import InlineKeyboardMarkup
+from apscheduler.job import Job
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -70,6 +75,8 @@ RETRY_FOR = timedelta(hours=1)
 # after the first hour it is tried this often.
 MONTHLY_LATE = timedelta(days=1)
 RETRY_LATER_EVERY = timedelta(minutes=15)
+# Longer than the time between two runs of any job here.
+LONGEST_PERIOD = timedelta(days=32)
 
 logger = logging.getLogger(__name__)
 
@@ -196,6 +203,9 @@ async def schedule_monthly_reports(
 
     A run the bot stopped in the middle of is due again at its planned time; if that is
     more than a day ago, the scheduler drops it as any other missed run.
+
+    The job of a report switched off while it waits for Telegram is only paused, so that its
+    note is still there if the report is switched on again; the run removes it at its end.
     """
     async with session_factory() as session:
         users = await list_users(session)
@@ -218,10 +228,18 @@ async def schedule_monthly_reports(
                 grace_seconds=int(MONTHLY_LATE.total_seconds()),
             )
             job = scheduler.get_job(job_id)
+            if job is not None and job.next_run_time is None:
+                job.resume()
             if restore_unfinished and job is not None and job.kwargs.get("unfinished"):
                 job.modify(next_run_time=planned)
-        elif scheduler.get_job(job_id) is not None:
-            scheduler.remove_job(job_id)
+            continue
+        job = scheduler.get_job(job_id)
+        if job is None:
+            continue
+        if job.kwargs.get("unfinished") and not restore_unfinished:
+            job.pause()
+        else:
+            job.remove()
 
 
 def _schedule_or_remove(
@@ -286,12 +304,20 @@ async def evening_job(user_id: int) -> None:
 
 async def weekly_report_job(user_id: int) -> None:
     context = _configured()
+    planned = _planned_time(context.scheduler, f"{WEEKLY_JOB_PREFIX}{user_id}")
+
+    async def day(uow: UnitOfWork) -> str | None:
+        end = planned or await _weekly_time(uow)
+        return None if end is None else end.date().isoformat()
+
     await _once(
         context,
         user_id,
         "weekly_report",
-        _weekly_day,
-        lambda: send_weekly_report(context.bot, context.session_factory, user_id, ai=context.ai),
+        day,
+        lambda: send_weekly_report(
+            context.bot, context.session_factory, user_id, ai=context.ai, planned=planned
+        ),
     )
 
 
@@ -302,13 +328,21 @@ async def monthly_report_job(user_id: int, unfinished: bool = False) -> None:
     a day. The note (`unfinished`) is for `schedule_monthly_reports` after a restart.
     """
     context = _configured()
+    planned = _planned_time(context.scheduler, f"{MONTHLY_JOB_PREFIX}{user_id}")
     _note_unfinished(context.scheduler, user_id, True)
+
+    async def month(uow: UnitOfWork) -> str | None:
+        end = planned or await _monthly_time(uow)
+        return None if end is None else f"{end:%Y-%m}"
+
     await _once(
         context,
         user_id,
         "monthly_report",
-        _report_month,
-        lambda: send_monthly_report(context.bot, context.session_factory, user_id, ai=context.ai),
+        month,
+        lambda: send_monthly_report(
+            context.bot, context.session_factory, user_id, ai=context.ai, planned=planned
+        ),
     )
     # Not in `finally`: a run that was broken off stays unfinished.
     _note_unfinished(context.scheduler, user_id, False)
@@ -358,19 +392,45 @@ async def _morning_day(uow: UnitOfWork) -> str | None:
     return None if at is None else (await _planned_day(uow, at)).isoformat()
 
 
-async def _weekly_day(uow: UnitOfWork) -> str | None:
+def _planned_time(scheduler: AsyncIOScheduler | None, job_id: str) -> datetime | None:
+    """The time the run happening now was planned for, in the time zone of its job.
+
+    The settings may already say another time, if the jobs could not be moved after a change.
+    None if there is no such job.
+    """
+    job = None if scheduler is None else scheduler.get_job(job_id)
+    if job is None:
+        return None
+    now = SystemClock().now()
+    planned: datetime | None = None
+    moment = job.trigger.get_next_fire_time(None, now - LONGEST_PERIOD)
+    while moment is not None and moment <= now:
+        planned = moment
+        moment = job.trigger.get_next_fire_time(planned, now)
+    return planned
+
+
+async def _weekly_time(uow: UnitOfWork) -> datetime | None:
+    """The latest time of the weekly report by the settings; None if it is switched off."""
     schedule = await uow.settings.weekly_report_schedule()
-    return None if schedule is None else (await _last_time(uow, schedule[1])).date().isoformat()
+    return None if schedule is None else await _last_time(uow, schedule[1])
 
 
-async def _report_month(uow: UnitOfWork) -> str | None:
+async def _monthly_time(uow: UnitOfWork) -> datetime | None:
+    """The latest time of the monthly report by the settings; None if it is switched off."""
     schedule = await uow.settings.monthly_report_schedule()
-    return None if schedule is None else f"{await _last_month_time(uow, *schedule):%Y-%m}"
+    return None if schedule is None else await _last_month_time(uow, *schedule)
 
 
 def _note_unfinished(scheduler: AsyncIOScheduler | None, user_id: int, unfinished: bool) -> None:
-    job = None if scheduler is None else scheduler.get_job(f"{MONTHLY_JOB_PREFIX}{user_id}")
-    if job is not None:  # the report may be switched off while it waits
+    job: Job | None = (
+        None if scheduler is None else scheduler.get_job(f"{MONTHLY_JOB_PREFIX}{user_id}")
+    )
+    if job is None:
+        return
+    if job.next_run_time is None and not unfinished:  # switched off while it waited
+        job.remove()
+    else:
         job.modify(kwargs={"unfinished": True} if unfinished else {})
 
 
@@ -381,16 +441,17 @@ async def send_weekly_report(
     *,
     ai: AIClient | None,
     clock: Clock | None = None,
+    planned: datetime | None = None,
 ) -> bool:
     """Send the figures of the week with the model's conclusion, if it gives one.
 
-    The week ends at the planned time, even if the run is late.
+    The week ends at the planned time, even if the run is late; without `planned` it is the
+    time in the settings.
     """
     clock = clock or SystemClock()
 
     async def read(uow: UnitOfWork) -> tuple[WeeklyReport, datetime]:
-        schedule = await uow.settings.weekly_report_schedule()
-        until = clock.now() if schedule is None else await _last_time(uow, schedule[1])
+        until = planned or await _weekly_time(uow) or clock.now()
         return await weekly_report(uow, until), clock.now() + RETRY_FOR
 
     return await _send_report(
@@ -412,18 +473,21 @@ async def send_monthly_report(
     *,
     ai: AIClient | None,
     clock: Clock | None = None,
+    planned: datetime | None = None,
 ) -> bool:
     """Send the figures of the past month with the model's conclusion, if it gives one.
 
     The month is the one before the planned run, even if the run is late. While Telegram is
-    out of reach, the report is tried for a day after the planned time.
+    out of reach, the report is tried for a day after the planned time. Without `planned` it
+    is the time in the settings.
     """
     clock = clock or SystemClock()
 
     async def read(uow: UnitOfWork) -> tuple[MonthlyReport, datetime]:
-        schedule = await uow.settings.monthly_report_schedule()
-        until = clock.now() if schedule is None else await _last_month_time(uow, *schedule)
-        return await monthly_report(uow, until), until + MONTHLY_LATE
+        until = planned or await _monthly_time(uow) or clock.now()
+        # The month on the clock of the job: in a new time zone it may still be the last one.
+        month = until.replace(tzinfo=await user_timezone(uow)) if planned else until
+        return await monthly_report(uow, month), until + MONTHLY_LATE
 
     return await _send_report(
         bot,
@@ -465,7 +529,9 @@ async def _send_report[Report: PeriodReport](
     async def send() -> None:
         await _send_message(bot, user, text, None, action=action)
 
-    return await _send_daily(send, clock, user_id=user_id, action=action, give_up_at=give_up_at)
+    return await _send_daily(
+        send, session_factory, clock, user_id=user_id, action=action, give_up_at=give_up_at
+    )
 
 
 async def send_evening_briefing(
@@ -501,7 +567,9 @@ async def send_evening_briefing(
             )
             await uow.commit()
 
-    return await _send_daily(send, clock, user_id=user_id, action="evening_briefing")
+    return await _send_daily(
+        send, session_factory, clock, user_id=user_id, action="evening_briefing"
+    )
 
 
 async def send_morning_briefing(
@@ -530,11 +598,14 @@ async def send_morning_briefing(
             )
             await uow.commit()
 
-    return await _send_daily(send, clock, user_id=user_id, action="morning_briefing")
+    return await _send_daily(
+        send, session_factory, clock, user_id=user_id, action="morning_briefing"
+    )
 
 
 async def _send_daily(
     send: Callable[[], Awaitable[None]],
+    session_factory: async_sessionmaker[AsyncSession],
     clock: Clock,
     *,
     user_id: int,
@@ -544,7 +615,8 @@ async def _send_daily(
     """Run `send`, and again while Telegram is out of reach; a refusal is only logged.
 
     It is tried every minute for an hour, then less often till `give_up_at`, if that is later.
-    False if it was not sent.
+    False if it was not sent. While the message is switched off it only waits: it is sent if
+    the owner switches it on again in time.
 
     `send` opens its own transaction: each attempt reads the tasks anew, and none is held
     open during the wait.
@@ -552,23 +624,41 @@ async def _send_daily(
     often_until = clock.now() + RETRY_FOR
     give_up_at = give_up_at or often_until
     while True:
-        try:
-            await send()
-            return True
-        except TelegramAPIError as exc:
-            logger.warning(
-                "daily message not sent: %s",
-                type(exc).__name__,
-                extra={"user_id": user_id, "action": action},
-            )
-            pause = _retry_pause(
-                exc, RETRY_EVERY if clock.now() < often_until else RETRY_LATER_EVERY
-            )
-            if pause is None or clock.now() + pause > give_up_at:
-                return False
+        usual = RETRY_EVERY if clock.now() < often_until else RETRY_LATER_EVERY
+        pause: timedelta | None = usual
+        if await _switched_on(session_factory, user_id, action):
+            try:
+                await send()
+                return True
+            except TelegramAPIError as exc:
+                logger.warning(
+                    "daily message not sent: %s",
+                    type(exc).__name__,
+                    extra={"user_id": user_id, "action": action},
+                )
+                pause = _retry_pause(exc, usual)
+        if pause is None or clock.now() + pause > give_up_at:
+            return False
         await sleep(pause.total_seconds())
         if clock.now() > give_up_at:  # the computer slept as well
             return False
+
+
+async def _switched_on(
+    session_factory: async_sessionmaker[AsyncSession], user_id: int, action: str
+) -> bool:
+    """Whether the settings still want the message; "deadline_eve" has no switch."""
+    async with UnitOfWork(session_factory, user_id, origin="scheduler") as uow:
+        settings = uow.settings
+        if action == "morning_briefing":
+            return await settings.morning_briefing_time() is not None
+        if action == "evening_briefing":
+            return await settings.evening_briefing_time() is not None
+        if action == "weekly_report":
+            return await settings.weekly_report_schedule() is not None
+        if action == "monthly_report":
+            return await settings.monthly_report_schedule() is not None
+    return True
 
 
 def _retry_pause(error: TelegramAPIError, usual: timedelta) -> timedelta | None:
@@ -629,7 +719,10 @@ async def send_deadline_eve(
             told = True
             await uow.commit()
 
-    return await _send_daily(send, clock, user_id=user_id, action="deadline_eve") and told
+    return (
+        await _send_daily(send, session_factory, clock, user_id=user_id, action="deadline_eve")
+        and told
+    )
 
 
 async def _planned_day(uow: UnitOfWork, at: time) -> date:
