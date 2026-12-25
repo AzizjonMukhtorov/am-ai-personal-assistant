@@ -242,6 +242,8 @@ class Ambiguous(BaseModel):
 
 ## Внутренние функции (не для ИИ)
 
+**Очередь Notion (F-50).** `NotionSync(session_factory, client)` (`app/services/notion/sync.py`): `run()` — бесконечный цикл, его запускает `start_sync` в `app/main.py` при заданном `NOTION_TOKEN` и отменяет `close`; `run_once() -> int` — отправить всё, чему пришло время, и вернуть число отправленных записей. Запросы — `app/notion/pages.py`, очередь в базе — `uow.outbox` (`app/services/notion/repository.py`). Правила — [ADR-030](DECISIONS.md#adr-030-очередь-notion-отправляет-запись-как-она-есть-изменённые-поля-берёт-из-журнала).
+
 | Функция | Кто вызывает | Назначение |
 | --- | --- | --- |
 | `get_or_create_user(telegram_id)` | Бот (каждый апдейт владельца) | Найти пользователя или создать с настройками по умолчанию |
