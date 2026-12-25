@@ -5,8 +5,8 @@ requests. Nothing is dropped silently: a value that cannot be carried over raise
 `MappingError` naming the property.
 
 Reading keeps what Notion says, empty included; defaults and conflicts are the
-poller's business. «Создана» is Notion's own created time: it is read, never
-written.
+poller's business. «Создана» goes one way: it shows `tasks.created_at`, and an edit
+of it in Notion is ignored.
 """
 
 import re
@@ -103,6 +103,8 @@ class TaskFields:
     due_has_time: bool
     source: TaskSource | None
     completed_at: datetime | None  # UTC
+    # Only the database knows it: None for a page read without the stored task.
+    created_at: datetime | None = None  # UTC
 
     @classmethod
     def of(cls, task: Task, project_ids: Sequence[int]) -> Self:
@@ -118,6 +120,7 @@ class TaskFields:
             due_has_time=task.due_has_time,
             source=task.source,
             completed_at=task.completed_at,
+            created_at=task.created_at,
         )
 
 
@@ -156,8 +159,11 @@ class ProjectFields:
 
 
 def task_properties(task: TaskFields, refs: Refs) -> dict[str, Any]:
-    """Every writable property of the task's page, so cleared fields are cleared too."""
-    return {
+    """Every property of the task's page, so cleared fields are cleared too.
+
+    Only an unknown `created_at` is left out: what Notion shows stays.
+    """
+    properties = {
         TITLE: {"title": _write_text(TITLE, task.title)},
         DESCRIPTION: {"rich_text": _write_text(DESCRIPTION, task.description)},
         STATUS: _write_select(STATUS, TASK_STATUS_LABELS, task.status),
@@ -169,6 +175,9 @@ def task_properties(task: TaskFields, refs: Refs) -> dict[str, Any]:
         SOURCE: _write_select(SOURCE, SOURCE_LABELS, task.source),
         COMPLETED: _write_moment(COMPLETED, task.completed_at, refs.zone),
     }
+    if task.created_at is not None:
+        properties[CREATED] = _write_moment(CREATED, task.created_at, refs.zone)
+    return properties
 
 
 def project_properties(project: ProjectFields, refs: Refs) -> dict[str, Any]:
@@ -256,6 +265,7 @@ def parse_task_page(
 
     `known` is the task as stored: a date Notion shows the same way keeps the stored
     moment, so seconds Notion dropped or an old end of day do not look like an edit.
+    `created_at` always comes from it, whatever the page says.
     """
     properties = page["properties"]
     project_ids, unknown = _read_relation(properties, refs)
@@ -280,8 +290,10 @@ def parse_task_page(
         due_has_time=due_has_time,
         source=_read_select(properties, SOURCE, SOURCE_LABELS),
         completed_at=completed_at,
+        created_at=None if known is None else known.created_at,
     )
-    created = _parse_moment(CREATED, _value(properties, CREATED, "created_time"), refs.zone)
+    _value(properties, CREATED, "date")  # not read, but it must be there to be written
+    created = _parse_moment(CREATED, page["created_time"], refs.zone)
     return TaskPage(fields=fields, created_at=created, unknown_project_pages=unknown)
 
 
