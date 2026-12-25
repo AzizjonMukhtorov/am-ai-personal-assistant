@@ -162,6 +162,49 @@ SETTINGS_WEEKDAYS = (
 SETTINGS_ZONE = "🕒 Часовой пояс: {zone}"
 SETTINGS_LANGUAGE = "Язык хранения задач: русский"
 SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
+SETTINGS_NOTION_ON = "Notion: подключён"
+SETTINGS_NOTION_NOT_YET = "Notion: не подключён"
+SETTINGS_NOTION_OFF = "Notion: выключен (не настроен в .env)"
+BUTTON_NOTION_CONNECT = "Подключить Notion"
+BUTTON_NOTION_CHECK = "Проверить Notion"
+NOTION_CONNECTING = "Обращаюсь к Notion…"
+# A button answer takes at most 200 characters.
+NOTION_NOT_CONFIGURED = (
+    "Впишите NOTION_TOKEN и NOTION_PARENT_PAGE_ID в файл .env и перезапустите бота. "
+    "Как их получить — docs/SETUP.md. Без них бот работает без Notion."
+)
+NOTION_CREATED = "Notion подключён. Созданы базы: {bases}."
+NOTION_FOUND = "Notion подключён: базы «Задачи» и «Проекты» найдены на странице."
+NOTION_ALREADY = "Notion уже подключён, обе базы на месте."
+NOTION_NOT_SENT_YET = "Задачи в них пока не переносятся: отправка появится в следующем обновлении."
+# Keys are `NotionProblem` values.
+NOTION_PROBLEMS = {
+    "bad_page_id": (
+        "Не похоже на страницу: в NOTION_PARENT_PAGE_ID нужна ссылка на страницу Notion "
+        "или её ID из 32 знаков. Исправьте .env и перезапустите бота."
+    ),
+    "unauthorized": ("Notion не принял токен. Проверьте NOTION_TOKEN в .env и перезапустите бота."),
+    "forbidden": (
+        "У интеграции не хватает прав. В настройках интеграции Notion разрешите читать, "
+        "добавлять и изменять содержимое и нажмите кнопку ещё раз."
+    ),
+    "page_not_found": (
+        "Не вижу страницу из NOTION_PARENT_PAGE_ID. Откройте её в Notion → ••• → "
+        "«Подключения» и добавьте свою интеграцию, затем нажмите кнопку ещё раз."
+    ),
+    "base_missing": (
+        "Не вижу базу «{base}». Восстановите её из корзины Notion или верните интеграции "
+        "доступ и нажмите кнопку ещё раз. Новую базу вместо неё я не создаю."
+    ),
+    "unavailable": (
+        "Notion сейчас не отвечает. Попробуйте позже: вторые базы не появятся. "
+        "Бот работает как обычно."
+    ),
+    "rejected": (
+        "Notion отклонил запрос. Проверьте, что NOTION_PARENT_PAGE_ID указывает на обычную "
+        "страницу, а не на базу. Бот работает как обычно."
+    ),
+}
 BUTTON_SWITCH_ON = "{name}: включить"
 BUTTON_SWITCH_OFF = "{name}: выключить"
 BUTTON_TIME = "Время"

@@ -387,6 +387,8 @@ def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup:
             ]
         )
     rows.append([InlineKeyboardButton(text=texts.BUTTON_TIMEZONE, callback_data="set:tz")])
+    notion = texts.BUTTON_NOTION_CHECK if view.notion_connected else texts.BUTTON_NOTION_CONNECT
+    rows.append([InlineKeyboardButton(text=notion, callback_data="set:notion")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 

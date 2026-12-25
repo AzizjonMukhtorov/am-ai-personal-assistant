@@ -314,8 +314,11 @@ def _list_item(number: int, task: TaskBrief, timezone: str) -> str:
     return f"{number}. <b>{escape(_list_title(task))}</b>\n📅 " + " · ".join(details)
 
 
-def render_settings(view: SettingsView) -> str:
-    """The settings as `/settings` shows them (HTML)."""
+def render_settings(view: SettingsView, *, notion_configured: bool | None = None) -> str:
+    """The settings as `/settings` shows them (HTML).
+
+    The Notion line needs to know whether the token is set; without that it is left out.
+    """
     lines = [texts.SETTINGS_TITLE]
     for field, (label, _) in texts.SETTINGS_MESSAGES.items():
         message: MessageSchedule = getattr(view, field)
@@ -332,5 +335,10 @@ def render_settings(view: SettingsView) -> str:
         lines.append(f"{label}: {value}")
     lines.append(texts.SETTINGS_ZONE.format(zone=escape(view.timezone)))
     lines.append(texts.SETTINGS_LANGUAGE)
+    if notion_configured is False:
+        lines.append(texts.SETTINGS_NOTION_OFF)
+    elif notion_configured:
+        connected = view.notion_connected
+        lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
     lines.append(f"\n{texts.SETTINGS_HINT}")
     return "\n".join(lines)

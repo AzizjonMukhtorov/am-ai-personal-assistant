@@ -29,6 +29,8 @@ from app.bot.handlers import settings as settings_handlers
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
+from app.notion.client import NotionClient
+from app.notion.connect import NotionSetup
 from app.scheduler.jobs import (
     JobContext,
     configure,
@@ -104,6 +106,7 @@ def build(settings: Settings) -> Components:
     dispatcher.include_router(command_router)
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
+    dispatcher.workflow_data["notion"] = notion_setup(settings, http)
     scheduler = create_scheduler(settings.database_url.get_secret_value())
     dispatcher.workflow_data["reschedule"] = partial(reschedule, scheduler, session_factory)
     return Components(
@@ -115,6 +118,14 @@ def build(settings: Settings) -> Components:
         ai=ai,
         scheduler=scheduler,
     )
+
+
+def notion_setup(settings: Settings, http: httpx.AsyncClient) -> NotionSetup | None:
+    """None without the token or the page: the synchronisation is off."""
+    token, page = settings.notion_token, settings.notion_parent_page_id
+    if token is None or not page:
+        return None
+    return NotionSetup(NotionClient(token, http), page)
 
 
 async def start_scheduler(components: Components, settings: Settings) -> None:

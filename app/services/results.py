@@ -1,6 +1,7 @@
 """Shared return types of service functions. Contract: docs/API.md."""
 
 from datetime import date, datetime, time
+from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -25,6 +26,26 @@ class PendingAction(BaseModel):
     expires_at: datetime
 
 
+class NotionProblem(StrEnum):
+    """Why connecting Notion did not succeed."""
+
+    BAD_PAGE_ID = "bad_page_id"
+    UNAUTHORIZED = "unauthorized"
+    FORBIDDEN = "forbidden"
+    PAGE_NOT_FOUND = "page_not_found"
+    BASE_MISSING = "base_missing"
+    UNAVAILABLE = "unavailable"
+    REJECTED = "rejected"
+
+
+class NotionConnection(BaseModel):
+    """What `connect_notion` did."""
+
+    created: list[str]  # titles of the databases made by this run
+    problem: NotionProblem | None = None
+    base: str | None = None  # title of the missing database
+
+
 class MessageSchedule(BaseModel):
     """A briefing or a report: whether it comes and at what local time."""
 
@@ -43,6 +64,7 @@ class SettingsView(BaseModel):
     monthly_report_day: int
     timezone: str
     storage_language: str
+    notion_connected: bool = False
 
 
 class TaskBrief(BaseModel):

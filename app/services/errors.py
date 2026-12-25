@@ -45,5 +45,9 @@ class PendingExpired(ServiceError):
     """The confirmation window of a pending action has passed."""
 
 
+class NotionNotConfigured(ServiceError):
+    """NOTION_TOKEN or NOTION_PARENT_PAGE_ID is not set: the bot works without Notion."""
+
+
 class ConfirmationRequired(ServiceError):
     """The action must be confirmed with a button before it runs."""

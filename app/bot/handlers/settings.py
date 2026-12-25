@@ -2,7 +2,7 @@
 
 The buttons keep their state in the callback data:
 `set:home`, `set:on:<message>:<0|1>`, `set:times:<message>`, `set:at:<message>:<HHMM>`,
-`set:tz`, `set:zone:<IANA name>`.
+`set:tz`, `set:zone:<IANA name>`, `set:notion`.
 """
 
 import logging
@@ -26,8 +26,10 @@ from app.bot.keyboards import (
 from app.bot.render import render_settings
 from app.bot.schedule import Reschedule, apply_schedule
 from app.db.models import User
+from app.notion.connect import NotionSetup
 from app.services.errors import NightEveningTime, ServiceError
-from app.services.results import SettingsView
+from app.services.notion.service import connect_notion
+from app.services.results import NotionConnection, SettingsView
 from app.services.settings.service import UpdateSettingsData, settings_view, update_settings
 from app.services.uow import UnitOfWork
 
@@ -43,12 +45,17 @@ def create_router() -> Router:
 
 
 async def on_settings(
-    message: Message, user: User, session_factory: async_sessionmaker[AsyncSession]
+    message: Message,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    notion: NotionSetup | None = None,
 ) -> None:
     async with UnitOfWork(session_factory, user.id) as uow:
         view = await settings_view(uow)
     await message.answer(
-        render_settings(view), reply_markup=settings_keyboard(view), parse_mode=ParseMode.HTML
+        render_settings(view, notion_configured=notion is not None),
+        reply_markup=settings_keyboard(view),
+        parse_mode=ParseMode.HTML,
     )
 
 
@@ -57,7 +64,11 @@ async def on_settings_button(
     user: User,
     session_factory: async_sessionmaker[AsyncSession],
     reschedule: Reschedule | None = None,
+    notion: NotionSetup | None = None,
 ) -> None:
+    if callback.data == "set:notion":
+        await _connect(callback, user, session_factory, notion)
+        return
     action, _, argument = (callback.data or "").removeprefix("set:").partition(":")
     data: UpdateSettingsData | None = None
     if action in ("on", "at", "zone"):
@@ -86,7 +97,43 @@ async def on_settings_button(
         await callback.answer()
     else:
         await callback.answer(texts.SCHEDULE_FAILED, show_alert=True)
-    await redraw(callback, _keyboard(action, argument, view), render_settings(view))
+    text = render_settings(view, notion_configured=notion is not None)
+    await redraw(callback, _keyboard(action, argument, view), text)
+
+
+async def _connect(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    notion: NotionSetup | None,
+) -> None:
+    """Create the databases; the only thing that writes to Notion on its own button."""
+    if notion is None:
+        await callback.answer(texts.NOTION_NOT_CONFIGURED, show_alert=True)
+        return
+    # Notion may take longer than Telegram waits for the answer to a button.
+    await callback.answer(texts.NOTION_CONNECTING)
+    async with UnitOfWork(session_factory, user.id) as uow:
+        was_connected = (await settings_view(uow)).notion_connected
+        outcome = await connect_notion(uow, notion)
+        view = await settings_view(uow)
+        await uow.commit()
+    if isinstance(callback.message, Message):
+        await callback.message.answer(_connection_text(outcome, was_connected))
+    await redraw(callback, settings_keyboard(view), render_settings(view, notion_configured=True))
+
+
+def _connection_text(outcome: NotionConnection, was_connected: bool) -> str:
+    if outcome.problem is not None:
+        return texts.NOTION_PROBLEMS[outcome.problem].format(base=outcome.base)
+    if outcome.created:
+        bases = ", ".join(f"«{title}»" for title in outcome.created)
+        done = texts.NOTION_CREATED.format(bases=bases)
+    elif was_connected:
+        return texts.NOTION_ALREADY
+    else:
+        done = texts.NOTION_FOUND
+    return f"{done}\n{texts.NOTION_NOT_SENT_YET}"
 
 
 def _is_known(action: str, argument: str, data: UpdateSettingsData | None) -> bool:

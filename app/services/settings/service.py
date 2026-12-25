@@ -76,4 +76,5 @@ async def settings_view(uow: UnitOfWork) -> SettingsView:
         monthly_report_day=row.monthly_report_day,
         timezone=row.timezone,
         storage_language=row.storage_language,
+        notion_connected=row.notion_enabled,
     )
