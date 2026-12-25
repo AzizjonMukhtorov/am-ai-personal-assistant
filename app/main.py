@@ -34,6 +34,7 @@ from app.scheduler.jobs import (
     schedule_evening_briefings,
     schedule_reminders,
     schedule_user_jobs,
+    schedule_weekly_reports,
 )
 from app.scheduler.service import create_scheduler
 from app.services.users import get_or_create_user
@@ -112,7 +113,14 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     """Start the stored jobs and make sure the permanent ones are there."""
     if components.scheduler is None:
         return
-    configure(JobContext(bot=components.bot, session_factory=components.session_factory))
+    configure(
+        JobContext(
+            bot=components.bot,
+            session_factory=components.session_factory,
+            # Tests of the other jobs start the scheduler without an AI client.
+            ai=getattr(components, "ai", None),
+        )
+    )
     # It logs every run, and reminders are checked every minute.
     logging.getLogger("apscheduler").setLevel(logging.WARNING)
     components.scheduler.start()
@@ -123,6 +131,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     await schedule_user_jobs(components.scheduler, components.session_factory)
     await schedule_briefings(components.scheduler, components.session_factory)
     await schedule_evening_briefings(components.scheduler, components.session_factory)
+    await schedule_weekly_reports(components.scheduler, components.session_factory)
     logger.info("scheduler started", extra={"action": "scheduler"})
 
 

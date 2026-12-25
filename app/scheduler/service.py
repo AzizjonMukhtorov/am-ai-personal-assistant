@@ -49,6 +49,37 @@ def schedule_daily(
     run missed while the bot was off.
     """
     trigger = CronTrigger(hour=at.hour, minute=at.minute, timezone=ZoneInfo(timezone))
+    _schedule(scheduler, job_id, function, trigger, timezone, args)
+
+
+def schedule_weekly(
+    scheduler: AsyncIOScheduler,
+    job_id: str,
+    function: Callable[..., Any],
+    *,
+    weekday: int,
+    at: time,
+    timezone: str,
+    args: Sequence[Any] = (),
+) -> None:
+    """Like `schedule_daily`, on one ISO weekday (1 = Monday ... 7 = Sunday)."""
+    trigger = CronTrigger(
+        day_of_week=weekday - 1,  # APScheduler counts from Monday = 0
+        hour=at.hour,
+        minute=at.minute,
+        timezone=ZoneInfo(timezone),
+    )
+    _schedule(scheduler, job_id, function, trigger, timezone, args)
+
+
+def _schedule(
+    scheduler: AsyncIOScheduler,
+    job_id: str,
+    function: Callable[..., Any],
+    trigger: CronTrigger,
+    timezone: str,
+    args: Sequence[Any],
+) -> None:
     stored = scheduler.get_job(job_id)
     if (
         stored is not None

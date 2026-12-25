@@ -5,7 +5,13 @@ from datetime import time
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.config import DEFAULT_EVENING_TIME, DEFAULT_MORNING_TIME, DEFAULT_REMINDER_MINUTES
+from app.config import (
+    DEFAULT_EVENING_TIME,
+    DEFAULT_MORNING_TIME,
+    DEFAULT_REMINDER_MINUTES,
+    DEFAULT_WEEKLY_REPORT_TIME,
+    DEFAULT_WEEKLY_REPORT_WEEKDAY,
+)
 from app.db.models import UserSettings
 
 
@@ -54,6 +60,23 @@ class SettingsRepository:
         if row is None:
             return DEFAULT_EVENING_TIME
         return row.evening_briefing_time if row.evening_briefing_enabled else None
+
+    async def weekly_report_schedule(self) -> tuple[int, time] | None:
+        """ISO weekday and local time of the weekly report; None if it is switched off."""
+        row = (
+            await self._session.execute(
+                select(
+                    UserSettings.weekly_report_enabled,
+                    UserSettings.weekly_report_weekday,
+                    UserSettings.weekly_report_time,
+                ).where(UserSettings.user_id == self._user_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return DEFAULT_WEEKLY_REPORT_WEEKDAY, DEFAULT_WEEKLY_REPORT_TIME
+        if not row.weekly_report_enabled:
+            return None
+        return row.weekly_report_weekday, row.weekly_report_time
 
     async def evening_time(self) -> time:
         """Local time of the evening messages."""

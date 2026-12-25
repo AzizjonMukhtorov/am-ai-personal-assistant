@@ -68,6 +68,9 @@ DEFAULT_MORNING_TIME = time(8, 0)
 
 # Local time of the evening messages, for a user without settings.
 DEFAULT_EVENING_TIME = time(20, 0)
+# Same as the database defaults: Sunday (ISO weekday) evening.
+DEFAULT_WEEKLY_REPORT_WEEKDAY = 7
+DEFAULT_WEEKLY_REPORT_TIME = time(19, 0)
 
 # Minutes before a task with a time, for a user without settings.
 DEFAULT_REMINDER_MINUTES = 30

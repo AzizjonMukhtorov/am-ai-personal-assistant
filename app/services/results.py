@@ -1,6 +1,6 @@
 """Shared return types of service functions. Contract: docs/API.md."""
 
-from datetime import datetime
+from datetime import date, datetime
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -81,3 +81,30 @@ class DayPlan(BaseModel):
     @property
     def tasks(self) -> list[TaskBrief]:
         return [*self.overdue, *self.today, *self.meetings]
+
+
+class GroupCount(BaseModel):
+    name: str
+    count: int
+
+
+class WaitingTask(BaseModel):
+    title: str
+    days: int  # since it was created
+
+
+class WeeklyReport(BaseModel):
+    """Figures of a week: what was done in it and what is open at its end."""
+
+    first_day: date
+    last_day: date
+    done: int
+    by_category: list[GroupCount]
+    by_project: list[GroupCount]
+    overdue: int
+    waiting: list[WaitingTask]
+
+    @property
+    def empty(self) -> bool:
+        """Nothing was done and nothing is open."""
+        return not self.done and not self.waiting

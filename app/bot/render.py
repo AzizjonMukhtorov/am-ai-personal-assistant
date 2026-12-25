@@ -10,7 +10,14 @@ from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
-from app.services.results import DayPlan, DayReview, TaskBrief, TaskList
+from app.services.results import (
+    DayPlan,
+    DayReview,
+    GroupCount,
+    TaskBrief,
+    TaskList,
+    WeeklyReport,
+)
 
 WEEKDAYS = (
     "понедельник",
@@ -74,6 +81,11 @@ LIST_TITLE_MAX = 100
 # Projects in one message and the longest line of one: together they fit Telegram.
 PROJECTS_SHOWN = 20
 PROJECT_LINE_MAX = 180
+# The weekly report: groups of one kind, the longest name in it and the longest conclusion.
+# Together they fit one message.
+REPORT_GROUPS_SHOWN = 10
+REPORT_NAME_MAX = 60
+CONCLUSION_MAX = 1500
 
 
 def format_due(due_at: datetime, *, has_time: bool, timezone: str) -> str:
@@ -198,6 +210,44 @@ def render_day_review(review: DayReview, *, late: bool = False) -> str:
     return "\n\n".join(parts)
 
 
+def render_weekly_report(report: WeeklyReport, conclusion: str | None = None) -> str:
+    """The figures of the week and the model's conclusion, if there is one."""
+    first, last = report.first_day, report.last_day
+    title = (
+        f"{texts.WEEKLY_REPORT}\n{first.day} {MONTHS[first.month - 1]} — "
+        f"{last.day} {MONTHS[last.month - 1]}"
+    )
+    if report.empty:
+        return f"{title}\n{texts.WEEKLY_EMPTY}"
+    parts = [title, texts.REPORT_DONE.format(count=report.done)]
+    for header, groups in (
+        (texts.REPORT_CATEGORIES, report.by_category),
+        (texts.REPORT_PROJECTS, report.by_project),
+    ):
+        if groups:
+            parts.append(_report_groups(header, groups))
+    parts.append(texts.REPORT_OVERDUE.format(count=report.overdue))
+    if report.waiting:
+        lines = [
+            f"• {escape(_shortened(task.title, REPORT_NAME_MAX))} — {task.days} дн."
+            for task in report.waiting
+        ]
+        parts.append("\n".join([texts.REPORT_WAITING, *lines]))
+    if conclusion:
+        text = escape(_shortened(conclusion, CONCLUSION_MAX), quote=False)
+        parts.append(f"{texts.REPORT_CONCLUSION}\n{text}")
+    return "\n\n".join(parts)
+
+
+def _report_groups(header: str, groups: Sequence[GroupCount]) -> str:
+    lines = [header]
+    for group in groups[:REPORT_GROUPS_SHOWN]:
+        lines.append(f"• {escape(_shortened(group.name, REPORT_NAME_MAX))} — {group.count}")
+    if len(groups) > REPORT_GROUPS_SHOWN:
+        lines.append(texts.REPORT_GROUPS_MORE.format(count=len(groups) - REPORT_GROUPS_SHOWN))
+    return "\n".join(lines)
+
+
 def render_projects(projects: Sequence[ProjectContext]) -> str:
     """Project names with their aliases and default category."""
     if not projects:
@@ -229,9 +279,11 @@ def _plan_item(number: int, task: TaskBrief, timezone: str, *, with_date: bool) 
 
 
 def _list_title(task: TaskBrief) -> str:
-    if len(task.title) <= LIST_TITLE_MAX:
-        return task.title
-    return task.title[: LIST_TITLE_MAX - 1] + "…"
+    return _shortened(task.title, LIST_TITLE_MAX)
+
+
+def _shortened(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
 def _list_item(number: int, task: TaskBrief, timezone: str) -> str:

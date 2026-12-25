@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import ColumnElement, and_, delete, func, or_, select, update
+from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Reminder, Task, TaskKind, TaskProject, TaskStatus
@@ -153,7 +153,51 @@ class TaskRepository:
 
         With keywords: title matches first, then the best match.
         """
-        query = select(Task).where(Task.user_id == self._user_id, Task.archived_at.is_(None))
+        query = self._filtered(select(Task), criteria)
+        if criteria.keywords is not None:
+            tsquery = func.plainto_tsquery("russian", criteria.keywords)
+            query = query.order_by(
+                _title_matches(tsquery).desc(),
+                func.ts_rank(Task.search_vector, tsquery).desc(),
+                Task.id.desc(),
+            )
+        else:
+            if criteria.by_priority:  # the enum is declared from high to low
+                query = query.order_by(Task.priority)
+            query = query.order_by(Task.due_at.asc().nulls_last(), Task.id)
+        return list(await self._session.scalars(query.limit(limit)))
+
+    async def count(self, criteria: TaskFilter) -> int:
+        """How many active tasks match all `criteria`."""
+        query = self._filtered(select(func.count()).select_from(Task), criteria)
+        return await self._session.scalar(query) or 0
+
+    async def count_by_category(self, criteria: TaskFilter) -> dict[int, int]:
+        """Matching active tasks per category ID."""
+        query = self._filtered(select(Task.category_id, func.count()), criteria)
+        rows = await self._session.execute(query.group_by(Task.category_id))
+        return {category_id: count for category_id, count in rows}
+
+    async def count_by_project(self, criteria: TaskFilter) -> dict[int, int]:
+        """Matching active tasks per project ID; a task counts in each of its projects."""
+        query = select(TaskProject.project_id, func.count()).join(
+            Task, and_(Task.id == TaskProject.task_id, Task.user_id == TaskProject.user_id)
+        )
+        query = self._filtered(query, criteria).group_by(TaskProject.project_id)
+        return {project_id: count for project_id, count in await self._session.execute(query)}
+
+    async def oldest_open(self, limit: int) -> list[Task]:
+        """Open active tasks, the longest waiting first."""
+        query = self._filtered(select(Task), TaskFilter(statuses=OPEN_STATUSES))
+        return list(
+            await self._session.scalars(query.order_by(Task.created_at, Task.id).limit(limit))
+        )
+
+    def _filtered[Query: Select[*tuple[Any, ...]]](
+        self, query: Query, criteria: TaskFilter
+    ) -> Query:
+        """`query` limited to the user's active tasks matching all `criteria`."""
+        query = query.where(Task.user_id == self._user_id, Task.archived_at.is_(None))
         if criteria.due_from is not None:
             query = query.where(Task.due_at >= criteria.due_from)
         if criteria.due_before is not None:
@@ -186,16 +230,8 @@ class TaskRepository:
             query = query.where(Task.id.not_in(reminded))
         if criteria.keywords is not None:
             tsquery = func.plainto_tsquery("russian", criteria.keywords)
-            query = query.where(Task.search_vector.bool_op("@@")(tsquery)).order_by(
-                _title_matches(tsquery).desc(),
-                func.ts_rank(Task.search_vector, tsquery).desc(),
-                Task.id.desc(),
-            )
-        else:
-            if criteria.by_priority:  # the enum is declared from high to low
-                query = query.order_by(Task.priority)
-            query = query.order_by(Task.due_at.asc().nulls_last(), Task.id)
-        return list(await self._session.scalars(query.limit(limit)))
+            query = query.where(Task.search_vector.bool_op("@@")(tsquery))
+        return query
 
     async def project_ids(self, task_id: int) -> list[int]:
         """IDs of the task's projects, ascending."""

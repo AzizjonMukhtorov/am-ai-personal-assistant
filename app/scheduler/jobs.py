@@ -25,6 +25,7 @@ from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.client import AIClient
 from app.bot import texts
 from app.bot.keyboards import evening_keyboard, task_card_keyboard, task_list_keyboard
 from app.bot.render import (
@@ -32,14 +33,16 @@ from app.bot.render import (
     render_day_review,
     render_task_card,
     render_task_list,
+    render_weekly_report,
 )
 from app.db.models import User
-from app.scheduler.service import MISFIRE_GRACE_SECONDS, schedule_daily
+from app.scheduler.service import MISFIRE_GRACE_SECONDS, schedule_daily, schedule_weekly
 from app.services.assistant import task_view
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, day_review, deadlines_after
 from app.services.reminders.service import due_reminders, take_reminder
+from app.services.reports.service import conclusion, weekly_report
 from app.services.uow import UnitOfWork
 from app.services.users import get_user, list_users
 
@@ -47,7 +50,8 @@ REMINDERS_JOB_ID = "reminders"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
 MORNING_JOB_PREFIX = "morning_briefing:"
 EVENING_JOB_PREFIX = "evening_briefing:"
-# A daily message Telegram could not take is tried again this often, for this long.
+WEEKLY_JOB_PREFIX = "weekly_report:"
+# A scheduled message Telegram could not take is tried again this often, for this long.
 RETRY_EVERY = timedelta(minutes=1)
 RETRY_FOR = timedelta(hours=1)
 
@@ -58,6 +62,8 @@ logger = logging.getLogger(__name__)
 class JobContext:
     bot: Bot
     session_factory: async_sessionmaker[AsyncSession]
+    # Only the reports ask the model; without it they come with no conclusion.
+    ai: AIClient | None = None
 
 
 _context: JobContext | None = None
@@ -123,6 +129,32 @@ async def schedule_evening_briefings(
         _schedule_or_remove(scheduler, job_id, evening_job, at, timezone, user.id)
 
 
+async def schedule_weekly_reports(
+    scheduler: AsyncIOScheduler, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """Every user's weekly report by their settings; a switched off one loses its job."""
+    async with session_factory() as session:
+        users = await list_users(session)
+    for user in users:
+        async with UnitOfWork(session_factory, user.id, origin="scheduler") as uow:
+            schedule = await uow.settings.weekly_report_schedule()
+            timezone = (await user_timezone(uow)).key
+        job_id = f"{WEEKLY_JOB_PREFIX}{user.id}"
+        if schedule is not None:
+            weekday, at = schedule
+            schedule_weekly(
+                scheduler,
+                job_id,
+                weekly_report_job,
+                weekday=weekday,
+                at=at,
+                timezone=timezone,
+                args=[user.id],
+            )
+        elif scheduler.get_job(job_id) is not None:
+            scheduler.remove_job(job_id)
+
+
 def _schedule_or_remove(
     scheduler: AsyncIOScheduler,
     job_id: str,
@@ -162,6 +194,43 @@ async def morning_job(user_id: int) -> None:
 async def evening_job(user_id: int) -> None:
     context = _configured()
     await send_evening_briefing(context.bot, context.session_factory, user_id)
+
+
+async def weekly_report_job(user_id: int) -> None:
+    context = _configured()
+    await send_weekly_report(context.bot, context.session_factory, user_id, ai=context.ai)
+
+
+async def send_weekly_report(
+    bot: Bot,
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: int,
+    *,
+    ai: AIClient | None,
+    clock: Clock | None = None,
+) -> None:
+    """Send the figures of the week with the model's conclusion, if it gives one.
+
+    The week ends at the planned time, even if the run is late. The figures are read and the
+    model is asked once: retries send the same text.
+    """
+    clock = clock or SystemClock()
+    async with session_factory() as session:
+        user = await get_user(session, user_id)
+    if user is None:
+        return
+    async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+        schedule = await uow.settings.weekly_report_schedule()
+        until = clock.now() if schedule is None else await _last_time(uow, schedule[1])
+        report = await weekly_report(uow, until)
+    # No transaction is open while the model thinks.
+    words = None if ai is None or report.empty else await conclusion(ai, report)
+    text = render_weekly_report(report, words)
+
+    async def send() -> None:
+        await _send_message(bot, user, text, None, action="weekly_report")
+
+    await _send_daily(send, clock, user_id=user_id, action="weekly_report")
 
 
 async def send_evening_briefing(
@@ -318,6 +387,14 @@ async def _planned_day(uow: UnitOfWork, at: time) -> date:
     planned = datetime.combine(yesterday, at, tzinfo=zone)
     late = now - planned <= timedelta(seconds=MISFIRE_GRACE_SECONDS)
     return yesterday if late else yesterday + timedelta(days=1)
+
+
+async def _last_time(uow: UnitOfWork, at: time) -> datetime:
+    """The latest moment, not after now, when the user's local clock showed `at`."""
+    zone = await user_timezone(uow)
+    now = uow.clock.now()
+    moment = datetime.combine(now.astimezone(zone).date(), at, tzinfo=zone)
+    return moment if moment <= now else moment - timedelta(days=1)
 
 
 async def send_due_reminders(

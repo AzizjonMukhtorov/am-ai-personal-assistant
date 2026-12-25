@@ -150,7 +150,9 @@ class AIClient:
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
     ) -> AIReply:
-        payload = {"model": provider.model, "messages": messages, "tools": tools}
+        payload: dict[str, Any] = {"model": provider.model, "messages": messages}
+        if tools:  # providers refuse an empty list
+            payload["tools"] = tools
         try:
             response = await self._http.post(
                 provider.url,
