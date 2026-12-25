@@ -260,7 +260,7 @@ class Ambiguous(BaseModel):
 | `conclusion(ai, report) -> str \| None` | Планировщик | Короткий вывод ИИ без функций; `None`, если ИИ недоступен или ответил пусто |
 | `monthly_report(uow, until) -> MonthlyReport` | Планировщик | `app/services/reports/service.py`, F-46. То же, что `weekly_report`, за календарный месяц перед месяцем `until` (границы — в часовом поясе пользователя). Страница отчёта в Notion — F-54 |
 | `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |
-| `connect_notion(uow, setup) -> NotionConnection` | Кнопка `set:notion` в `/settings` | F-49, `app/services/notion/service.py`. Создать недостающие базы, записать их ID, включить синхронизацию. `setup = None` (нет токена или страницы) → `NotionNotConfigured`. Отказ Notion не исключение: `problem` и, для пропавшей базы, `base`; `created` — названия созданных. Вызывающий фиксирует транзакцию и при отказе ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)). Проверка полей подключённых баз — F-53 |
+| `connect_notion(uow, setup) -> NotionConnection` | Кнопка `set:notion` в `/settings` | F-49, `app/services/notion/service.py`. Создать недостающие базы, записать их ID, включить синхронизацию. `setup = None` (нет токена или страницы) → `NotionNotConfigured`. Отказ Notion не исключение: `problem` и, для пропавшей базы, `base`; `created` — названия созданных. Вызывающий фиксирует транзакцию и при отказе. Нужен свой Unit of Work: пока Notion отвечает, транзакция закрыта, и незафиксированное до вызова пропадает ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)). Проверка полей подключённых баз — F-53 |
 
 ## HTTP-эндпоинты
 
