@@ -116,7 +116,7 @@ erDiagram
 | `status` | `task_status` default `todo` | |
 | `priority` | `task_priority` default `medium` | |
 | `kind` | `task_kind` default `task` | `meeting` требует `due_at` и `due_has_time = true` (CHECK `meeting_has_time`) |
-| `due_at` | `timestamptz` | Для даты без времени — конец дня (23:59:59) в TZ пользователя |
+| `due_at` | `timestamptz` | Для даты без времени — конец дня (23:59:59) в TZ пользователя; при смене TZ пересчитывается, дата остаётся прежней ([ADR-029](DECISIONS.md#adr-029-смена-пояса-сохраняет-дату-задач-без-времени)) |
 | `due_has_time` | `boolean` default `false` | Отличает «до конца дня» от точного времени; `true` только при заданном `due_at` (CHECK `due_time_needs_date`) |
 | `due_asked_at` | `timestamptz` | Когда бот спросил «к какому сроку?» (F-25); задано — больше не спрашивать. Миграция `0006` |
 | `due_question_closed_at` | `timestamptz` | Когда следующее сообщение закрыло этот вопрос, с ответом или без ([ADR-020](DECISIONS.md#adr-020-вопрос-о-сроке-открыт-только-для-следующего-сообщения)). «Отменить» его не восстанавливает. Миграция `0007` |
