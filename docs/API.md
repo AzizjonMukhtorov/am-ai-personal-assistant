@@ -260,7 +260,7 @@ class Ambiguous(BaseModel):
 | `conclusion(ai, report) -> str \| None` | Планировщик | Короткий вывод ИИ без функций; `None`, если ИИ недоступен или ответил пусто |
 | `monthly_report(uow, until) -> MonthlyReport` | Планировщик | `app/services/reports/service.py`, F-46. То же, что `weekly_report`, за календарный месяц перед месяцем `until` (границы — в часовом поясе пользователя). Страница отчёта в Notion — F-54 |
 | `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |
-| `connect_notion(user_id)` | `/settings` | Создать базы и проверить схему |
+| `connect_notion(uow, setup) -> NotionConnection` | Кнопка `set:notion` в `/settings` | F-49, `app/services/notion/service.py`. Создать недостающие базы, записать их ID, включить синхронизацию. `setup = None` (нет токена или страницы) → `NotionNotConfigured`. Отказ Notion не исключение: `problem` и, для пропавшей базы, `base`; `created` — названия созданных. Вызывающий фиксирует транзакцию и при отказе ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)). Проверка полей подключённых баз — F-53 |
 
 ## HTTP-эндпоинты
 
@@ -303,6 +303,7 @@ class Ambiguous(BaseModel):
 | `proj:new:<pending_id>` / `proj:pick:<pending_id>` / `proj:none:<pending_id>` / `proj:set:<pending_id>:<project_id>` | Неизвестный проект: создать / показать список / без проекта / выбрать из списка; `proj:new:` нет, если имя длиннее `PROJECT_NAME_MAX`. `pending_id` — 32 hex-цифры без дефисов, чтобы `proj:set:` уместился в 64 байта |
 | `set:home` / `set:tz` / `set:times:<сообщение>` | `/settings`: главный список / выбор пояса / выбор времени; `<сообщение>` — `morning`, `evening`, `weekly`, `monthly` |
 | `set:on:<сообщение>:<0\|1>` / `set:at:<сообщение>:<ЧЧММ>` / `set:zone:<IANA>` | Выключить или включить / поставить время / поставить пояс |
+| `set:notion` | Подключить или проверить Notion (F-49) |
 
 **Кнопки карточки (F-38c).** Обработчик — `app/bot/handlers/card.py`. После действия карточка перерисовывается, «Отменить» отменяет последнее изменение.
 

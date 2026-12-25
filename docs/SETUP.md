@@ -10,7 +10,7 @@
 | Ваш Telegram ID | Например, [@userinfobot](https://t.me/userinfobot) |
 | Ключ Groq | [console.groq.com](https://console.groq.com) |
 | Ключ Gemini | [aistudio.google.com](https://aistudio.google.com) |
-| Токен Notion | [notion.so/my-integrations](https://www.notion.so/my-integrations) → внутренняя интеграция; затем дать ей доступ к странице, где бот создаст базы |
+| Токен Notion | [app.notion.com/developers/connections](https://app.notion.com/developers/connections) → внутреннее подключение; пошагово — в разделе [Notion](#4-notion) |
 | Для продакшена | VPS (около $4–6/мес), домен, указывающий на VPS |
 
 ## Переменные окружения
@@ -31,7 +31,7 @@
 | `FALLBACK_MODEL` | нет | Модель Gemini (по умолчанию `gemini-2.5-flash`) |
 | `STT_MODEL` | нет | По умолчанию `whisper-large-v3` |
 | `NOTION_TOKEN` | нет | Без него бот работает без Notion |
-| `NOTION_PARENT_PAGE_ID` | нет | Страница, где бот создаст базы |
+| `NOTION_PARENT_PAGE_ID` | нет | Страница, где бот создаст базы: ссылка или ID |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` | да | Для контейнера PostgreSQL |
 | `DATABASE_URL` | да | `postgresql+asyncpg://user:pass@db:5432/assistant` |
 | `DEFAULT_TIMEZONE` | нет | Часовой пояс новых пользователей, название IANA (по умолчанию `Asia/Dushanbe`). Неизвестное значение — ошибка при старте. У существующих пользователей пояс не меняется: он хранится в `user_settings.timezone` |
@@ -112,7 +112,22 @@ curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
 
 ### 4. Notion
 
-В боте: `/settings` → «Подключить Notion». Бот создаст базы «Задачи» и «Проекты» на странице `NOTION_PARENT_PAGE_ID` и проверит схему. Не переименовывайте поля этих баз вручную — синхронизация сломается, бот сообщит, что не так.
+Нужно один раз; подходит и для локального запуска.
+
+1. Откройте [app.notion.com/developers/connections](https://app.notion.com/developers/connections) → «New connection». Способ входа — «API token». Создать подключение может владелец рабочего пространства.
+2. На вкладке «Configuration» разрешите читать, добавлять и изменять содержимое (Read / Insert / Update content) и скопируйте «API token».
+3. Создайте в Notion обычную страницу (не базу), например «AM Assistant». На ней: ••• → «Connections» → «+ Add connection» → ваше подключение.
+4. Скопируйте ссылку на страницу (••• → «Copy link»).
+5. Впишите в `.env` две строки и перезапустите бота (`docker compose up -d --build`):
+
+   ```
+   NOTION_TOKEN=<токен из шага 2>
+   NOTION_PARENT_PAGE_ID=<ссылка на страницу из шага 4 или её ID из 32 знаков>
+   ```
+
+6. В боте: `/settings` → «Подключить Notion». Бот создаст на странице базы «Задачи» и «Проекты».
+
+Задачи в эти базы начнут переноситься с F-50. Не переименовывайте поля баз вручную — синхронизация сломается. Кнопка «Проверить Notion» убеждается, что обе базы на месте.
 
 ### 5. Проверка
 

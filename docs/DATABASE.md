@@ -73,6 +73,8 @@ erDiagram
 | `notion_reports_page_id` | `text` | |
 | `notion_last_sync_at` | `timestamptz` | |
 
+`notion_enabled` и ID баз ставит `connect_notion` (F-49): ID — это базы, а не её источника данных ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)).
+
 Меняет `update_settings` (F-47). `evening_briefing_time` раньше 05:00 сервис не принимает; ограничения в самой базе нет.
 
 ### categories
@@ -264,6 +266,8 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | Выполнена | Date | `completed_at` |
 
 База «Проекты»: Название (Title), Псевдонимы (Rich text), Категория (Select), Статус (Select), Описание (Rich text), Задачи (Relation).
+
+Базы с этими полями создаёт `app/notion/connect.py` (F-49); названия полей и вариантов он берёт из `mapping.py`.
 
 Преобразование — `app/notion/mapping.py` (F-48, [ADR-027](DECISIONS.md#adr-027-преобразование-для-notion-ничего-не-теряется-молча)):
 
