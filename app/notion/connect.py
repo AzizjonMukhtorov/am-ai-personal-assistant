@@ -103,7 +103,7 @@ async def ensure_databases(
         await _name_back_relation(client, projects_source["id"], tasks_source["id"])
     except NotionError as error:
         bases.problem = _problem(error)
-    except (KeyError, IndexError, TypeError):
+    except (KeyError, IndexError, TypeError, AttributeError):
         logger.exception("unexpected answer of Notion", extra={"action": "notion"})
         bases.problem = NotionProblem.REJECTED
     return bases

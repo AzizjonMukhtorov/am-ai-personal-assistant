@@ -151,6 +151,13 @@ class Settings(BaseSettings):
             raise ValueError("must not be empty")
         return value
 
+    @field_validator("notion_token")
+    @classmethod
+    def _stripped(cls, value: SecretStr | None) -> SecretStr | None:
+        """Without a line break copied with the token; a blank one means "not set"."""
+        token = value.get_secret_value().strip() if value is not None else ""
+        return SecretStr(token) if token else None
+
     @field_validator("default_timezone")
     @classmethod
     def _known_timezone(cls, value: str) -> str:

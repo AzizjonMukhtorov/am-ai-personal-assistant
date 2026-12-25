@@ -16,6 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import redraw
 from app.bot.keyboards import (
     SETTINGS_FIELDS,
@@ -74,7 +75,7 @@ async def on_settings_button(
     if action in ("on", "at", "zone"):
         data = _change(action, argument)
     if not _is_known(action, argument, data):
-        await callback.answer(texts.BUTTON_BAD_DATA)
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
     try:
         async with UnitOfWork(session_factory, user.id) as uow:
@@ -84,19 +85,19 @@ async def on_settings_button(
             await uow.commit()
     except NightEveningTime:
         reason = texts.NIGHT_EVENING
-        await callback.answer(reason[0].upper() + reason[1:], show_alert=True)
+        await answer_button(callback, reason[0].upper() + reason[1:], show_alert=True)
         return
     except ServiceError as exc:
         logger.info(
             "button set: rejected: %s", type(exc).__name__, extra={"action": "button_rejected"}
         )
-        await callback.answer(texts.BUTTON_FAILED)
+        await answer_button(callback, texts.BUTTON_FAILED)
         return
     applied = data is None or await apply_schedule(reschedule)
     if applied:
-        await callback.answer()
+        await answer_button(callback)
     else:
-        await callback.answer(texts.SCHEDULE_FAILED, show_alert=True)
+        await answer_button(callback, texts.SCHEDULE_FAILED, show_alert=True)
     text = render_settings(view, notion_configured=notion is not None)
     await redraw(callback, _keyboard(action, argument, view), text)
 
@@ -109,17 +110,16 @@ async def _connect(
 ) -> None:
     """Create the databases; the only thing that writes to Notion on its own button."""
     if notion is None:
-        await callback.answer(texts.NOTION_NOT_CONFIGURED, show_alert=True)
+        await answer_button(callback, texts.NOTION_NOT_CONFIGURED, show_alert=True)
         return
     # Notion may take longer than Telegram waits for the answer to a button.
-    await callback.answer(texts.NOTION_CONNECTING)
+    await answer_button(callback, texts.NOTION_CONNECTING)
     async with UnitOfWork(session_factory, user.id) as uow:
         was_connected = (await settings_view(uow)).notion_connected
         outcome = await connect_notion(uow, notion)
         view = await settings_view(uow)
         await uow.commit()
-    if isinstance(callback.message, Message):
-        await callback.message.answer(_connection_text(outcome, was_connected))
+    await send_to_chat(callback, _connection_text(outcome, was_connected))
     await redraw(callback, settings_keyboard(view), render_settings(view, notion_configured=True))
 
 

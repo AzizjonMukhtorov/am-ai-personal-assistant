@@ -11,19 +11,27 @@ async def connect_notion(uow: UnitOfWork, setup: NotionSetup | None) -> NotionCo
 
     A failure is returned, not raised, so that the caller commits and the databases made
     before it stay recorded. `setup` is None without NOTION_TOKEN or the parent page.
+
+    Call it in a Unit of Work of its own: no transaction is kept open while Notion answers,
+    so what was not committed before is dropped. If the IDs are not stored in the end, the
+    next run finds the databases on the page.
     """
     if setup is None:
         raise NotionNotConfigured("no NOTION_TOKEN or NOTION_PARENT_PAGE_ID")
     async with setup.lock:
         row = await uow.settings.row()
         categories = [category.name for category in await uow.categories.list_all()]
+        projects_id, tasks_id = row.notion_projects_db_id, row.notion_tasks_db_id
+        connected = row.notion_enabled
+        await uow.rollback()
         bases = await ensure_databases(
             setup,
-            projects_id=row.notion_projects_db_id,
-            tasks_id=row.notion_tasks_db_id,
-            connected=row.notion_enabled,
+            projects_id=projects_id,
+            tasks_id=tasks_id,
+            connected=connected,
             categories=categories,
         )
+        row = await uow.settings.row()  # read again: other settings may have changed
         row.notion_projects_db_id = bases.projects_id
         row.notion_tasks_db_id = bases.tasks_id
         if bases.problem is None:

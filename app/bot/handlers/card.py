@@ -19,6 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import (
     calendar_keyboard,
@@ -86,11 +87,11 @@ async def on_card_button(
 ) -> None:
     parsed = _parse(callback.data or "")
     if parsed is None:
-        await callback.answer(texts.BUTTON_BAD_DATA)
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
     task_id, action, value = parsed
     if action == "nop":
-        await callback.answer()
+        await answer_button(callback)
         return
 
     message: Any = callback.message
@@ -103,7 +104,7 @@ async def on_card_button(
                 view = await _act(uow, task, action, value, undo_id_of(markup))
                 await uow.commit()
     except NotFound:
-        await callback.answer(texts.BUTTON_NOT_FOUND)
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
         return
     except ServiceError as exc:
         logger.info(
@@ -112,20 +113,17 @@ async def on_card_button(
             type(exc).__name__,
             extra={"action": "button_rejected"},
         )
-        await callback.answer(texts.BUTTON_FAILED)
+        await answer_button(callback, texts.BUTTON_FAILED)
         return
 
     if view is None:
-        await callback.answer(texts.TASK_GONE)
+        await answer_button(callback, texts.TASK_GONE)
         if markup is not None:
             await redraw(callback, without_task(markup, task_id))
         return
-    await callback.answer(view.toast)
+    await answer_button(callback, view.toast)
     if view.new_message:
-        if isinstance(message, Message):
-            await message.answer(
-                view.text or "", reply_markup=view.markup, parse_mode=ParseMode.HTML
-            )
+        await send_to_chat(callback, view.text or "", view.markup, ParseMode.HTML)
     elif view.markup is not None:
         await redraw(callback, view.markup, view.text)
 

@@ -15,6 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
 from app.bot.handlers import card
+from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import View, card_after_undo, redraw
 from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import after_press, project_choice_keyboard
@@ -99,7 +100,7 @@ async def on_action_button(
 ) -> None:
     prefix, _, raw = (callback.data or "").partition(":")
     if not _is_valid(prefix, raw):
-        await callback.answer(texts.BUTTON_BAD_DATA)
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
 
     message: Any = callback.message
@@ -112,17 +113,17 @@ async def on_action_button(
                 undone = await card_after_undo(uow, markup, result)
             await uow.commit()
     except NotFound:
-        await callback.answer(texts.BUTTON_NOT_FOUND)
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
         return
     except PendingExpired:
-        await callback.answer(texts.BUTTON_EXPIRED)
+        await answer_button(callback, texts.BUTTON_EXPIRED)
         return
     except ServiceError as exc:
         _log_failure(prefix, exc)
-        await callback.answer(texts.BUTTON_FAILED)
+        await answer_button(callback, texts.BUTTON_FAILED)
         return
 
-    await callback.answer(_toast(result.message))
+    await answer_button(callback, _toast(result.message))
     if undone is not None:
         await redraw(callback, undone.markup, undone.text)
         return
@@ -139,7 +140,7 @@ async def on_project_button(
     """proj:new:, proj:pick:, proj:none:, proj:set:<pending>:<project> under an offer."""
     parsed = _parse_project_data(callback.data or "")
     if parsed is None:
-        await callback.answer(texts.BUTTON_BAD_DATA)
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
     action, pending_id, project_id = parsed
     projects: list[Project] = []
@@ -158,26 +159,26 @@ async def on_project_button(
                 result = await choose_project(uow, pending_id, project_id)
             await uow.commit()
     except NotFound:
-        await callback.answer(texts.BUTTON_NOT_FOUND)
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
         return
     except PendingExpired:
-        await callback.answer(texts.BUTTON_EXPIRED)
+        await answer_button(callback, texts.BUTTON_EXPIRED)
         return
     except ProjectArchived:
-        await callback.answer(texts.PROJECT_ARCHIVED)
+        await answer_button(callback, texts.PROJECT_ARCHIVED)
         return
     except ServiceError as exc:
         _log_failure(f"proj:{action}", exc)
-        await callback.answer(texts.BUTTON_FAILED)
+        await answer_button(callback, texts.BUTTON_FAILED)
         return
 
     if result is not None:
-        await callback.answer(_toast(result.message))
+        await answer_button(callback, _toast(result.message))
         await _remove_buttons(callback)
     elif not projects:
-        await callback.answer(texts.NO_PROJECTS_TO_PICK)
+        await answer_button(callback, texts.NO_PROJECTS_TO_PICK)
     else:
-        await callback.answer()
+        await answer_button(callback)
         await redraw(callback, project_choice_keyboard(pending_id, projects))
 
 
@@ -189,7 +190,7 @@ async def on_pick_button(
     """pick:<pending>:<task_id>: run the call saved for a task named in words."""
     parsed = _parse_pick_data(callback.data or "")
     if parsed is None:
-        await callback.answer(texts.BUTTON_BAD_DATA)
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
     pending_id, task_id = parsed
     answers: list[Answer] = []
@@ -202,23 +203,20 @@ async def on_pick_button(
                 await remember_results(uow, [outcome])
             await uow.commit()
     except NotFound:
-        await callback.answer(texts.BUTTON_NOT_FOUND)
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
         return
     except PendingExpired:
-        await callback.answer(texts.BUTTON_EXPIRED)
+        await answer_button(callback, texts.BUTTON_EXPIRED)
         return
     except ServiceError as exc:
         _log_failure("pick", exc)
-        await callback.answer(texts.BUTTON_FAILED)
+        await answer_button(callback, texts.BUTTON_FAILED)
         return
 
-    await callback.answer(_toast(outcome.message) if isinstance(outcome, Result) else None)
+    await answer_button(callback, _toast(outcome.message) if isinstance(outcome, Result) else None)
     await _remove_buttons(callback)
-    message: Any = callback.message
-    if not isinstance(message, Message):
-        return
     for text, markup in answers:
-        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+        await send_to_chat(callback, text, markup, ParseMode.HTML)
 
 
 def _parse_pick_data(data: str) -> tuple[UUID, int] | None:

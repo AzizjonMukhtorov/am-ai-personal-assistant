@@ -7,6 +7,7 @@ exceptions may quote the header, and Notion's messages name pages and connection
 
 import asyncio
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
 
@@ -22,6 +23,9 @@ ATTEMPTS = 3
 MAX_RETRY_AFTER_S = 60
 # The request was not carried out, so even a creating one may be repeated.
 NOT_PROCESSED = frozenset({429, 529})
+
+# What may stand in a header. Anything else is refused here: `httpcore` would log the header.
+TOKEN = re.compile(r"[\x21-\x7e]+")
 
 Sleep = Callable[[float], Awaitable[None]]
 
@@ -57,6 +61,10 @@ class NotionClient:
         After 429 and 529 any request is repeated. After an outage only reading is:
         a change may have been carried out although its answer was lost.
         """
+        token = self._token.get_secret_value()
+        if not TOKEN.fullmatch(token):
+            _log(method, "malformed token")
+            raise NotionError(401)
         reading = method == "GET"
         for attempt in range(1, ATTEMPTS + 1):
             last = attempt == ATTEMPTS
@@ -66,7 +74,7 @@ class NotionClient:
                     method,
                     BASE_URL + path,
                     headers={
-                        "Authorization": f"Bearer {self._token.get_secret_value()}",
+                        "Authorization": f"Bearer {token}",
                         "Notion-Version": NOTION_VERSION,
                     },
                     json=body,
