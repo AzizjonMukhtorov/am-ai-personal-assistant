@@ -32,7 +32,7 @@
 | M3. Голос | F-33 – F-34 | 2 / 2 |
 | M4. Поиск, проекты, повторы | F-35 – F-38 | 4 / 4 |
 | M4a. Команды и кнопки | F-38a – F-38c | 3 / 3 |
-| M5. Планировщик | F-39 – F-47 | 6 / 9 |
+| M5. Планировщик | F-39 – F-47 | 7 / 9 |
 | M6. Notion | F-48 – F-54 | 0 / 7 |
 | M7. Сообщения и бэкапы | F-55 – F-58 | 0 / 4 |
 
@@ -421,10 +421,11 @@
 - **Зависит от:** F-43, F-36.
 - **Сделано:** `day_review` в `app/services/lists.py`, текст — `render_day_review`, кнопки — `evening_keyboard`, отправка — `send_evening_briefing` в `app/scheduler/jobs.py`, расписание — `schedule_evening_briefings`; тесты — `tests/test_evening_briefing.py`.
 
-### [ ] F-45. Недельный отчёт
+### [x] F-45. Недельный отчёт
 
 - **Тесты:** цифры (выполнено, просрочено, по категориям) верны на тестовых данных; вывод ИИ добавляется; если ИИ недоступен — отчёт приходит без вывода.
 - **Зависит от:** F-39, F-20.
+- **Сделано:** `weekly_report` и `conclusion` в `app/services/reports/service.py`, текст — `render_weekly_report`, отправка — `send_weekly_report` в `app/scheduler/jobs.py`, расписание — `schedule_weekly_reports`; тесты — `tests/test_weekly_report.py`, `tests/test_ai_client_no_tools.py`. Страница в Notion — F-54.
 
 ### [ ] F-46. Месячный отчёт
 
