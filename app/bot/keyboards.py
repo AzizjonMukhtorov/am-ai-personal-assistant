@@ -266,16 +266,23 @@ def task_list_keyboard(
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
 
-def evening_keyboard(tasks: Sequence[TaskBrief]) -> InlineKeyboardMarkup | None:
-    """«To tomorrow» and «choose a date» per task left, with its number in the message."""
+def evening_keyboard(
+    tasks: Sequence[TaskBrief], *, late: bool = False
+) -> InlineKeyboardMarkup | None:
+    """«To tomorrow» and «choose a date» per task left, with its number in the message.
+
+    A briefing sent after midnight has only the choice of a date: «to tomorrow» counts from
+    the press and would skip a day.
+    """
+    actions = [(texts.BUTTON_PICK_DATE, "pick")]
+    if not late:
+        actions.insert(0, (texts.BUTTON_TOMORROW, "tomorrow"))
     rows = [
         [
             InlineKeyboardButton(
-                text=f"{number}. {texts.BUTTON_TOMORROW}", callback_data=f"move:{task.id}:tomorrow"
-            ),
-            InlineKeyboardButton(
-                text=f"{number}. {texts.BUTTON_PICK_DATE}", callback_data=f"move:{task.id}:pick"
-            ),
+                text=f"{number}. {label}", callback_data=f"move:{task.id}:{action}"
+            )
+            for label, action in actions
         ]
         for number, task in enumerate(tasks, start=1)
     ]

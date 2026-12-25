@@ -261,7 +261,7 @@ async def send_evening_briefing(
                 bot,
                 user,
                 render_day_review(review, late=late),
-                evening_keyboard(review.left),
+                evening_keyboard(review.left, late=late),
                 action="evening_briefing",
             )
             await uow.commit()
