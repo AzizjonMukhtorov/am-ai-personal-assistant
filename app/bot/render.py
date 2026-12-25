@@ -14,6 +14,8 @@ from app.services.results import (
     DayPlan,
     DayReview,
     GroupCount,
+    MonthlyReport,
+    PeriodReport,
     TaskBrief,
     TaskList,
     WeeklyReport,
@@ -81,7 +83,7 @@ LIST_TITLE_MAX = 100
 # Projects in one message and the longest line of one: together they fit Telegram.
 PROJECTS_SHOWN = 20
 PROJECT_LINE_MAX = 180
-# The weekly report: groups of one kind, the longest name in it and the longest conclusion.
+# The reports: groups of one kind, the longest name in it and the longest conclusion.
 # Together they fit one message.
 REPORT_GROUPS_SHOWN = 10
 REPORT_NAME_MAX = 60
@@ -217,8 +219,19 @@ def render_weekly_report(report: WeeklyReport, conclusion: str | None = None) ->
         f"{texts.WEEKLY_REPORT}\n{first.day} {MONTHS[first.month - 1]} — "
         f"{last.day} {MONTHS[last.month - 1]}"
     )
+    return _render_report(report, title, texts.WEEKLY_EMPTY, conclusion)
+
+
+def render_monthly_report(report: MonthlyReport, conclusion: str | None = None) -> str:
+    """The figures of the month and the model's conclusion, if there is one."""
+    month = report.first_day
+    title = f"{texts.MONTHLY_REPORT}\n{MONTH_NAMES[month.month - 1].lower()} {month.year}"
+    return _render_report(report, title, texts.MONTHLY_EMPTY, conclusion)
+
+
+def _render_report(report: PeriodReport, title: str, empty: str, conclusion: str | None) -> str:
     if report.empty:
-        return f"{title}\n{texts.WEEKLY_EMPTY}"
+        return f"{title}\n{empty}"
     parts = [title, texts.REPORT_DONE.format(count=report.done)]
     for header, groups in (
         (texts.REPORT_CATEGORIES, report.by_category),

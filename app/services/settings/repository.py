@@ -7,6 +7,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import (
     DEFAULT_EVENING_TIME,
+    DEFAULT_MONTHLY_REPORT_DAY,
+    DEFAULT_MONTHLY_REPORT_TIME,
     DEFAULT_MORNING_TIME,
     DEFAULT_REMINDER_MINUTES,
     DEFAULT_WEEKLY_REPORT_TIME,
@@ -77,6 +79,23 @@ class SettingsRepository:
         if not row.weekly_report_enabled:
             return None
         return row.weekly_report_weekday, row.weekly_report_time
+
+    async def monthly_report_schedule(self) -> tuple[int, time] | None:
+        """Day of the month and local time of the monthly report; None if it is switched off."""
+        row = (
+            await self._session.execute(
+                select(
+                    UserSettings.monthly_report_enabled,
+                    UserSettings.monthly_report_day,
+                    UserSettings.monthly_report_time,
+                ).where(UserSettings.user_id == self._user_id)
+            )
+        ).one_or_none()
+        if row is None:
+            return DEFAULT_MONTHLY_REPORT_DAY, DEFAULT_MONTHLY_REPORT_TIME
+        if not row.monthly_report_enabled:
+            return None
+        return row.monthly_report_day, row.monthly_report_time
 
     async def evening_time(self) -> time:
         """Local time of the evening messages."""

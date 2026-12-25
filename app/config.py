@@ -71,6 +71,9 @@ DEFAULT_EVENING_TIME = time(20, 0)
 # Same as the database defaults: Sunday (ISO weekday) evening.
 DEFAULT_WEEKLY_REPORT_WEEKDAY = 7
 DEFAULT_WEEKLY_REPORT_TIME = time(19, 0)
+# Same as the database defaults: the 1st of the month in the morning.
+DEFAULT_MONTHLY_REPORT_DAY = 1
+DEFAULT_MONTHLY_REPORT_TIME = time(9, 0)
 
 # Minutes before a task with a time, for a user without settings.
 DEFAULT_REMINDER_MINUTES = 30

@@ -72,6 +72,21 @@ def schedule_weekly(
     _schedule(scheduler, job_id, function, trigger, timezone, args)
 
 
+def schedule_monthly(
+    scheduler: AsyncIOScheduler,
+    job_id: str,
+    function: Callable[..., Any],
+    *,
+    day: int,
+    at: time,
+    timezone: str,
+    args: Sequence[Any] = (),
+) -> None:
+    """Like `schedule_daily`, on one day of the month (1 ... 28, so no month lacks it)."""
+    trigger = CronTrigger(day=day, hour=at.hour, minute=at.minute, timezone=ZoneInfo(timezone))
+    _schedule(scheduler, job_id, function, trigger, timezone, args)
+
+
 def _schedule(
     scheduler: AsyncIOScheduler,
     job_id: str,

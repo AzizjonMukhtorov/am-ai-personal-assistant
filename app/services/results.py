@@ -93,8 +93,8 @@ class WaitingTask(BaseModel):
     days: int  # since it was created
 
 
-class WeeklyReport(BaseModel):
-    """Figures of a week: what was done in it and what is open at its end."""
+class PeriodReport(BaseModel):
+    """Figures of a period: what was done in it and what is open now."""
 
     first_day: date
     last_day: date
@@ -108,3 +108,11 @@ class WeeklyReport(BaseModel):
     def empty(self) -> bool:
         """Nothing was done and nothing is open."""
         return not self.done and not self.waiting
+
+
+class WeeklyReport(PeriodReport):
+    """The seven days from `first_day` to `last_day`."""
+
+
+class MonthlyReport(PeriodReport):
+    """A calendar month, `first_day` to `last_day`."""
