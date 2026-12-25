@@ -254,7 +254,7 @@ class Ambiguous(BaseModel):
 | `day_review(uow, day)` | Планировщик | Что за день сделано и что нет, для вечернего брифинга (F-44) |
 | `weekly_report(uow, until) -> WeeklyReport` | Планировщик | `app/services/reports/service.py`, F-45. Семь дней до `until`: выполненные (всего, по категориям, по проектам; задача с двумя проектами считается в обоих), открытые просроченные на текущий момент и три самые давние открытые. Архивные не считаются |
 | `conclusion(ai, report) -> str \| None` | Планировщик | Короткий вывод ИИ без функций; `None`, если ИИ недоступен или ответил пусто |
-| `monthly_report` | Планировщик | F-46. Страница отчёта в Notion — F-54 |
+| `monthly_report(uow, until) -> MonthlyReport` | Планировщик | `app/services/reports/service.py`, F-46. То же, что `weekly_report`, за календарный месяц перед месяцем `until` (границы — в часовом поясе пользователя). Страница отчёта в Notion — F-54 |
 | `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |
 | `connect_notion(user_id)` | `/settings` | Создать базы и проверить схему |
 

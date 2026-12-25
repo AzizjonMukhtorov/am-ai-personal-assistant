@@ -32,7 +32,7 @@
 | M3. Голос | F-33 – F-34 | 2 / 2 |
 | M4. Поиск, проекты, повторы | F-35 – F-38 | 4 / 4 |
 | M4a. Команды и кнопки | F-38a – F-38c | 3 / 3 |
-| M5. Планировщик | F-39 – F-47 | 7 / 9 |
+| M5. Планировщик | F-39 – F-47 | 8 / 9 |
 | M6. Notion | F-48 – F-54 | 0 / 7 |
 | M7. Сообщения и бэкапы | F-55 – F-58 | 0 / 4 |
 
@@ -427,10 +427,11 @@
 - **Зависит от:** F-39, F-20.
 - **Сделано:** `weekly_report` и `conclusion` в `app/services/reports/service.py`, текст — `render_weekly_report`, отправка — `send_weekly_report` в `app/scheduler/jobs.py`, расписание — `schedule_weekly_reports`; тесты — `tests/test_weekly_report.py`, `tests/test_ai_client_no_tools.py`. Страница в Notion — F-54.
 
-### [ ] F-46. Месячный отчёт
+### [x] F-46. Месячный отчёт
 
 - **Тесты:** то же за месяц; запускается 1-го числа в 09:00 по TZ пользователя.
 - **Зависит от:** F-45.
+- **Сделано:** `monthly_report` в `app/services/reports/service.py` (прошлый календарный месяц), текст — `render_monthly_report`, отправка — `send_monthly_report` в `app/scheduler/jobs.py`, расписание — `schedule_monthly_reports`; тесты — `tests/test_monthly_report.py`. Страница в Notion — F-54.
 
 ### [ ] F-47. Настройки
 
