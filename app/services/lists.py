@@ -141,6 +141,7 @@ async def day_review(uow: UnitOfWork, day: date) -> DayReview:
         done=[task_brief(uow, task) for task in done[:room]],
         timezone=zone.key,
         has_more=len(left) > TASK_LIST_LIMIT or len(done) > room,
+        has_more_done=len(done) > room,
     )
     if review.tasks:
         shown = TaskList(tasks=review.tasks, timezone=zone.key, has_more=review.has_more)

@@ -59,6 +59,8 @@ class DayReview(BaseModel):
     timezone: str
     # More tasks belong here than are shown.
     has_more: bool = False
+    # Some of those not shown are done.
+    has_more_done: bool = False
 
     @property
     def tasks(self) -> list[TaskBrief]:

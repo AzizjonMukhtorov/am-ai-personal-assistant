@@ -193,7 +193,8 @@ def render_day_review(review: DayReview, *, late: bool = False) -> str:
         ]
         parts.append("\n".join([texts.REVIEW_LEFT, *lines]))
     if review.has_more:
-        parts.append(texts.PLAN_MORE.format(count=len(review.tasks)))
+        more = texts.PLAN_MORE.format(count=len(review.tasks))
+        parts.append(f"{more} {texts.REVIEW_MORE_DONE}" if review.has_more_done else more)
     return "\n\n".join(parts)
 
 

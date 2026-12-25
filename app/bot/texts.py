@@ -79,6 +79,7 @@ EVENING_BRIEFING_LATE = "🌙 <b>Итоги вчерашнего дня</b>"  # 
 EVENING_EMPTY = "Выполненных и незакрытых задач нет."
 REVIEW_DONE = "✅ <b>Сделано</b>"
 REVIEW_LEFT = "⏳ <b>Не сделано</b>"
+REVIEW_MORE_DONE = "Среди непоказанных есть сделанные."
 BUTTON_PICK_DATE = "Выбрать дату"
 VOICE_HEARD = "🎙 {text}"
 NOTHING_SAVED = "Ничего не записал: не понял, что сделать. Скажите ещё раз одним сообщением."
