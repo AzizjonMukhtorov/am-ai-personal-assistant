@@ -5,13 +5,15 @@ The scheduler is not touched here: the entry point reschedules the jobs after th
 
 from datetime import time
 from typing import Literal
-from zoneinfo import available_timezones
+from zoneinfo import ZoneInfo, available_timezones
 
 from pydantic import BaseModel, ConfigDict
 
 from app.config import EVENING_EARLIEST
+from app.services.dates import user_timezone
 from app.services.errors import InvalidInput, NightEveningTime
 from app.services.results import MessageSchedule, Result, SettingsView
+from app.services.tasks.zone_change import keep_local_dates
 from app.services.uow import UnitOfWork
 
 SAVED = "Настройки сохранены"
@@ -41,6 +43,7 @@ async def update_settings(uow: UnitOfWork, data: UpdateSettingsData) -> Result:
 
     An evening briefing before `EVENING_EARLIEST` is `NightEveningTime`: it would be about
     the day that has just begun (the owner's decision). Other messages may be at any time.
+    In a new time zone tasks without a time keep their local date.
     """
     changes = data.model_dump(exclude_none=True)
     if not changes:
@@ -51,10 +54,14 @@ async def update_settings(uow: UnitOfWork, data: UpdateSettingsData) -> Result:
     zone = data.timezone
     if zone is not None and (zone in NOT_ZONES or zone not in available_timezones()):
         raise InvalidInput("unknown time zone")
-    row = await uow.settings.row()
+    # Locked: two changes of the zone at once would count the dates from the same old one.
+    row = await uow.settings.lock()
+    old_zone = await user_timezone(uow)
     for name, value in changes.items():
         setattr(row, name, value)
     await uow.session.flush()
+    if zone is not None:
+        await keep_local_dates(uow, old_zone, ZoneInfo(zone))
     return Result(ok=True, message=SAVED)
 
 

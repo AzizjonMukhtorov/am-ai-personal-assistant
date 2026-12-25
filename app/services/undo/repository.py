@@ -1,6 +1,6 @@
 """action_log queries, always limited to one user."""
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ActionLog
@@ -19,3 +19,26 @@ class ActionLogRepository:
             .with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def with_days(self) -> list[ActionLog]:
+        """Task entries that can still be undone and name a due date without a time; locked."""
+        result = await self._session.scalars(
+            select(ActionLog)
+            .where(
+                ActionLog.user_id == self._user_id,
+                ActionLog.entity_type == "task",
+                ActionLog.undone_at.is_(None),
+                or_(
+                    *(
+                        and_(
+                            snapshot["due_at"].astext.is_not(None),
+                            snapshot["due_has_time"].astext == "false",
+                        )
+                        for snapshot in (ActionLog.before, ActionLog.after)
+                    )
+                ),
+            )
+            .order_by(ActionLog.id)
+            .with_for_update()
+        )
+        return list(result)

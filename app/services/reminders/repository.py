@@ -72,6 +72,23 @@ class ReminderRepository:
             )
         )
 
+    async def default_of_days(self) -> list[tuple[Reminder, datetime]]:
+        """Unsent reminders made by the rules for tasks due on a day without a time."""
+        rows = await self._session.execute(
+            select(Reminder, Task.due_at)
+            .join(Task, Task.id == Reminder.task_id)
+            .where(
+                Reminder.user_id == self._user_id,
+                Task.user_id == self._user_id,
+                Reminder.is_explicit.is_(False),
+                Reminder.sent_at.is_(None),
+                Task.due_at.is_not(None),
+                Task.due_has_time.is_(False),
+            )
+            .with_for_update(of=Reminder)
+        )
+        return [(reminder, due_at) for reminder, due_at in rows if due_at is not None]
+
     async def due_ids(self, now: datetime) -> list[int]:
         """Reminders of open tasks to send now, soonest first."""
         query = self._due(now).order_by(Reminder.remind_at, Reminder.id)

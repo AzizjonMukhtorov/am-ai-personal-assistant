@@ -89,6 +89,29 @@ class TaskRepository:
         )
         return result.first()
 
+    async def lock_days(self) -> list[tuple[int, datetime]]:
+        """ID and due date of every task due on a day without a time, archived ones too; locked."""
+        rows = await self._session.execute(
+            select(Task.id, Task.due_at)
+            .where(
+                Task.user_id == self._user_id,
+                Task.due_at.is_not(None),
+                Task.due_has_time.is_(False),
+            )
+            .order_by(Task.id)
+            .with_for_update()
+        )
+        return [(task_id, due_at) for task_id, due_at in rows if due_at is not None]
+
+    async def set_day(self, task_ids: Sequence[int], due_at: datetime) -> None:
+        """Store another moment for the same date; `updated_at` stays, it is no user edit."""
+        await self._session.execute(
+            update(Task)
+            .where(Task.id.in_(task_ids), Task.user_id == self._user_id)
+            .values(due_at=due_at, updated_at=Task.updated_at)
+            .execution_options(synchronize_session="fetch")
+        )
+
     async def mark_due_asked(self, task_id: int, at: datetime) -> None:
         """Note that the bot asked for the due date; `updated_at` stays, it is no user edit."""
         await self._session.execute(

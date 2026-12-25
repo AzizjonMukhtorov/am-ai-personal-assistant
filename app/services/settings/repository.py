@@ -32,6 +32,12 @@ class SettingsRepository:
             await self._session.refresh(row)
         return row
 
+    async def lock(self) -> UserSettings:
+        """`row`, as stored now and locked until the transaction ends."""
+        row = await self.row()
+        await self._session.refresh(row, with_for_update=True)
+        return row
+
     async def timezone(self) -> str | None:
         """The stored time zone name; None if the user has no settings row."""
         return await self._session.scalar(
