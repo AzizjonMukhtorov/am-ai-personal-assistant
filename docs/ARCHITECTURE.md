@@ -193,6 +193,7 @@ APScheduler с `SQLAlchemyJobStore` в той же базе. Задания:
 │   │   └── prompts.py
 │   ├── scheduler/
 │   ├── notion/
+│   │   ├── mapping.py       # задача и проект <-> свойства Notion
 │   │   ├── outbox.py
 │   │   ├── poller.py
 │   │   └── schema.py
