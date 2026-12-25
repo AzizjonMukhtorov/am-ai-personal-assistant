@@ -202,7 +202,8 @@ async def schedule_monthly_reports(
     """Every user's monthly report by their settings; a switched off one loses its job.
 
     A run the bot stopped in the middle of is due again at its planned time; if that is
-    more than a day ago, the scheduler drops it as any other missed run.
+    more than a day ago, the scheduler drops it as any other missed run. A report still to
+    come, whose moment the change has put less than a day into the past, is due at once.
 
     The job of a report switched off while it waits for Telegram is only paused, so that its
     note is still there if the report is switched on again; the run removes it at its end.
@@ -214,9 +215,11 @@ async def schedule_monthly_reports(
             schedule = await uow.settings.monthly_report_schedule()
             timezone = (await user_timezone(uow)).key
             planned = None if schedule is None else await _last_month_time(uow, *schedule)
+            now = uow.clock.now()
         job_id = f"{MONTHLY_JOB_PREFIX}{user.id}"
         if schedule is not None:
             day, at = schedule
+            expected = _expected_month(scheduler.get_job(job_id))
             schedule_monthly(
                 scheduler,
                 job_id,
@@ -230,7 +233,17 @@ async def schedule_monthly_reports(
             job = scheduler.get_job(job_id)
             if job is not None and job.next_run_time is None:
                 job.resume()
-            if restore_unfinished and job is not None and job.kwargs.get("unfinished"):
+            if job is None or planned is None:
+                continue
+            if job.kwargs.get("unfinished"):
+                if restore_unfinished:
+                    job.modify(next_run_time=planned)
+            elif (
+                expected == f"{planned:%Y-%m}"
+                and now - planned < MONTHLY_LATE
+                and job.next_run_time > now  # else it is a missed run and is due already
+            ):
+                # If it was sent already, `_once` skips it.
                 job.modify(next_run_time=planned)
             continue
         job = scheduler.get_job(job_id)
@@ -240,6 +253,13 @@ async def schedule_monthly_reports(
             job.pause()
         else:
             job.remove()
+
+
+def _expected_month(job: Job | None) -> str | None:
+    """The month the stored job is to run in next, on its own clock."""
+    if job is None or job.next_run_time is None:
+        return None
+    return f"{job.next_run_time.astimezone(job.trigger.timezone):%Y-%m}"
 
 
 def _schedule_or_remove(
