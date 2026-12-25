@@ -507,7 +507,6 @@ async def test_foreign_task_id_is_not_found(
     "unsupported",
     [
         call("draft_message", recipient="Алишер", intent="опоздаю"),
-        call("update_settings", morning_briefing_time="07:00"),
     ],
 )
 async def test_tools_of_later_features_are_reported_as_not_supported(

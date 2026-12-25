@@ -100,7 +100,16 @@ async def test_help_shows_examples_and_every_command(
 
 
 def test_menu_lists_the_commands() -> None:
-    assert set(COMMANDS) == {"start", "help", "today", "week", "overdue", "tasks", "projects"}
+    assert set(COMMANDS) == {
+        "start",
+        "help",
+        "today",
+        "week",
+        "overdue",
+        "tasks",
+        "projects",
+        "settings",
+    }
     assert all(0 < len(description) <= 256 for description in COMMANDS.values())
 
 
@@ -218,7 +227,7 @@ async def test_no_projects_says_how_to_create_one(
 # --- nothing is left without an answer --------------------------------------------------------
 
 
-@pytest.mark.parametrize("command", ["/settings", "/whatever", "/", "/сегодня"])
+@pytest.mark.parametrize("command", ["/whatever", "/", "/сегодня"])
 async def test_unknown_command_is_answered(
     session_factory: Factory,  # noqa: F811
     command: str,
