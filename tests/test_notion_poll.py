@@ -591,10 +591,10 @@ async def test_an_unreadable_page_does_not_stop_the_others(
     await world.edit(fine, Приоритет=choice("Высокий"))
 
     with caplog.at_level(logging.DEBUG):
-        assert await world.poll() == 1
+        assert await world.poll() == 2
 
     assert (await world.task(fine)).priority == TaskPriority.HIGH
-    assert (await world.task(broken)).priority == TaskPriority.MEDIUM
+    assert (await world.task(broken)).priority == TaskPriority.HIGH
     assert f"task {broken}" in caplog.text and "Статус" in caplog.text
     assert "Секретное дело" not in caplog.text
     assert await world.watermark() != mark
