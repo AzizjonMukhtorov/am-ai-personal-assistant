@@ -203,7 +203,7 @@ async def test_nothing_is_asked_before_notion_is_connected(factory: Factory) -> 
 
 async def test_every_field_of_a_task_is_applied(world: Polled) -> None:
     [task_id] = await world.sent("Купить хлеб")
-    work = await world.category("Work")
+    work = await world.category("Development")
 
     await world.edit(
         task_id,
@@ -211,7 +211,7 @@ async def test_every_field_of_a_task_is_applied(world: Polled) -> None:
         Описание=rich("два литра"),
         Статус=choice("В работе"),
         Приоритет=choice("Высокий"),
-        Категория=choice("Work"),
+        Категория=choice("Development"),
         Дедлайн=day("2026-03-06T15:00:00+05:00"),
     )
     assert await world.poll() == 1
@@ -683,13 +683,13 @@ async def sent_project(world: Polled, name: str = "Юпитер") -> tuple[int, 
 
 async def test_an_edit_of_a_project_is_applied_without_echo(world: Polled) -> None:
     project_id, page = await sent_project(world)
-    work = await world.category("Work")
+    work = await world.category("Development")
 
     world.edits.edit(
         page,
         Название=title("Сатурн"),
         Псевдонимы=rich("сат, кольца"),
-        Категория=choice("Work"),
+        Категория=choice("Development"),
         Статус=choice("В архиве"),
         Описание=rich("новый"),
     )
