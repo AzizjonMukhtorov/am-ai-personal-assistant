@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from app.db.models import ActionLog, NotionOutbox
 from app.notion import mapping
-from app.services.notion.repository import RELINK
+from app.services.notion.repository import RELINK, TRASHED
 
 # In place of a property: the page is moved to the trash or back (F-52). The owner reads it
 # when Notion refuses the return.
@@ -62,6 +62,20 @@ def changed(logged: list[ActionLog], names: Mapping[str, str]) -> set[str]:
             )
         }
     return found
+
+
+def deletion(logged: list[ActionLog]) -> ActionLog | None:
+    """The last logged change that archived the record."""
+    for log in reversed(logged):
+        if (log.after or {}).get("archived_at") and not (log.before or {}).get("archived_at"):
+            return log
+    return None
+
+
+def was_trashed(log: ActionLog | None) -> bool:
+    """Whether the page is known to have been in the trash after this deletion."""
+    after = (log.after if log else None) or {}
+    return bool(after.get(TRASHED)) or "archived_at" in after.get(FROM_NOTION, ())
 
 
 def unsent(

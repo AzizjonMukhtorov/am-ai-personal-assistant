@@ -24,7 +24,7 @@ from app.notion.connect import projects_schema, tasks_schema
 from app.services.clock import Clock
 from app.services.dates import user_timezone
 from app.services.notion import queued
-from app.services.notion.conflicts import owner_wins
+from app.services.notion.conflicts import owner_wins, projects_had
 from app.services.notion.incoming import (
     Changes,
     apply_changes,
@@ -103,12 +103,19 @@ class NotionReader:
         complete = True
         # Projects first: a task may link to a project that has just been renamed.
         for entity_type, database_id in databases.items():
-            source = await self._source_of(database_id, entity_type)
-            found = await pages.pages_edited_since(self._client, source, since)
-            count, all_handled = await self._take_all(user_id, entity_type, database_id, found)
-            changed += count
-            if entity_type == "task":
-                changed += await self._archive_deleted(user_id, database_id, source)
+            try:
+                source = await self._source_of(database_id, entity_type)
+                found = await pages.pages_edited_since(self._client, source, since)
+                count, all_handled = await self._take_all(user_id, entity_type, database_id, found)
+                changed += count
+                if entity_type == "task":
+                    changed += await self._archive_deleted(user_id, database_id, source)
+            except NotionError as error:
+                if error.status != 404:
+                    raise
+                # The other database is read all the same; this one is asked again.
+                _warn(user_id, "the %s database is not found", entity_type)
+                all_handled = False
             complete = complete and all_handled
         if complete:
             async with self._uow(user_id) as uow:
@@ -303,7 +310,8 @@ class NotionReader:
     ) -> set[int]:
         """Projects of the task whose link vanished because their page is in the trash.
 
-        Notion drops links to such a page; that is not the owner taking the project off.
+        Notion drops links to such a page; that is not the owner taking the project off. So
+        it is with the projects the task had before a change that is still to be sent.
         """
         if entity_type != "task":
             return set()
@@ -315,9 +323,12 @@ class NotionReader:
             settings = await uow.settings.row()
             database_id = _databases(settings).get("project")
             project_pages = await uow.outbox.project_pages()
+            rows = await uow.outbox.rows(entity_type, entity_id)
+            logged = await uow.outbox.logged(entity_type, entity_id) if rows else []
+            had = projects_had(rows, logged, self._left)
             unlinked = {
                 project_id: project_pages[project_id]
-                for project_id in await uow.tasks.project_ids(entity_id)
+                for project_id in sorted({*await uow.tasks.project_ids(entity_id), *had})
                 if project_id in project_pages and _key(project_pages[project_id]) not in linked
             }
         if not unlinked or database_id is None:
@@ -427,11 +438,11 @@ class NotionReader:
         entity_type = "task" if isinstance(entity, Task) else "project"
         _check_properties(entity_type, page)
         refs = await self._refs(uow)
+        linkable = {key: value for key, value in refs.project_pages.items() if key not in gone}
         if isinstance(entity, Task):
             project_ids = await uow.tasks.project_ids(entity.id)
             known = mapping.TaskFields.of(entity, project_ids)
             fields = mapping.parse_task_page(page, refs, known).fields
-            linkable = {key: value for key, value in refs.project_pages.items() if key not in gone}
             changes = task_changes(entity, project_ids, linkable, fields)
         else:
             changes = project_changes(entity, mapping.parse_project_page(page, refs))
@@ -441,7 +452,7 @@ class NotionReader:
         edited_at = datetime.fromisoformat(edited) if edited else None
         for name in {name for row in rows for name in queued.unsent(row, rows, logged, self._left)}:
             if name in changes and not owner_wins(
-                name, changes[name], edited_at, rows, logged, self._left
+                name, changes[name], edited_at, rows, logged, self._left, linkable
             ):
                 del changes[name]
         return changes

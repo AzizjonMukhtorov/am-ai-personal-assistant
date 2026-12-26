@@ -38,10 +38,14 @@ async def update_page(client: NotionClient, page_id: str, properties: Mapping[st
     await client.request("PATCH", f"/pages/{page_id}", body=body)
 
 
-async def move_page(client: NotionClient, page_id: str, *, to_trash: bool) -> None:
-    """To the trash, or back from it. The API removes no page for good."""
+async def move_page(client: NotionClient, page_id: str, *, to_trash: bool) -> bool:
+    """To the trash, or back from it; whether the page is in the trash now.
+
+    The API removes no page for good.
+    """
     body = {"in_trash": to_trash, "properties": {}}  # no property is changed
-    await client.request("PATCH", f"/pages/{page_id}", body=body)
+    page = await client.request("PATCH", f"/pages/{page_id}", body=body)
+    return bool(page.get("in_trash"))
 
 
 async def is_gone(client: NotionClient, page_id: str) -> bool | None:

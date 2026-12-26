@@ -96,8 +96,11 @@ class _Job:
     project_ids: list[int] = field(default_factory=list)
     titles: set[str] = field(default_factory=set)  # every title the record has had
     relinking: bool = False  # the page still shows links to a projects database that is gone
+    deletion_id: int | None = None  # the logged change that archived the task last
+    was_trashed: bool = False  # after it the page was seen in the trash
     # What came of it.
     page_is_new: bool = False  # to the database
+    trashed: bool = False  # Notion says that the page is in the trash
     accepted: set[str] = field(default_factory=set)
     refusals: dict[str, Exception] = field(default_factory=dict)  # by property
 
@@ -307,6 +310,7 @@ class NotionSync:
             ids = {row.id for row in tried}
             logged = await uow.outbox.logged(entity_type, entity_id)
             title = "title" if entity_type == "task" else "name"
+            deletion = queued.deletion(logged)
             job = _Job(
                 user_id=user_id,
                 entity_type=entity_type,
@@ -332,6 +336,8 @@ class NotionSync:
                 may_exist=not rows or any(row.attempts for row in rows),
                 titles={log.after[title] for log in logged if log.after},
                 relinking=any(row.operation == RELINK for row in rows),
+                deletion_id=deletion.id if deletion else None,
+                was_trashed=queued.was_trashed(deletion),
             )
             job.titles.add(entity.title if isinstance(entity, Task) else entity.name)
             if entity_type == "task":
@@ -401,6 +407,8 @@ class NotionSync:
                 return  # replaced meanwhile: the record is queued anew for the new database
             if job.page_is_new and job.page_id is not None:
                 await uow.outbox.set_page(job.entity_type, job.entity_id, job.page_id)
+            if job.trashed and job.deletion_id is not None:
+                await uow.outbox.note_trashed(job.deletion_id)
             for row in job.rows:
                 left = row.fields - job.accepted
                 if (row.tried and error is None) or (job.page_id is not None and not left):
@@ -451,8 +459,42 @@ class NotionSync:
         elif _archived(job.entity):
             await self._send_and_trash(job, job.page_id, changed - {queued.TRASH})
         else:  # the deletion is undone: the page takes changes only out of the trash
-            await self._move(job, job.page_id, to_trash=False)
+            try:
+                await self._move(job, job.page_id, to_trash=False)
+            except NotionError as error:
+                if error.status != 404 or not await self._removed_for_good(job, job.page_id):
+                    raise
+                await self._forget_page(job)
+                return
             await self._send_changes(job, job.page_id, changed - {queued.TRASH})
+
+    async def _removed_for_good(self, job: _Job, page_id: str) -> bool:
+        """Whether the page of a deletion undone was removed from the trash.
+
+        A page the bot has no access to is not found either. But this one was seen in the
+        trash, where the access to it is not changed, and the database itself is there.
+        """
+        return (
+            job.was_trashed
+            and await pages.is_gone(self._client, page_id) is None
+            and not await pages.database_gone(self._client, job.database_id)
+        )
+
+    async def _forget_page(self, job: _Job) -> None:
+        """Let the next pass of the queue make a new page, as for a record that never had one.
+
+        The old page is forgotten first, so that whatever is interrupted then, the new one
+        is looked for before another is made.
+        """
+        async with self._uow(job.user_id) as uow:
+            settings = await uow.settings.lock()
+            if _database_id(settings, job.entity_type) == job.database_id:
+                await uow.outbox.set_page(job.entity_type, job.entity_id, None)
+                await uow.outbox.try_afresh([row.id for row in job.rows])
+                await uow.commit()
+        for row in job.rows:
+            self._left.pop(row.id, None)
+        job.rows = []
 
     async def _send_and_trash(self, job: _Job, page_id: str, changed: set[str]) -> None:
         """Send what was changed before the deletion, then move the page to the trash.
@@ -472,14 +514,16 @@ class NotionSync:
 
     async def _move(self, job: _Job, page_id: str, *, to_trash: bool) -> None:
         try:
-            await pages.move_page(self._client, page_id, to_trash=to_trash)
+            job.trashed = await pages.move_page(self._client, page_id, to_trash=to_trash)
         except Exception as error:
             if not _refused(error):
                 raise
-            # In the trash already, or not there at all: nothing is left to remove.
-            if not to_trash or await pages.is_gone(self._client, page_id) is False:
+            gone = await pages.is_gone(self._client, page_id) if to_trash else False
+            if gone is False:
                 job.refusals[queued.TRASH] = error
                 raise
+            # In the trash already, or not there at all: nothing is left to remove.
+            job.trashed = bool(gone)
         job.accepted.add(queued.TRASH)
 
     async def _send_changes(self, job: _Job, page_id: str, changed: set[str]) -> None:

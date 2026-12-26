@@ -16,6 +16,8 @@ from app.services.clock import Clock
 ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Project}
 # `operation` of a row that stands for no edit: the links of the task are to be written anew.
 RELINK = "relink"
+# Key of a logged `after` of a deletion: Notion has said that the page is in its trash.
+TRASHED = "trashed"
 
 
 async def connected_users(session: AsyncSession) -> list[int]:
@@ -103,6 +105,15 @@ class OutboxRepository:
             .values(next_attempt_at=next_attempt_at, last_error=error)
         )
 
+    async def try_afresh(self, ids: Sequence[int]) -> None:
+        """Make the rows due now, as if they were never tried."""
+        await self._session.execute(
+            update(NotionOutbox)
+            .where(NotionOutbox.user_id == self._user_id, NotionOutbox.id.in_(ids))
+            .values(attempts=0, last_error=None, next_attempt_at=self._clock.now())
+            .execution_options(synchronize_session=False)
+        )
+
     async def hurry(self, moment: datetime) -> None:
         """Try every queued change at `moment` or earlier, however long it was put off."""
         await self._session.execute(
@@ -130,6 +141,16 @@ class OutboxRepository:
             .order_by(ActionLog.id)
         )
         return list(result)
+
+    async def note_trashed(self, log_id: int) -> None:
+        """Note at the logged deletion that the page has come to the trash."""
+        log = await self._session.scalar(
+            select(ActionLog)
+            .where(ActionLog.id == log_id, ActionLog.user_id == self._user_id)
+            .with_for_update()
+        )
+        if log is not None:
+            log.after = {**(log.after or {}), TRASHED: True}
 
     async def project_pages(self) -> dict[int, str]:
         """Project ID -> page ID of every project of the user that has a page."""
@@ -170,8 +191,8 @@ class OutboxRepository:
         )
         return {task_id: page for task_id, page in rows if page is not None}
 
-    async def set_page(self, entity_type: str, entity_id: int, page_id: str) -> None:
-        """Remember the page of a record; `updated_at` stays, it is no user edit."""
+    async def set_page(self, entity_type: str, entity_id: int, page_id: str | None) -> None:
+        """Remember the page of a record, or forget it; `updated_at` stays, it is no user edit."""
         model = ENTITIES[entity_type]
         await self._session.execute(
             update(model)
