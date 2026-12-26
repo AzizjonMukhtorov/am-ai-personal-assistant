@@ -217,6 +217,25 @@ async def test_a_meeting_is_taken_after_its_time(world: Polled) -> None:  # noqa
     assert task.due_at == datetime(2026, 3, 7, 5, tzinfo=UTC)
 
 
+async def test_what_is_taken_of_an_edit_is_one_change(world: Polled) -> None:  # noqa: F811
+    [task_id] = await world.sent("Планёрка")
+    await world.edit(
+        task_id,
+        Тип=choice("Встреча"),
+        Приоритет=choice("Высокий"),
+        Дедлайн=day("2026-03-07T10:00:00+05:00"),
+        Статус=choice("Выполнено"),
+        Выполнена=day("1990-01-01"),
+    )
+
+    assert await world.poll() == 1
+
+    [log] = await world.logs("notion")
+    assert log.before is not None and log.after is not None
+    assert (log.before["kind"], log.before["priority"]) == ("task", "medium")
+    assert (log.after["kind"], log.after["priority"]) == ("meeting", "high")
+
+
 # --- «Выполнена» without a time -----------------------------------------------------------------
 
 
