@@ -724,7 +724,7 @@ async def test_deleting_a_sent_task_moves_its_page_to_the_trash(world: World) ->
 
     [request] = [r for r in world.fake.requests if r.method != "GET"]
     assert (request.method, request.url.path) == ("PATCH", f"/v1/pages/{page_id}")
-    assert json.loads(request.content) == {"in_trash": True}
+    assert json.loads(request.content) == {"in_trash": True, "properties": {}}
     assert len(world.fake.of("Задачи")) == 1
     assert await world.rows() == []
 

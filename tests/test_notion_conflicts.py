@@ -404,7 +404,7 @@ async def test_a_refused_value_does_not_hold_the_page_back(world: Polled) -> Non
     refused = [True]
 
     def watch(request: httpx.Request) -> None:
-        if refused[0] and b'"properties"' in request.content and request.method == "PATCH":
+        if refused[0] and b'"in_trash"' not in request.content and request.method == "PATCH":
             fake(world).fail("PATCH", request.url.path, status=400)
 
     fake(world).watch = watch
