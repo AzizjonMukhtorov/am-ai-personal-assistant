@@ -13,6 +13,8 @@ No transaction is open while Notion is asked. An attempt is stored before the fi
 request, so that after a restart or a lost answer the page that may already exist is
 looked for before one is created, and not before Notion had the time to show it.
 Logs and `last_error` carry no task text.
+
+F-53: while the fields of a database are changed, nothing is sent or read (`schema.py`).
 """
 
 import asyncio
@@ -46,7 +48,20 @@ from app.services.notion.poll import NotionReader
 from app.services.notion.queued import PROJECT_PROPERTIES, TASK_PROPERTIES
 from app.services.notion.refusals import Note, mark_told, refusals_to_tell
 from app.services.notion.repository import RELINK, connected_users, due_entities
-from app.services.results import MISSING_PAGE, REFUSED_PAGE, NotionDeletion, NotionRefusal
+from app.services.notion.schema import (
+    SchemaBroken,
+    break_to_tell,
+    check_schema,
+    is_paused,
+)
+from app.services.notion.schema import mark_told as mark_break_told
+from app.services.results import (
+    MISSING_PAGE,
+    REFUSED_PAGE,
+    NotionDeletion,
+    NotionRefusal,
+    NotionSchemaBreak,
+)
 from app.services.uow import UnitOfWork
 
 # A field that tells the data source of each database apart (the owner may add others).
@@ -61,6 +76,8 @@ FIND_AFTER = timedelta(seconds=NOTION_FIND_AFTER_S)
 Tell = Callable[[int, list[NotionRefusal]], Awaitable[None]]
 # Asks the user whether to delete tasks; raises if they were not asked.
 Ask = Callable[[int, NotionDeletion], Awaitable[None]]
+# Tells the user why the sync is paused; raises if they were not told.
+Warn = Callable[[int, NotionSchemaBreak], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
@@ -79,6 +96,7 @@ class _Row:
     tried: bool  # now; the others still wait after a refusal
     note: Note  # since when what is refused
     queued_at: datetime
+    refill: bool = False  # it only writes a property again
 
 
 @dataclass
@@ -101,6 +119,7 @@ class _Job:
     relinking: bool = False  # the page still shows links to a projects database that is gone
     deletion_id: int | None = None  # the logged change that archived the task last
     was_trashed: bool = False  # after it the page was seen in the trash
+    checked: bool = False  # the fields of the databases were looked at for a refusal
     # What came of it.
     page_is_new: bool = False  # to the database
     trashed: bool = False  # Notion says that the page is in the trash
@@ -126,10 +145,12 @@ class NotionSync:
         sleep: Sleep = asyncio.sleep,
         tell: Tell | None = None,
         ask: Ask | None = None,
+        warn: Warn | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._tell = tell
         self._ask = ask
+        self._warn = warn
         self._clock: Clock = clock or SystemClock()
         self._sleep = sleep
         self._client = client.paced(Pacer(clock=self._clock, sleep=sleep))
@@ -147,12 +168,16 @@ class NotionSync:
         self._ask_failures = 0  # in a row
         self._ask_after: datetime | None = None
         self._unmarked: dict[int, UUID] = {}  # asked, but the database did not take that
+        self._warn_failures = 0  # in a row
+        self._warn_after: datetime | None = None
+        self._unwarned: dict[int, list[str]] = {}  # warned, but that is not noted yet
         self._reader = NotionReader(
             session_factory,
             self._client,
             clock=self._clock,
             source_of=self._source_of,
             left=self._left,
+            check=self._check_schema,
         )
 
     async def run(self) -> None:
@@ -178,6 +203,7 @@ class NotionSync:
                     logger.error(
                         "notion poll failed: %s", type(error).__name__, extra={"action": "notion"}
                     )
+            await self.warn_schema()
             await self.tell_refusals()
             await self.ask_deletions()
             await self._sleep(NOTION_QUEUE_IDLE_S)
@@ -194,11 +220,18 @@ class NotionSync:
         async with self._session_factory() as session:
             due = await due_entities(session, now)
         sent = 0
+        paused: dict[int, bool] = {}
         for user_id, entity_type, entity_id in due:
             try:
+                if user_id not in paused:
+                    paused[user_id] = await self._is_paused(user_id)
+                if paused[user_id]:
+                    continue
                 await self._send(user_id, entity_type, entity_id)
             except _NotDue:
                 continue
+            except SchemaBroken:
+                paused[user_id] = True
             except Exception as error:  # noqa: BLE001 - noted by `_send`
                 if _outage(error):
                     self._outages += 1
@@ -269,6 +302,8 @@ class NotionSync:
                 users = await connected_users(session)
             for user_id in users:
                 if user_id not in self._unnoted:
+                    if await self._is_paused(user_id):
+                        continue  # the owner knows what stops everything
                     async with self._uow(user_id) as uow:
                         refusals = await refusals_to_tell(uow)
                     if not refusals:
@@ -323,6 +358,56 @@ class NotionSync:
             self._ask_failures = 0
             self._ask_after = None
 
+    async def warn_schema(self) -> None:
+        """Tell the owner once why the sync is paused.
+
+        If that fails, it is tried again later, after a growing delay.
+        """
+        now = self._clock.now()
+        if self._warn is None or (self._warn_after is not None and now < self._warn_after):
+            return
+        try:
+            async with self._session_factory() as session:
+                users = await connected_users(session)
+            for user_id in users:
+                if user_id not in self._unwarned:
+                    async with self._uow(user_id) as uow:
+                        found = await break_to_tell(uow)
+                    if found is None:
+                        continue
+                    await self._warn(user_id, found)
+                    self._unwarned[user_id] = found.keys
+                async with self._uow(user_id) as uow:
+                    await mark_break_told(uow, self._unwarned[user_id])
+                    await uow.commit()
+                del self._unwarned[user_id]
+        except Exception as error:  # noqa: BLE001 - the text may quote a task
+            self._warn_failures += 1
+            self._warn_after = now + _delay(self._warn_failures)
+            logger.warning(
+                "notion pause not told: %s", type(error).__name__, extra={"action": "notion"}
+            )
+        else:
+            self._warn_failures = 0
+            self._warn_after = None
+
+    async def _check_schema(self, user_id: int, only: str | None = None) -> bool:
+        """Look at the fields of the databases (F-53); whether the sync is paused now."""
+        return await check_schema(
+            self._session_factory,
+            self._client,
+            user_id,
+            clock=self._clock,
+            source_of=self._source_of,
+            sources_known=self._sources,
+            forget=self._forget_source,
+            only=only,
+        )
+
+    async def _is_paused(self, user_id: int) -> bool:
+        async with self._uow(user_id) as uow:
+            return await is_paused(uow)
+
     def _uow(self, user_id: int) -> UnitOfWork:
         return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)
 
@@ -338,9 +423,34 @@ class NotionSync:
                 await self._settle(job)
             await self._deliver(job)
         except Exception as error:
+            try:
+                await self._stop_if_broken(job, error)
+            except SchemaBroken as broken:
+                await self._store(job, broken)
+                raise
             await self._store(job, error)
             raise
         await self._store(job)
+
+    async def _stop_if_broken(self, job: _Job, error: Exception) -> None:
+        """Raise `SchemaBroken` if Notion refused because the fields are changed.
+
+        Looked at on the first refusal only: a value refused for another reason is tried
+        for days, and the poll looks at the fields anyway.
+        """
+        if isinstance(error, SchemaBroken):
+            raise error
+        if not (isinstance(error, NotionError) and error.status == 400):
+            return
+        if job.checked or any(row.tried and row.note.refused for row in job.rows):
+            return
+        job.checked = True
+        try:
+            paused = await self._check_schema(job.user_id, job.entity_type)
+        except Exception:  # noqa: BLE001 - the failure of the record is the one to note
+            return  # the refusal is noted; the poll will look
+        if paused:
+            raise SchemaBroken
 
     async def _load(self, user_id: int, entity_type: str, entity_id: int) -> _Job | None:
         """Read the record and store that it is being tried; None if there is nothing to do.
@@ -392,6 +502,7 @@ class NotionSync:
                         tried=row.id in ids,
                         queued_at=row.created_at,
                         note=Note.read(row.last_error),
+                        refill=queued.refilled(row) is not None,
                     )
                     for row in rows
                 ],
@@ -420,7 +531,8 @@ class NotionSync:
         Notion shows the time of an edit cut to the minute, so within the minute of the change
         nothing can be later. A page on its way to the trash or back is not asked about, nor is
         one whose change Notion has refused before: that is tried for days, and the poll sees
-        what the owner does meanwhile.
+        what the owner does meanwhile. Before a property is written again (F-53), the page is
+        always read: the owner may have filled the field.
         """
         if job.page_id is None or not job.rows or _archived(job.entity):
             return False
@@ -428,7 +540,8 @@ class NotionSync:
             return False
         now = _minute(self._clock.now())
         return any(
-            row.tried and not row.note.refused and _minute(row.queued_at) < now for row in job.rows
+            row.tried and not row.note.refused and (row.refill or _minute(row.queued_at) < now)
+            for row in job.rows
         )
 
     async def _came_back(self, job: _Job) -> bool:
@@ -492,7 +605,8 @@ class NotionSync:
 
     async def _store(self, job: _Job, error: Exception | None = None) -> None:
         """Remember the page, drop the changes that are done and put the others off."""
-        if error is not None:
+        paused = isinstance(error, SchemaBroken)  # no refusal, and nothing is put off
+        if error is not None and not paused:
             logger.warning(
                 "notion queue: %s %s not sent: %s",
                 job.entity_type,
@@ -518,7 +632,7 @@ class NotionSync:
                     continue
                 if job.page_id is not None:
                     self._left[row.id] = left
-                if not row.tried or error is None:
+                if not row.tried or error is None or paused:
                     continue
                 # A row with several refused properties is tried as soon as one may be taken.
                 if queued.TRASH in left:
@@ -641,6 +755,7 @@ class NotionSync:
         except Exception as error:
             if not _refused(error):
                 raise
+            await self._stop_if_broken(job, error)
             if len(changed) == 1:
                 job.refusals = dict.fromkeys(changed, error)
                 raise
@@ -752,6 +867,9 @@ class NotionSync:
             source = await data_source(self._client, database_id, SOURCE_FIELDS[entity_type])
             self._sources[database_id] = str(source["id"])
         return self._sources[database_id]
+
+    def _forget_source(self, database_id: str) -> None:
+        self._sources.pop(database_id, None)
 
     async def _find(self, job: _Job) -> str | None:
         """The page an earlier attempt created and could not record.

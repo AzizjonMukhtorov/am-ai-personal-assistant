@@ -1,0 +1,257 @@
+"""The pause while the fields of a database are not the ones the bot made (F-53, ADR-033).
+
+What the last check found is kept in a row of `pending_actions`, one for a user: it lives
+across restarts, so the owner is told once. Its arguments hold, by database ID, the marks
+of the fields that were right (`fields`), what is wrong now (`problems`) and the fields
+that had another type or target (`retyped`); and what the owner was told of (`told`).
+
+A field that was made anew, or had another type, may be empty on every page. Its values are
+queued to be written again, and until they are, its emptiness is no edit of the owner.
+"""
+
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import asdict
+from datetime import timedelta
+from functools import partial
+from typing import Any
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import NOTION_FIND_AFTER_S
+from app.db.models import PendingAction, UserSettings
+from app.notion import mapping, pages, schema
+from app.notion.client import NotionClient, NotionError
+from app.notion.connect import PROJECTS_TITLE, TASKS_TITLE, projects_schema, tasks_schema
+from app.services.clock import Clock
+from app.services.results import NotionField, NotionSchemaBreak
+from app.services.uow import UnitOfWork
+
+SCHEMA_TOOL = "notion_schema"
+TITLES = {"task": TASKS_TITLE, "project": PROJECTS_TITLE}
+
+SourceOf = Callable[[str, str], Awaitable[str]]
+# Database ID -> what is wrong with its fields and the marks of the right ones.
+Found = dict[str, tuple[list[schema.Mismatch], schema.Marks]]
+UNKNOWN = "?"  # the data source of the projects was not asked for
+
+logger = logging.getLogger(__name__)
+
+
+class SchemaBroken(Exception):
+    """Nothing is to be sent: the structure of a database was changed."""
+
+
+async def check_schema(
+    session_factory: async_sessionmaker[AsyncSession],
+    client: NotionClient,
+    user_id: int,
+    *,
+    clock: Clock,
+    source_of: SourceOf,
+    sources_known: Mapping[str, str],
+    forget: Callable[[str], None],
+    only: str | None = None,
+) -> bool:
+    """Look at the fields of the databases; whether the sync is paused now.
+
+    A database that is in the trash or not found is no change of its fields. With `only`, the
+    database of this type of record is looked at, with one request, and the target of its
+    relation only if the data source of the other one is known (`sources_known`).
+    """
+    uow_of = partial(UnitOfWork, session_factory, user_id, origin="notion", clock=clock)
+    async with uow_of() as uow:
+        databases = _databases(await uow.settings.row())
+        known = _bases(await _row(uow))
+    checked = [each for each in databases if only is None or each == only]  # projects first
+    sources: dict[str, dict[str, Any]] = {}
+    for entity_type in checked:
+        database_id = databases[entity_type]
+        try:
+            source_id = await source_of(database_id, entity_type)
+            source = await client.request("GET", f"/data_sources/{source_id}")
+        except NotionError as error:
+            if error.status != 404:
+                raise
+            forget(database_id)
+            continue
+        if not source.get("in_trash"):
+            sources[entity_type] = source
+    projects = sources.get("project")
+    if projects is not None:
+        projects_source: str | None = str(projects["id"])
+    elif "project" in checked:
+        projects_source = None  # there is nothing to compare the relation with
+    else:
+        projects_source = sources_known.get(databases.get("project", ""), UNKNOWN)
+    found: Found = {}
+    for entity_type, source in sources.items():
+        database_id = databases[entity_type]
+        expected = _expected(entity_type, projects_source)
+        prior = known.get(database_id, {}).get("fields", {})
+        wrong, marks = schema.compare(source, expected, prior)
+        if projects_source == UNKNOWN:
+            wrong = [each for each in wrong if each.problem != schema.TARGET]
+        if wrong:
+            forget(database_id)  # asked anew the next time
+            if await pages.database_gone(client, database_id):
+                continue
+            # Notion may take the relation away with the database it led to.
+            if (
+                entity_type == "task"
+                and any(each.field == mapping.PROJECTS for each in wrong)
+                and await pages.database_gone(client, databases["project"])
+            ):
+                wrong = [each for each in wrong if each.field != mapping.PROJECTS]
+        found[database_id] = (wrong, marks)
+    looked_at = {databases[each] for each in checked}
+    async with uow_of() as uow:
+        settings = await uow.settings.lock()
+        if _databases(settings) != databases:  # replaced meanwhile
+            return await is_paused(uow)
+        paused = await _note(uow, databases, looked_at, found)
+        await uow.commit()
+    return paused
+
+
+async def _note(
+    uow: UnitOfWork, databases: dict[str, str], looked_at: set[str], found: Found
+) -> bool:
+    """Store what the check found; queue the values of the fields that may be empty."""
+    user_id = uow.user_id
+    row = await _row(uow)
+    known = _bases(row)
+    was_paused = bool(_problems(row, databases))
+    bases: dict[str, Any] = {}
+    paused = False
+    for entity_type, database_id in databases.items():
+        prior = known.get(database_id, {})
+        fields = dict(prior.get("fields", {}))
+        retyped = set(prior.get("retyped", []))
+        if database_id not in looked_at:
+            bases[database_id] = _entry(entity_type, fields, prior.get("problems", []), retyped)
+            paused = paused or bool(prior.get("problems"))
+            continue
+        if database_id not in found:  # not there: nothing is known to be wrong
+            bases[database_id] = _entry(entity_type, fields, [], retyped)
+            continue
+        wrong, marks = found[database_id]
+        before = {each["field"] for each in prior.get("problems", [])}
+        emptied = sorted(
+            name
+            for name, mark in marks.items()
+            if name in retyped or _made_anew(fields.get(name), mark, name in before)
+        )
+        if emptied:
+            await uow.outbox.refill(entity_type, emptied)
+            _log(user_id, "%s: written again: %s", entity_type, ", ".join(emptied))
+        retyped |= {each.field for each in wrong if each.problem != schema.MISSING}
+        problems = [asdict(each) for each in wrong]
+        bases[database_id] = _entry(entity_type, fields | marks, problems, retyped - set(marks))
+        if wrong:
+            paused = True
+            if not was_paused:
+                _log(user_id, "paused, %s: %s", entity_type, ", ".join(e.field for e in wrong))
+    told = list(row.arguments["told"]) if row is not None and paused else []
+    arguments = {"bases": bases, "told": told}
+    now = uow.clock.now()
+    if row is None:
+        uow.pending.add(
+            PendingAction(
+                user_id=user_id,
+                tool_name=SCHEMA_TOOL,
+                arguments=arguments,
+                expires_at=now,
+                resolved_at=now,  # a note, not a question
+            )
+        )
+    elif row.arguments != arguments:
+        row.arguments = arguments
+    if was_paused and not paused:
+        # What was put off meanwhile goes now.
+        await uow.outbox.hurry(now + timedelta(seconds=NOTION_FIND_AFTER_S))
+        _log(user_id, "goes on")
+    return paused
+
+
+async def is_paused(uow: UnitOfWork) -> bool:
+    """By the last check, and only for the databases recorded now."""
+    return bool(_problems(await _row(uow), _databases(await uow.settings.row())))
+
+
+async def break_to_tell(uow: UnitOfWork) -> NotionSchemaBreak | None:
+    """All that is wrong now, if the owner does not know of some of it."""
+    row = await _row(uow)
+    problems = _problems(row, _databases(await uow.settings.row()))
+    if row is None or set(problems) <= set(row.arguments["told"]):
+        return None
+    return NotionSchemaBreak(fields=list(problems.values()), keys=list(problems))
+
+
+async def mark_told(uow: UnitOfWork, keys: list[str]) -> None:
+    row = await _row(uow)
+    if row is not None:
+        row.arguments = {**row.arguments, "told": sorted({*row.arguments["told"], *keys})}
+        await uow.session.flush()
+
+
+async def _row(uow: UnitOfWork) -> PendingAction | None:
+    rows = await uow.pending.of_tool(SCHEMA_TOOL)
+    return rows[0] if rows else None
+
+
+def _bases(row: PendingAction | None) -> dict[str, Any]:
+    return {} if row is None else dict(row.arguments["bases"])
+
+
+def _problems(row: PendingAction | None, databases: dict[str, str]) -> dict[str, NotionField]:
+    """By a key that tells one problem from another."""
+    bases = _bases(row)
+    return {
+        f"{database_id}|{each['field']}|{each['problem']}": NotionField(
+            base=TITLES[entity_type], **each
+        )
+        for entity_type, database_id in databases.items()
+        for each in bases.get(database_id, {}).get("problems", [])
+    }
+
+
+def _entry(
+    entity_type: str, fields: schema.Marks, problems: list[dict[str, Any]], retyped: set[str]
+) -> dict[str, Any]:
+    return {
+        "entity": entity_type,
+        "fields": fields,
+        "problems": problems,
+        "retyped": sorted(retyped),
+    }
+
+
+def _made_anew(before: list[str | None] | None, mark: list[str | None], was_wrong: bool) -> bool:
+    """Whether the field that is right now is another one than it was."""
+    if before is None:
+        return was_wrong  # never seen right: nothing says that it kept its values
+    # A relation that leads elsewhere was moved there by the bot, with new databases.
+    return before[0] != mark[0] and before[1] == mark[1]
+
+
+def _expected(entity_type: str, projects_source: str | None) -> dict[str, dict[str, Any]]:
+    if entity_type == "project":
+        return projects_schema([])
+    fields = tasks_schema([], projects_source or "")
+    if projects_source is None:
+        del fields[mapping.PROJECTS]
+    return fields
+
+
+def _databases(settings: UserSettings) -> dict[str, str]:
+    found = {
+        "project": settings.notion_projects_db_id,
+        "task": settings.notion_tasks_db_id,
+    }
+    return {entity_type: database for entity_type, database in found.items() if database}
+
+
+def _log(user_id: int, message: str, *args: object) -> None:
+    # Only the names of our own fields: a new name the owner gave is not logged.
+    logger.warning("notion sync " + message, *args, extra={"user_id": user_id, "action": "notion"})

@@ -21,6 +21,7 @@ from app.services.results import (
     MonthlyReport,
     NotionDeletion,
     NotionRefusal,
+    NotionSchemaBreak,
     PeriodReport,
     SettingsView,
     TaskBrief,
@@ -360,6 +361,32 @@ def render_deletion(question: NotionDeletion) -> str:
     if len(titles) > REFUSALS_SHOWN:
         lines.append(texts.NOTION_REFUSED_MORE.format(count=len(titles) - REFUSALS_SHOWN))
     lines.append(f"\n{texts.NOTION_DELETION_HINT}")
+    return "\n".join(lines)
+
+
+def render_schema_break(found: NotionSchemaBreak) -> str:
+    """Which fields stop the sync with Notion, as plain text."""
+    types = texts.NOTION_FIELD_TYPES
+    lines = [texts.NOTION_PAUSED]
+    for each in found.fields:
+        if each.problem == "type":
+            line = texts.NOTION_FIELD_TYPE
+        elif each.problem == "target":
+            line = texts.NOTION_FIELD_TARGET
+        elif each.renamed:
+            line = texts.NOTION_FIELD_RENAMED
+        else:
+            line = texts.NOTION_FIELD_MISSING
+        lines.append(
+            line.format(
+                base=each.base,
+                field=each.field,
+                renamed=shortened(each.renamed or "", LIST_TITLE_MAX),
+                found=types.get(each.found or "", each.found),
+                expected=types.get(each.expected, each.expected),
+            )
+        )
+    lines.append(f"\n{texts.NOTION_PAUSED_HINT}")
     return "\n".join(lines)
 
 

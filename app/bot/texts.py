@@ -219,6 +219,28 @@ NOTION_REFUSED_HINT = (
     "Измените значение в боте, и оно уйдёт в Notion само. Если страница или база не найдена, "
     "нажмите «Проверить Notion» в /settings. Об этом же ещё раз не напишу."
 )
+NOTION_PAUSED = "⚠️ Синхронизация с Notion приостановлена: в базах изменены поля."
+NOTION_FIELD_MISSING = "• База «{base}», поле «{field}» — такого поля нет"
+NOTION_FIELD_RENAMED = "• База «{base}», поле «{field}» — переименовано в «{renamed}»"
+NOTION_FIELD_TYPE = "• База «{base}», поле «{field}» — тип «{found}», а нужен «{expected}»"
+NOTION_FIELD_TARGET = "• База «{base}», поле «{field}» — связь ведёт не в базу «Проекты»"
+NOTION_PAUSED_HINT = (
+    "Верните названия и типы полей — дальше продолжу сам, нажимать ничего не нужно. "
+    "Бот работает как обычно: мои изменения уйдут в Notion после этого, а ваши правки "
+    "в Notion я тогда заберу."
+)
+# Keys are Notion's names of types; another one is shown as it is.
+NOTION_FIELD_TYPES = {
+    "title": "Название",
+    "rich_text": "Текст",
+    "select": "Выбор",
+    "multi_select": "Мультивыбор",
+    "status": "Статус",
+    "date": "Дата",
+    "relation": "Связь",
+    "number": "Число",
+    "checkbox": "Флажок",
+}
 # Keys are `NotionProblem` values.
 NOTION_PROBLEMS = {
     "bad_page_id": (

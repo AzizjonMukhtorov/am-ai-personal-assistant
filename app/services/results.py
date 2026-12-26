@@ -48,6 +48,24 @@ class NotionRefusal(BaseModel):
     what: list[str]  # names of the properties, or REFUSED_PAGE, or MISSING_PAGE
 
 
+class NotionField(BaseModel):
+    """A field of a database that is not as the bot made it."""
+
+    base: str  # the title of the database
+    field: str
+    problem: str  # "missing", "type" or "target"
+    expected: str  # Notion's name of the type
+    found: str | None = None
+    renamed: str | None = None
+
+
+class NotionSchemaBreak(BaseModel):
+    """Why the sync is paused; `keys` mark it as told."""
+
+    fields: list[NotionField]
+    keys: list[str]
+
+
 class NotionProblem(StrEnum):
     """Why connecting Notion did not succeed."""
 

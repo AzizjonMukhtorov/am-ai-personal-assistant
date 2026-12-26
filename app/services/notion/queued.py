@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from app.db.models import ActionLog, NotionOutbox
 from app.notion import mapping
-from app.services.notion.repository import RELINK, TRASHED, UNSENT
+from app.services.notion.repository import REFILL, RELINK, TRASHED, UNSENT
 
 # In place of a property: the page is moved to the trash or back (F-52). The owner reads it
 # when Notion refuses the return.
@@ -91,7 +91,17 @@ def unsent(
         return left[row.id]
     if row.operation == RELINK:
         return {mapping.PROJECTS}
+    name = refilled(row)
+    if name is not None:
+        return {name}
     return changed(_logs_of(row, rows, logged), NAMES[row.entity_type])
+
+
+def refilled(row: NotionOutbox) -> str | None:
+    """The property of a row that only writes it again (F-53)."""
+    if not row.operation.startswith(REFILL):
+        return None
+    return row.operation.removeprefix(REFILL)
 
 
 def _logs_of(
@@ -116,7 +126,8 @@ def behind(
     """The logged changes whose value of the property is still to be sent, oldest first."""
     found: dict[int, ActionLog] = {}
     for row in rows:
-        if row.operation == RELINK or name not in unsent(row, rows, logged, left):
+        stands_for_no_edit = row.operation == RELINK or refilled(row) is not None
+        if stands_for_no_edit or name not in unsent(row, rows, logged, left):
             continue
         for log in _logs_of(row, rows, logged):
             earlier = (log.after or {}).get(UNSENT, {}).get(name)

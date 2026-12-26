@@ -36,6 +36,7 @@ from app.services.notion.incoming import (
     restore_from_page,
     task_changes,
 )
+from app.services.notion.schema import SchemaBroken
 from app.services.uow import UnitOfWork
 
 # Type of every property a page of ours has; one that is missing means a changed schema.
@@ -49,6 +50,8 @@ KINDS = {
 READ_ALL = "notion_read_all"
 
 SourceOf = Callable[[str, str], Awaitable[str]]
+# Of a user's fields, or of those of one type of record; whether the sync is paused.
+Check = Callable[..., Awaitable[bool]]
 
 logger = logging.getLogger(__name__)
 
@@ -84,17 +87,24 @@ class NotionReader:
         clock: Clock,
         source_of: SourceOf,
         left: Mapping[int, set[str]],
+        check: Check,
     ) -> None:
         self._session_factory = session_factory
         self._client = client
         self._clock = clock
         self._source_of = source_of
         self._left = left
+        self._check = check  # of the fields of the databases (F-53)
         self._bot_id: str | None = None  # the author of the bot's own pages
 
     async def read(self, user_id: int) -> int:
-        """Apply the edits of one user's databases; how many records changed."""
+        """Apply the edits of one user's databases; how many records changed.
+
+        Nothing is read while the fields of a database are changed (F-53).
+        """
         carried_out = await self.carry_out(user_id)
+        if await self._check(user_id):
+            return carried_out
         started = self._clock.now()
         async with self._uow(user_id) as uow:
             settings = await uow.settings.row()
@@ -251,6 +261,9 @@ class NotionReader:
             )
         except _Unreadable as error:
             _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
+            # Nothing may be sent over edits that cannot be read.
+            if await self._check(user_id, entity_type):
+                raise SchemaBroken from None
             return False
         except (KeyError, TypeError, ValueError) as error:  # a page of an unexpected shape
             _warn(user_id, "%s %s not read: %s", entity_type, entity_id, type(error).__name__)
@@ -574,12 +587,25 @@ class NotionReader:
         logged = await uow.outbox.logged(entity_type, entity.id) if rows else []
         edited = page.get("last_edited_time")
         edited_at = datetime.fromisoformat(edited) if edited else None
+        refilling = {queued.refilled(row) for row in rows}
         for name in {name for row in rows for name in queued.unsent(row, rows, logged, self._left)}:
-            if name in changes and not owner_wins(
-                name, changes[name], edited_at, rows, logged, self._left, linkable
-            ):
+            if name not in changes:
+                continue
+            if name in refilling and not queued.behind(name, rows, logged, self._left):
+                # A field that may have been made anew: only what is written in it counts.
+                taken = _filled(page, name)
+            else:
+                taken = owner_wins(
+                    name, changes[name], edited_at, rows, logged, self._left, linkable
+                )
+            if not taken:
                 del changes[name]
         return changes, skipped
+
+
+def _filled(page: pages.Page, name: str) -> bool:
+    prop = page["properties"][name]
+    return bool(prop.get(prop["type"]))
 
 
 def _check_properties(entity_type: str, page: pages.Page) -> None:

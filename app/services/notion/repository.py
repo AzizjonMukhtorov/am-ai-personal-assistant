@@ -16,6 +16,9 @@ from app.services.clock import Clock
 ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Project}
 # `operation` of a row that stands for no edit: the links of the task are to be written anew.
 RELINK = "relink"
+# `operation` of a row that stands for no edit either: the property after the colon is to be
+# written again, its field in Notion may be empty (F-53).
+REFILL = "refill:"
 # Key of a logged `after` of a deletion: Notion has said that the page is in its trash.
 TRASHED = "trashed"
 # Key of a logged `after`: property -> IDs of the logged changes of it that were still to be
@@ -254,6 +257,21 @@ class OutboxRepository:
             .order_by(TaskProject.task_id)
         )
         self._add("task", linked, RELINK)
+
+    async def refill(self, entity_type: str, names: Sequence[str]) -> None:
+        """Queue the values of these properties of every record that has a page."""
+        model = ENTITIES[entity_type]
+        needed = (
+            select(model.id)
+            .where(model.user_id == self._user_id, model.notion_page_id.is_not(None))
+            .order_by(model.id)
+        )
+        if model is Task:
+            needed = needed.where(Task.archived_at.is_(None))
+        ids = list(await self._session.scalars(needed))
+        for name in names:
+            self._add(entity_type, ids, REFILL + name)
+        await self._session.flush()
 
     def _add(
         self,
