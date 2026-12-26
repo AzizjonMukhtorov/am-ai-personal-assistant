@@ -8,6 +8,7 @@ the test move, so nothing here really waits.
 
 import asyncio
 import itertools
+import json
 import logging
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -49,6 +50,7 @@ from app.services.uow import UnitOfWork
 from app.services.users import get_or_create_user
 from tests.fake_notion import PAGE_ID, TOKEN, secret_token
 from tests.fake_notion_pages import PagedNotion
+from tests.fake_notion_trash import TrashingNotion
 from tests.test_main import settings
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -709,15 +711,21 @@ async def test_deleted_before_it_was_sent_makes_no_page(world: World) -> None:
     assert await world.rows() == []
 
 
-async def test_deleting_a_sent_task_changes_nothing_in_notion(world: World) -> None:
+async def test_deleting_a_sent_task_moves_its_page_to_the_trash(world: World) -> None:
+    # Changed with the owner's consent of 2026-12-26 (F-52).
+    world.fake.__class__ = TrashingNotion
     task_id = await world.add()
     await world.sync.run_once()
+    page_id = (await world.task(task_id)).notion_page_id
     world.fake.requests.clear()
 
     await world.remove(task_id)
     await world.later(1)
 
-    assert world.fake.writes() == []
+    [request] = [r for r in world.fake.requests if r.method != "GET"]
+    assert (request.method, request.url.path) == ("PATCH", f"/v1/pages/{page_id}")
+    assert json.loads(request.content) == {"in_trash": True}
+    assert len(world.fake.of("Задачи")) == 1
     assert await world.rows() == []
 
 
