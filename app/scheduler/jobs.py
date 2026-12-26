@@ -203,7 +203,8 @@ async def schedule_monthly_reports(
 
     A run the bot stopped in the middle of is due again at its planned time; if that is
     more than a day ago, the scheduler drops it as any other missed run. A report still to
-    come, whose moment the change has put less than a day into the past, is due at once.
+    come, whose moment the change has put less than a day into the past, is due at once. So is
+    one that has just been switched on, less than a day after its time.
 
     The job of a report switched off while it waits for Telegram is only paused, so that its
     note is still there if the report is switched on again; the run removes it at its end.
@@ -219,7 +220,8 @@ async def schedule_monthly_reports(
         job_id = f"{MONTHLY_JOB_PREFIX}{user.id}"
         if schedule is not None:
             day, at = schedule
-            expected = _expected_month(scheduler.get_job(job_id))
+            before = scheduler.get_job(job_id)
+            expected = _expected_month(before)
             schedule_monthly(
                 scheduler,
                 job_id,
@@ -239,7 +241,8 @@ async def schedule_monthly_reports(
                 if restore_unfinished:
                     job.modify(next_run_time=planned)
             elif (
-                expected == f"{planned:%Y-%m}"
+                # No job: it was off. Or the user is new and has nothing to be told about.
+                (expected == f"{planned:%Y-%m}" or (before is None and user.created_at <= planned))
                 and now - planned < MONTHLY_LATE
                 and job.next_run_time > now  # else it is a missed run and is due already
             ):
