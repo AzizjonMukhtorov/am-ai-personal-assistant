@@ -263,6 +263,8 @@ class Ambiguous(BaseModel):
 | `monthly_report(uow, until) -> MonthlyReport` | Планировщик | `app/services/reports/service.py`, F-46. То же, что `weekly_report`, за календарный месяц перед месяцем `until` (границы — в часовом поясе пользователя). Страница отчёта в Notion — F-54 |
 | `apply_notion_change(user_id, page)` | Синхронизация | Входящая правка с разрешением конфликта |
 | `connect_notion(uow, setup) -> NotionConnection` | Кнопка `set:notion` в `/settings` | F-49, `app/services/notion/service.py`. Создать недостающие базы, записать их ID, включить синхронизацию. `setup = None` (нет токена или страницы) → `NotionNotConfigured`. Отказ Notion не исключение: `problem` и, для пропавшей базы, `base`; `created` — названия созданных. Вызывающий фиксирует транзакцию и при отказе. Нужен свой Unit of Work: пока Notion отвечает, транзакция закрыта, и незафиксированное до вызова пропадает ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)). Проверка полей подключённых баз — F-53 |
+| `offer_recreation(uow) -> UUID` | Кнопка `set:rebase` | Там же. Сохранить вопрос «создать базы заново?» с ID нынешних баз. Предлагать, только если `connect_notion` вернул непустой `gone` — базы, которых нет и в корзине |
+| `recreate_notion(uow, setup, pending_id) -> NotionConnection` | Кнопка `set:rebase:<pending_id>` | Проверить ещё раз, создать пропавшие базы, поставить их записи в очередь; `created` — что создано, пусто — нечего. Чужой или отклонённый вопрос — `NotFound`, устаревший — `PendingExpired`. Свой Unit of Work, отказ Notion — в `problem`, как у `connect_notion` ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)) |
 
 ## HTTP-эндпоинты
 
@@ -306,6 +308,7 @@ class Ambiguous(BaseModel):
 | `set:home` / `set:tz` / `set:times:<сообщение>` | `/settings`: главный список / выбор пояса / выбор времени; `<сообщение>` — `morning`, `evening`, `weekly`, `monthly` |
 | `set:on:<сообщение>:<0\|1>` / `set:at:<сообщение>:<ЧЧММ>` / `set:zone:<IANA>` | Выключить или включить / поставить время / поставить пояс |
 | `set:notion` | Подключить или проверить Notion (F-49) |
+| `set:rebase` / `set:rebase:<pending_id>` | Спросить, создать ли заново удалённые базы Notion / создать; `pending_id` — 32 hex-цифры. Отказ — `reject:<pending_id>` |
 
 **Кнопки карточки (F-38c).** Обработчик — `app/bot/handlers/card.py`. После действия карточка перерисовывается, «Отменить» отменяет последнее изменение.
 
