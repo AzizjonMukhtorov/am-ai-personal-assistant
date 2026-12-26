@@ -73,11 +73,20 @@ class OutboxRepository:
         )
         return list(result)
 
+    async def failed_rows(self) -> list[NotionOutbox]:
+        """Queued changes whose last attempt failed, oldest first."""
+        result = await self._session.scalars(
+            select(NotionOutbox)
+            .where(NotionOutbox.user_id == self._user_id, NotionOutbox.last_error.is_not(None))
+            .order_by(NotionOutbox.id)
+        )
+        return list(result)
+
     async def note_attempt(
         self, ids: Sequence[int], *, next_attempt_at: datetime | None = None
     ) -> None:
         """Count an attempt before it is made; without a new time the rows stay due."""
-        values: dict[str, Any] = {"attempts": NotionOutbox.attempts + 1, "last_error": None}
+        values: dict[str, Any] = {"attempts": NotionOutbox.attempts + 1}
         if next_attempt_at is not None:
             values["next_attempt_at"] = next_attempt_at
         await self._session.execute(

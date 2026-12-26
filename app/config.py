@@ -91,6 +91,11 @@ NOTION_RETRY_MAX_S = 600
 # The maximum for a change Notion refuses: the same request will hardly be taken. Also the
 # longest wait asked for by Notion that is believed.
 NOTION_RETRY_REFUSED_MAX_S = 24 * 60 * 60
+# How long a change is refused before the owner is told, and the time between two such messages.
+NOTION_TELL_AFTER_S = 24 * 60 * 60
+NOTION_TELL_EVERY_S = 60 * 60
+# A message waits for refusals that are to be told within this time, to name them as well.
+NOTION_TELL_GATHER_S = 10 * 60
 # How long a page that may have been created is given to appear in the search of Notion.
 NOTION_FIND_AFTER_S = 60
 # How often the queue is looked at.

@@ -15,6 +15,7 @@ Logs and `last_error` carry no task text.
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
@@ -40,7 +41,9 @@ from app.services.dates import user_timezone
 from app.services.notion import queued
 from app.services.notion.poll import NotionReader
 from app.services.notion.queued import PROJECT_PROPERTIES, TASK_PROPERTIES
+from app.services.notion.refusals import Note, mark_told, refusals_to_tell
 from app.services.notion.repository import RELINK, connected_users, due_entities
+from app.services.results import MISSING_PAGE, REFUSED_PAGE, NotionRefusal
 from app.services.uow import UnitOfWork
 
 # A field that tells the data source of each database apart (the owner may add others).
@@ -50,6 +53,9 @@ SOURCE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
 }
 CLOCK_SKEW = timedelta(seconds=NOTION_CLOCK_SKEW_S)
 FIND_AFTER = timedelta(seconds=NOTION_FIND_AFTER_S)
+
+# Tells the user of refusals; raises if they were not told.
+Tell = Callable[[int, list[NotionRefusal]], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +72,7 @@ class _Row:
     attempts: int  # with this one
     fields: set[str]  # the properties it touched and Notion has not taken yet
     tried: bool  # now; the others still wait after a refusal
+    note: Note  # since when what is refused
 
 
 @dataclass
@@ -107,8 +114,10 @@ class NotionSync:
         *,
         clock: Clock | None = None,
         sleep: Sleep = asyncio.sleep,
+        tell: Tell | None = None,
     ) -> None:
         self._session_factory = session_factory
+        self._tell = tell
         self._clock: Clock = clock or SystemClock()
         self._sleep = sleep
         self._client = client.paced(Pacer(clock=self._clock, sleep=sleep))
@@ -119,6 +128,10 @@ class NotionSync:
         # After a restart all of them are sent once more.
         self._left: dict[int, set[str]] = {}
         self._poll_failures = 0  # in a row
+        self._tell_failures = 0  # in a row
+        self._tell_after: datetime | None = None
+        # Told, but the database did not take the note: only the note is still to be made.
+        self._unnoted: dict[int, list[NotionRefusal]] = {}
         self._reader = NotionReader(
             session_factory,
             self._client,
@@ -149,6 +162,7 @@ class NotionSync:
                     logger.error(
                         "notion poll failed: %s", type(error).__name__, extra={"action": "notion"}
                     )
+            await self.tell_refusals()
             await self._sleep(NOTION_QUEUE_IDLE_S)
 
     async def run_once(self) -> int:
@@ -206,6 +220,39 @@ class NotionSync:
             else:
                 self._poll_failures = 0
         return changed
+
+    async def tell_refusals(self) -> None:
+        """Tell the owner once of what Notion has been refusing for a day.
+
+        If that fails, it is tried again later, after a growing delay.
+        """
+        now = self._clock.now()
+        if self._tell is None or (self._tell_after is not None and now < self._tell_after):
+            return
+        try:
+            async with self._session_factory() as session:
+                users = await connected_users(session)
+            for user_id in users:
+                if user_id not in self._unnoted:
+                    async with self._uow(user_id) as uow:
+                        refusals = await refusals_to_tell(uow)
+                    if not refusals:
+                        continue
+                    await self._tell(user_id, refusals)
+                    self._unnoted[user_id] = refusals
+                async with self._uow(user_id) as uow:
+                    await mark_told(uow, self._unnoted[user_id])
+                    await uow.commit()
+                del self._unnoted[user_id]
+        except Exception as error:  # noqa: BLE001 - the text may quote a task
+            self._tell_failures += 1
+            self._tell_after = now + _delay(self._tell_failures)
+            logger.warning(
+                "notion refusals not told: %s", type(error).__name__, extra={"action": "notion"}
+            )
+        else:
+            self._tell_failures = 0
+            self._tell_after = None
 
     def _uow(self, user_id: int) -> UnitOfWork:
         return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)
@@ -269,6 +316,7 @@ class NotionSync:
                         attempts=row.attempts + 1,
                         fields=queued.unsent(row, rows, logged, self._left),
                         tried=row.id in ids,
+                        note=Note.read(row.last_error),
                     )
                     for row in rows
                 ],
@@ -322,11 +370,17 @@ class NotionSync:
                 if not errors or not _refused(error):
                     errors = [error]
                 lost = job.page_id is None and not _nothing_done(error)
-                wait, reason = min(
+                wait, row.note.error = min(
                     (_retry_delay(each, row.attempts), _reason(each)) for each in errors
                 )
+                if _refused(error):
+                    row.note.refuse(_refused_now(job, left, error), now)
+                    # Once more when it is a day old: only then the owner is told.
+                    wait = min(wait, row.note.next_check(now) or wait)
                 await uow.outbox.postpone(
-                    row.id, now + wait + (FIND_AFTER if lost else timedelta()), error=reason
+                    row.id,
+                    now + wait + (FIND_AFTER if lost else timedelta()),
+                    error=row.note.write(),
                 )
             await uow.outbox.delete(done)
             await uow.commit()
@@ -528,6 +582,21 @@ def _refused(error: Exception) -> bool:
     if isinstance(error, NotionError):
         return error.status in (400, 404)
     return isinstance(error, mapping.MappingError | _NotDue)
+
+
+def _refused_now(job: _Job, left: set[str], error: Exception) -> set[str]:
+    """What of the row Notion does not take, for the owner; waiting for a project is nothing."""
+    if job.page_id is not None:
+        errors = {name: job.refusals[name] for name in left if name in job.refusals}
+    else:
+        name = str(error).split(":")[0]  # as every `MappingError` of a property begins
+        known = queued.NAMES[job.entity_type].values()
+        errors = {name if name in known else REFUSED_PAGE: error}
+    return {
+        MISSING_PAGE if isinstance(each, NotionError) and each.status == 404 else name
+        for name, each in errors.items()
+        if not isinstance(each, _NotDue)
+    }
 
 
 def _nothing_done(error: Exception) -> bool:

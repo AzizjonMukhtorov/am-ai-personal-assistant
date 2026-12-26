@@ -199,6 +199,18 @@ NOTION_RECREATED = (
     "около минуты."
 )
 NOTION_NOTHING_TO_RECREATE = "Обе базы Notion на месте, создавать нечего."
+NOTION_REFUSED = (
+    "⚠️ Notion больше суток не принимает изменения. В боте они сохранены, в Notion их нет:"
+)
+NOTION_REFUSED_TASK = "• Задача «{name}» — {what}"
+NOTION_REFUSED_PROJECT = "• Проект «{name}» — {what}"
+NOTION_REFUSED_PAGE = "страница не создаётся"
+NOTION_MISSING_PAGE = "страница или база в Notion не найдена"
+NOTION_REFUSED_MORE = "…и ещё {count}"
+NOTION_REFUSED_HINT = (
+    "Измените значение в боте, и оно уйдёт в Notion само. Если страница или база не найдена, "
+    "нажмите «Проверить Notion» в /settings. Об этом же ещё раз не напишу."
+)
 # Keys are `NotionProblem` values.
 NOTION_PROBLEMS = {
     "bad_page_id": (

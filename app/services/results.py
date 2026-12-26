@@ -26,6 +26,21 @@ class PendingAction(BaseModel):
     expires_at: datetime
 
 
+# In `NotionRefusal.what`, in place of a property: Notion takes no page of this record and
+# does not say why, or the page or the database is not there.
+REFUSED_PAGE = "page"
+MISSING_PAGE = "missing"
+
+
+class NotionRefusal(BaseModel):
+    """What of one record Notion has not been taking for more than a day."""
+
+    entity_type: str  # "task" or "project"
+    entity_id: int
+    name: str
+    what: list[str]  # names of the properties, or REFUSED_PAGE, or MISSING_PAGE
+
+
 class NotionProblem(StrEnum):
     """Why connecting Notion did not succeed."""
 

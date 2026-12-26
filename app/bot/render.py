@@ -12,11 +12,14 @@ from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
+    MISSING_PAGE,
+    REFUSED_PAGE,
     DayPlan,
     DayReview,
     GroupCount,
     MessageSchedule,
     MonthlyReport,
+    NotionRefusal,
     PeriodReport,
     SettingsView,
     TaskBrief,
@@ -84,6 +87,8 @@ FREQUENCIES = {
 OVERDUE = "⚠️ просрочено"
 # Longest title in a list: TASK_LIST_LIMIT of them fit one message.
 LIST_TITLE_MAX = 100
+# Records named in one message about what Notion refuses.
+REFUSALS_SHOWN = 10
 # Longest list of projects on a card: with the title and a heading it fits one message.
 CARD_PROJECTS_MAX = 500
 # Projects in one message and the longest line of one: together they fit Telegram.
@@ -342,4 +347,19 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
         connected = view.notion_connected
         lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
     lines.append(f"\n{texts.SETTINGS_HINT}")
+    return "\n".join(lines)
+
+
+def render_refusals(refusals: Sequence[NotionRefusal]) -> str:
+    """What Notion does not take, as plain text."""
+    lines = [texts.NOTION_REFUSED]
+    words = {REFUSED_PAGE: texts.NOTION_REFUSED_PAGE, MISSING_PAGE: texts.NOTION_MISSING_PAGE}
+    for refusal in refusals[:REFUSALS_SHOWN]:
+        is_task = refusal.entity_type == "task"
+        line = texts.NOTION_REFUSED_TASK if is_task else texts.NOTION_REFUSED_PROJECT
+        what = ", ".join(words.get(name, name) for name in refusal.what)
+        lines.append(line.format(name=shortened(refusal.name, LIST_TITLE_MAX), what=what))
+    if len(refusals) > REFUSALS_SHOWN:
+        lines.append(texts.NOTION_REFUSED_MORE.format(count=len(refusals) - REFUSALS_SHOWN))
+    lines.append(f"\n{texts.NOTION_REFUSED_HINT}")
     return "\n".join(lines)
