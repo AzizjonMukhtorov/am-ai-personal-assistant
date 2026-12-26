@@ -178,7 +178,8 @@ NOTION_NOT_CONFIGURED = (
 NOTION_CREATED = "Notion подключён. Созданы базы: {bases}."
 NOTION_FOUND = "Notion подключён: базы «Задачи» и «Проекты» найдены на странице."
 NOTION_ALREADY = "Notion уже подключён, обе базы на месте."
-NOTION_NOT_SENT_YET = "Задачи в них пока не переносятся: отправка появится в следующем обновлении."
+# The name is from before F-50, a committed test refers to it.
+NOTION_NOT_SENT_YET = "Задачи и проекты переносятся в них сами."
 # A database that is not in the trash either.
 NOTION_GONE = (
     "Не вижу в Notion: {bases}. Либо удалено навсегда, либо у интеграции забрали доступ. "
