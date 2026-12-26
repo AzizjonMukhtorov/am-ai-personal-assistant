@@ -13,6 +13,7 @@ import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -399,7 +400,8 @@ class NotionReader:
                 return None  # replaced meanwhile
             if await uow.outbox.record_of_page("task", fresh["id"]) is not None:
                 return None
-            read, skipped = readable(fresh, await self._refs(uow))
+            refs = await self._refs(uow)
+            read, skipped = readable(fresh, partial(mapping.parse_task_page, refs=refs))
             if not read.fields.title.strip():
                 return None  # taken once it has a title
             task_id, refused = await create_from_page(uow, fresh["id"], read)
@@ -459,11 +461,14 @@ class NotionReader:
             if entity is None or entity.notion_page_id != page["id"]:
                 return _Outcome()
             try:
-                changes = await self._differences(uow, entity, page, gone or set())
+                changes, skipped = await self._differences(uow, entity, page, gone or set())
             except mapping.MappingError as error:
                 name = str(error).split(":")[0]
                 _warn(user_id, "%s %s not read: %s", entity_type, entity_id, name)
                 return _Outcome()
+            if skipped and (apply or not changes):  # not twice for one page
+                names = ", ".join(skipped)
+                _warn(user_id, "%s %s: not read: %s", entity_type, entity_id, names)
             if not apply or not changes:
                 return _Outcome(changed=bool(changes))
             applied, refused = await apply_changes(uow, entity_type, entity_id, changes)
@@ -472,8 +477,9 @@ class NotionReader:
 
     async def _differences(
         self, uow: UnitOfWork, entity: Task | Project, page: pages.Page, gone: set[int]
-    ) -> Changes:
-        """What the page changes, without the properties where the bot's unsent value wins.
+    ) -> tuple[Changes, list[str]]:
+        """What the page changes, without the properties where the bot's unsent value wins,
+        and the properties that cannot be read: the record keeps what it has there.
 
         `gone` are projects whose link the page cannot show.
         """
@@ -484,10 +490,13 @@ class NotionReader:
         if isinstance(entity, Task):
             project_ids = await uow.tasks.project_ids(entity.id)
             known = mapping.TaskFields.of(entity, project_ids)
-            fields = mapping.parse_task_page(page, refs, known).fields
-            changes = task_changes(entity, project_ids, linkable, fields)
+            read, skipped = readable(page, partial(mapping.parse_task_page, refs=refs, known=known))
+            changes = task_changes(entity, project_ids, linkable, read.fields)
         else:
-            changes = project_changes(entity, mapping.parse_project_page(page, refs))
+            fields, skipped = readable(page, partial(mapping.parse_project_page, refs=refs))
+            changes = project_changes(entity, fields)
+        for name in skipped:
+            changes.pop(name, None)
         rows = await uow.outbox.rows(entity_type, entity.id)
         logged = await uow.outbox.logged(entity_type, entity.id) if rows else []
         edited = page.get("last_edited_time")
@@ -497,7 +506,7 @@ class NotionReader:
                 name, changes[name], edited_at, rows, logged, self._left, linkable
             ):
                 del changes[name]
-        return changes
+        return changes, skipped
 
 
 def _check_properties(entity_type: str, page: pages.Page) -> None:

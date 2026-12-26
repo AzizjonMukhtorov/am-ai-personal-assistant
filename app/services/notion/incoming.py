@@ -169,13 +169,15 @@ async def create_from_page(
     return task_id if created else None, refused
 
 
-def readable(page: Mapping[str, Any], refs: mapping.Refs) -> tuple[mapping.TaskPage, list[str]]:
+def readable[T](
+    page: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], T]
+) -> tuple[T, list[str]]:
     """The page as read, with what cannot be read taken for empty, and the names of that."""
     properties = dict(page["properties"])
     skipped: list[str] = []
     while True:
         try:
-            return mapping.parse_task_page({**page, "properties": properties}, refs), skipped
+            return parse({**page, "properties": properties}), skipped
         except mapping.MappingError as error:
             name = str(error).split(":")[0]
             if name in skipped or name not in properties:
