@@ -16,10 +16,15 @@ Executor = Callable[[UnitOfWork, dict[str, Any]], Awaitable[Result]]
 # tool_name -> function that runs the saved arguments. Tool modules register here;
 # the executor validates the arguments again, they may be stale by confirm time.
 EXECUTORS: dict[str, Executor] = {}
+# Tools whose rejected action is kept, with this argument set: the refusal is remembered.
+KEEP_DECLINED: set[str] = set()
+DECLINED = "declined"
 
 
-def register_tool(tool_name: str, executor: Executor) -> None:
+def register_tool(tool_name: str, executor: Executor, *, keep_declined: bool = False) -> None:
     EXECUTORS[tool_name] = executor
+    if keep_declined:
+        KEEP_DECLINED.add(tool_name)
 
 
 async def create_pending(
@@ -46,7 +51,7 @@ async def confirm_pending(uow: UnitOfWork, pending_id: UUID) -> Result:
     if row is None:
         raise NotFound(f"pending action {pending_id}")
     if row.resolved_at is not None:
-        return Result(ok=True, message="Действие уже выполнено")
+        return _answered(row)
     now = uow.clock.now()
     if row.expires_at <= now:
         raise PendingExpired(f"pending action {pending_id}")
@@ -65,6 +70,16 @@ async def reject_pending(uow: UnitOfWork, pending_id: UUID) -> Result:
     if row is None:
         raise NotFound(f"pending action {pending_id}")
     if row.resolved_at is not None:
-        return Result(ok=True, message="Действие уже выполнено")
-    await uow.pending.delete(row)
+        return _answered(row)
+    if row.tool_name in KEEP_DECLINED:
+        row.arguments = {**row.arguments, DECLINED: True}
+        row.resolved_at = uow.clock.now()
+        await uow.session.flush()
+    else:
+        await uow.pending.delete(row)
     return Result(ok=True, message="Действие отклонено")
+
+
+def _answered(row: PendingRow) -> Result:
+    declined = row.tool_name in KEEP_DECLINED and row.arguments.get(DECLINED)
+    return Result(ok=True, message=f"Действие уже {'отклонено' if declined else 'выполнено'}")

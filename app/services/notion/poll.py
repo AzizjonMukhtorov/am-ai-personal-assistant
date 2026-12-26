@@ -17,14 +17,14 @@ from functools import partial
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import NOTION_CLOCK_SKEW_S
+from app.config import BULK_CONFIRM_THRESHOLD, NOTION_CLOCK_SKEW_S
 from app.db.models import PendingAction, Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NotionClient, NotionError
 from app.notion.connect import projects_schema, tasks_schema
 from app.services.clock import Clock
 from app.services.dates import user_timezone
-from app.services.notion import queued
+from app.services.notion import deletions, queued
 from app.services.notion.conflicts import owner_wins, projects_had
 from app.services.notion.incoming import (
     Changes,
@@ -94,6 +94,7 @@ class NotionReader:
 
     async def read(self, user_id: int) -> int:
         """Apply the edits of one user's databases; how many records changed."""
+        carried_out = await self.carry_out(user_id)
         started = self._clock.now()
         async with self._uow(user_id) as uow:
             settings = await uow.settings.row()
@@ -101,7 +102,7 @@ class NotionReader:
             last_sync = settings.notion_last_sync_at
             read_all = await uow.pending.done_before(READ_ALL)
         since = _since(last_sync) if read_all and last_sync is not None else None
-        changed = 0
+        changed = carried_out
         complete = True
         # Projects first: a task may link to a project that has just been renamed.
         for entity_type, database_id in databases.items():
@@ -240,9 +241,9 @@ class NotionReader:
                 raise
             return False
         if page.get("in_trash"):
-            if entity_type != "task" or await pages.database_gone(self._client, database_id):
-                return False
-            return await self._archive(user_id, database_id, entity_id, page_id)
+            return entity_type == "task" and await self._deleted_with_others(
+                user_id, database_id, entity_id, page_id
+            )
         try:
             gone = await self._gone_projects(user_id, entity_type, entity_id, page)
             outcome = await self._compare(
@@ -273,11 +274,6 @@ class NotionReader:
             return 0
         shown = {_key(page) for page in present}
         async with self._uow(user_id) as uow:
-            missing = {
-                task_id: page_id
-                for task_id, page_id in (await uow.outbox.task_pages()).items()
-                if _key(page_id) not in shown and not await self._moving(uow, task_id)
-            }
             returned = {
                 task_id: page_id
                 for task_id, page_id in (await uow.outbox.task_pages(archived=True)).items()
@@ -288,17 +284,94 @@ class NotionReader:
             # The query may be behind and show a page that has just been moved.
             if await pages.is_gone(self._client, page_id) is False:
                 restored += await self.bring_back(user_id, database_id, task_id, page_id)
+        return restored + await self._archive_deleted(user_id, database_id, shown)
+
+    async def _archive_deleted(self, user_id: int, database_id: str, shown: set[str]) -> int:
+        """Archive the tasks whose pages are in the trash; how many.
+
+        If they are many, the owner is asked first (`deletions.py`). While the question is
+        open nothing is archived, or a deletion of many would pass in parts.
+        """
+        async with self._uow(user_id) as uow:
+            task_pages = await uow.outbox.task_pages()
+            returned = {page_id for page_id in task_pages.values() if _key(page_id) in shown}
+            await deletions.forget_returned(uow, database_id, returned)
+            waiting = await deletions.is_open(uow, database_id)
+            undecided = await deletions.undecided(uow, database_id)
+            kept = await deletions.declined_pages(uow, database_id)
+            missing = {
+                task_id: page_id
+                for task_id, page_id in task_pages.items()
+                if page_id not in returned | kept and not await self._moving(uow, task_id)
+            }
+            await uow.commit()
+        if waiting:
+            return 0
         trashed = {
             task_id: page_id
             for task_id, page_id in missing.items()
             if await pages.is_gone(self._client, page_id)
         }
-        if not trashed or await pages.database_gone(self._client, database_id):
-            return restored
+        ask = len(trashed) > BULK_CONFIRM_THRESHOLD or not undecided.isdisjoint(trashed)
+        if ask or undecided:
+            async with self._uow(user_id) as uow:
+                settings = await uow.settings.lock()
+                if _databases(settings).get("task") != database_id:
+                    return 0  # replaced meanwhile
+                await deletions.replace_question(uow, database_id, trashed if ask else {})
+                await uow.commit()
+        if ask or not trashed or await pages.database_gone(self._client, database_id):
+            return 0
         archived = 0
         for task_id, page_id in trashed.items():
             archived += await self._archive(user_id, database_id, task_id, page_id)
-        return restored + archived
+        return archived
+
+    async def _deleted_with_others(
+        self, user_id: int, database_id: str, task_id: int, page_id: str
+    ) -> bool:
+        """The page of the task is in the trash: whether the task is archived now.
+
+        Not by itself: how many pages are there decides whether the owner is asked.
+        """
+        async with self._uow(user_id) as uow:
+            if await deletions.is_open(
+                uow, database_id
+            ) or page_id in await deletions.declined_pages(uow, database_id):
+                return False
+        try:
+            source = await self._source_of(database_id, "task")
+            present = await pages.present_pages(self._client, source)
+        except NotionError as error:
+            if error.status != 404:
+                raise
+            return False
+        if present is not None:
+            await self._archive_deleted(user_id, database_id, {_key(page) for page in present})
+        async with self._uow(user_id) as uow:
+            task = await uow.tasks.get(task_id)
+            return task is None or task.archived_at is not None
+
+    async def carry_out(self, user_id: int) -> int:
+        """Archive the tasks the owner agreed to delete; how many.
+
+        Only those whose pages are still in the trash. After a failure it goes on from there.
+        """
+        async with self._uow(user_id) as uow:
+            database_id = _databases(await uow.settings.row()).get("task")
+            if database_id is None:
+                return 0
+            questions, agreed = await deletions.confirmed(uow, database_id)
+        if not questions:
+            return 0
+        archived = 0
+        for task_id, page_id in agreed.items():
+            if await pages.is_gone(self._client, page_id):
+                archived += await self._archive(user_id, database_id, task_id, page_id)
+        async with self._uow(user_id) as uow:
+            await deletions.close(uow, questions)
+            await uow.commit()
+        return archived
 
     async def bring_back(
         self, user_id: int, database_id: str, task_id: int, page_id: str, *, lost: bool = False

@@ -107,6 +107,9 @@ END_OF_DAY = time(23, 59, 59)
 NOTION_POLL_INTERVAL_S = 150
 # How far Notion's clock and ours may differ: every search by time reaches back so much.
 NOTION_CLOCK_SKEW_S = 300
+# How long the question whether to delete many tasks waits for the answer (F-52). Then, if
+# their pages are still in the trash, it is asked anew.
+NOTION_DELETION_TTL_S = 24 * 60 * 60
 # Notion refuses a larger request.
 NOTION_REQUEST_MAX_BYTES = 500_000
 

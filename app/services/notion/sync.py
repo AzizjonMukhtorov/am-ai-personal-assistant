@@ -21,6 +21,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
+from uuid import UUID
 from zoneinfo import ZoneInfo
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -40,12 +41,12 @@ from app.notion.client import NOT_PROCESSED, NotionClient, NotionError, Pacer, S
 from app.notion.connect import data_source
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
-from app.services.notion import queued
+from app.services.notion import deletions, queued
 from app.services.notion.poll import NotionReader
 from app.services.notion.queued import PROJECT_PROPERTIES, TASK_PROPERTIES
 from app.services.notion.refusals import Note, mark_told, refusals_to_tell
 from app.services.notion.repository import RELINK, connected_users, due_entities
-from app.services.results import MISSING_PAGE, REFUSED_PAGE, NotionRefusal
+from app.services.results import MISSING_PAGE, REFUSED_PAGE, NotionDeletion, NotionRefusal
 from app.services.uow import UnitOfWork
 
 # A field that tells the data source of each database apart (the owner may add others).
@@ -58,6 +59,8 @@ FIND_AFTER = timedelta(seconds=NOTION_FIND_AFTER_S)
 
 # Tells the user of refusals; raises if they were not told.
 Tell = Callable[[int, list[NotionRefusal]], Awaitable[None]]
+# Asks the user whether to delete tasks; raises if they were not asked.
+Ask = Callable[[int, NotionDeletion], Awaitable[None]]
 
 logger = logging.getLogger(__name__)
 
@@ -122,9 +125,11 @@ class NotionSync:
         clock: Clock | None = None,
         sleep: Sleep = asyncio.sleep,
         tell: Tell | None = None,
+        ask: Ask | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._tell = tell
+        self._ask = ask
         self._clock: Clock = clock or SystemClock()
         self._sleep = sleep
         self._client = client.paced(Pacer(clock=self._clock, sleep=sleep))
@@ -139,6 +144,9 @@ class NotionSync:
         self._tell_after: datetime | None = None
         # Told, but the database did not take the note: only the note is still to be made.
         self._unnoted: dict[int, list[NotionRefusal]] = {}
+        self._ask_failures = 0  # in a row
+        self._ask_after: datetime | None = None
+        self._unmarked: dict[int, UUID] = {}  # asked, but the database did not take that
         self._reader = NotionReader(
             session_factory,
             self._client,
@@ -160,6 +168,7 @@ class NotionSync:
                 logger.error(
                     "notion queue failed: %s", type(error).__name__, extra={"action": "notion"}
                 )
+            await self.carry_out_deletions()
             now = self._clock.now()
             if polled_at is None or (now - polled_at).total_seconds() >= NOTION_POLL_INTERVAL_S:
                 polled_at = now
@@ -170,6 +179,7 @@ class NotionSync:
                         "notion poll failed: %s", type(error).__name__, extra={"action": "notion"}
                     )
             await self.tell_refusals()
+            await self.ask_deletions()
             await self._sleep(NOTION_QUEUE_IDLE_S)
 
     async def run_once(self) -> int:
@@ -205,6 +215,24 @@ class NotionSync:
 
         A failure leaves the time of the last sync, so the next poll asks again.
         """
+        return await self._for_connected(self._reader.read)
+
+    async def carry_out_deletions(self) -> int:
+        """Archive the tasks the owner has just agreed to delete; how many.
+
+        It does not wait for the next poll. After a failure it is tried again. No failure is
+        raised.
+        """
+        try:
+            return await self._for_connected(self._reader.carry_out)
+        except Exception as error:  # noqa: BLE001 - the text may quote a task
+            logger.error(
+                "notion deletions failed: %s", type(error).__name__, extra={"action": "notion"}
+            )
+            return 0
+
+    async def _for_connected(self, read: Callable[[int], Awaitable[int]]) -> int:
+        """Run it for every user with Notion; when Notion does not serve, all of it waits."""
         if self._paused_until is not None and self._clock.now() < self._paused_until:
             return 0
         async with self._session_factory() as session:
@@ -212,7 +240,7 @@ class NotionSync:
         changed = 0
         for user_id in users:
             try:
-                changed += await self._reader.read(user_id)
+                changed += await read(user_id)
             except Exception as error:  # noqa: BLE001 - the text may quote a task
                 logger.warning(
                     "notion poll failed: %s",
@@ -260,6 +288,40 @@ class NotionSync:
         else:
             self._tell_failures = 0
             self._tell_after = None
+
+    async def ask_deletions(self) -> None:
+        """Ask the owner whether to delete the tasks of many pages in the trash, once.
+
+        If that fails, it is tried again later, after a growing delay.
+        """
+        now = self._clock.now()
+        if self._ask is None or (self._ask_after is not None and now < self._ask_after):
+            return
+        try:
+            async with self._session_factory() as session:
+                users = await connected_users(session)
+            for user_id in users:
+                if user_id not in self._unmarked:
+                    async with self._uow(user_id) as uow:
+                        question = await deletions.question_to_ask(uow)
+                        await uow.commit()
+                    if question is None:
+                        continue
+                    await self._ask(user_id, question)
+                    self._unmarked[user_id] = question.pending_id
+                async with self._uow(user_id) as uow:
+                    await deletions.mark_asked(uow, self._unmarked[user_id])
+                    await uow.commit()
+                del self._unmarked[user_id]
+        except Exception as error:  # noqa: BLE001 - the text may quote a task
+            self._ask_failures += 1
+            self._ask_after = now + _delay(self._ask_failures)
+            logger.warning(
+                "notion deletion not asked: %s", type(error).__name__, extra={"action": "notion"}
+            )
+        else:
+            self._ask_failures = 0
+            self._ask_after = None
 
     def _uow(self, user_id: int) -> UnitOfWork:
         return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)

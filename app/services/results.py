@@ -32,6 +32,13 @@ REFUSED_PAGE = "page"
 MISSING_PAGE = "missing"
 
 
+class NotionDeletion(BaseModel):
+    """Many tasks whose pages are in the trash of Notion: are they to be deleted?"""
+
+    pending_id: UUID
+    titles: list[str]
+
+
 class NotionRefusal(BaseModel):
     """What of one record Notion has not been taking for more than a day."""
 

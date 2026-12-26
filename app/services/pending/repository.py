@@ -27,6 +27,16 @@ class PendingRepository:
         )
         return result.scalar_one_or_none()
 
+    async def of_tool(self, tool_name: str) -> list[PendingAction]:
+        """Every kept action of this kind, answered or not; locked."""
+        result = await self._session.scalars(
+            select(PendingAction)
+            .where(PendingAction.user_id == self._user_id, PendingAction.tool_name == tool_name)
+            .order_by(PendingAction.expires_at, PendingAction.id)
+            .with_for_update()
+        )
+        return list(result)
+
     async def done_before(self, tool_name: str) -> bool:
         """Whether an action of this kind has ever been carried out."""
         found = await self._session.scalar(

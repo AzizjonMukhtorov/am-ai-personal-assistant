@@ -27,7 +27,7 @@ from app.bot.commands import set_command_menu
 from app.bot.dispatcher import create_dispatcher
 from app.bot.handlers import callbacks, commands, messages
 from app.bot.handlers import settings as settings_handlers
-from app.bot.notices import tell_refusals
+from app.bot.notices import ask_deletion, tell_refusals
 from app.config import Settings, get_settings
 from app.db.session import create_engine, create_session_factory
 from app.log import configure_logging, secrets_from_settings
@@ -128,7 +128,12 @@ def build(settings: Settings) -> Components:
         scheduler=scheduler,
         sync=None
         if notion is None
-        else NotionSync(session_factory, notion, tell=partial(tell_refusals, bot, session_factory)),
+        else NotionSync(
+            session_factory,
+            notion,
+            tell=partial(tell_refusals, bot, session_factory),
+            ask=partial(ask_deletion, bot, session_factory),
+        ),
     )
 
 

@@ -19,6 +19,7 @@ from app.services.results import (
     GroupCount,
     MessageSchedule,
     MonthlyReport,
+    NotionDeletion,
     NotionRefusal,
     PeriodReport,
     SettingsView,
@@ -347,6 +348,18 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
         connected = view.notion_connected
         lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
     lines.append(f"\n{texts.SETTINGS_HINT}")
+    return "\n".join(lines)
+
+
+def render_deletion(question: NotionDeletion) -> str:
+    """Whether to delete the tasks whose pages are in the trash of Notion, as plain text."""
+    titles = question.titles
+    lines = [texts.NOTION_DELETION.format(count=len(titles))]
+    for title in titles[:REFUSALS_SHOWN]:
+        lines.append(texts.NOTION_DELETION_TASK.format(name=shortened(title, LIST_TITLE_MAX)))
+    if len(titles) > REFUSALS_SHOWN:
+        lines.append(texts.NOTION_REFUSED_MORE.format(count=len(titles) - REFUSALS_SHOWN))
+    lines.append(f"\n{texts.NOTION_DELETION_HINT}")
     return "\n".join(lines)
 
 
