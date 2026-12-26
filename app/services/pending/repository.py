@@ -27,6 +27,19 @@ class PendingRepository:
         )
         return result.scalar_one_or_none()
 
+    async def done_before(self, tool_name: str) -> bool:
+        """Whether an action of this kind has ever been carried out."""
+        found = await self._session.scalar(
+            select(PendingAction.id)
+            .where(
+                PendingAction.user_id == self._user_id,
+                PendingAction.tool_name == tool_name,
+                PendingAction.resolved_at.is_not(None),
+            )
+            .limit(1)
+        )
+        return found is not None
+
     async def delete(self, row: PendingAction) -> None:
         await self._session.delete(row)
         await self._session.flush()

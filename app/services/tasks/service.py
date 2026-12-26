@@ -28,8 +28,17 @@ logger = logging.getLogger(__name__)
 TASK_ID_MAX = 2**63 - 1
 
 
-async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
-    """Create a task or meeting linked to the given projects."""
+async def create_task(
+    uow: UnitOfWork,
+    data: CreateTaskData,
+    *,
+    created_at: datetime | None = None,
+    notion_page_id: str | None = None,
+) -> Result:
+    """Create a task or meeting linked to the given projects.
+
+    `created_at` and `notion_page_id` are of the page the task was made as in Notion.
+    """
     now = uow.clock.now()
     if data.due_at is not None:
         _check_due_range(data.due_at, now)
@@ -50,7 +59,8 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
         recurrence_rule=rule,
         source=data.source,
         source_ref=data.source_ref,
-        created_at=now,
+        notion_page_id=notion_page_id,
+        created_at=created_at or now,
         updated_at=now,
     )
     uow.tasks.add(task)

@@ -85,6 +85,11 @@ async def read_page(client: NotionClient, page_id: str) -> Page:
     return page
 
 
+async def bot_id(client: NotionClient) -> str:
+    """The user Notion names as the author of the pages the bot made."""
+    return str((await client.request("GET", "/users/me"))["id"])
+
+
 async def linked_pages(client: NotionClient, page_id: str) -> list[str]:
     """IDs of all pages in «Проекты» of the page."""
     page = await read_page(client, page_id)

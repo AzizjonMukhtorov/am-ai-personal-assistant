@@ -2,7 +2,7 @@
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, update
@@ -73,6 +73,20 @@ class TaskRepository:
             select(Task).where(Task.id == task_id, Task.user_id == self._user_id).with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def created_in_minute(self, moment: datetime) -> bool:
+        """Whether a task of the user, archived ones included, was created in this minute."""
+        start = moment.replace(second=0, microsecond=0)
+        found = await self._session.scalar(
+            select(Task.id)
+            .where(
+                Task.user_id == self._user_id,
+                Task.created_at >= start,
+                Task.created_at < start + timedelta(minutes=1),
+            )
+            .limit(1)
+        )
+        return found is not None
 
     async def next_instance(self, task_id: int) -> Task | None:
         """The task made when this recurring one was completed, unless archived; locked."""

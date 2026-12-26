@@ -47,8 +47,9 @@ class UnitOfWork:
         self.user_id = user_id
         self.origin = origin
         self.clock: Clock = clock or SystemClock()
-        # (entity type, ID) -> columns being set to what its Notion page says (F-51).
-        self.from_page: dict[tuple[str, int], set[str]] = {}
+        # (entity type, ID) -> columns being set to what its Notion page says (F-51). The ID
+        # is None for a record being created from its page.
+        self.from_page: dict[tuple[str, int | None], set[str]] = {}
 
     async def __aenter__(self) -> Self:
         self.session = self._session_factory()
@@ -98,7 +99,7 @@ class UnitOfWork:
         """
         entity_type = ENTITY_TYPES[type(entity)]
         after = await self.snapshot(entity)
-        from_page = self.from_page.get((entity_type, entity.id))
+        from_page = self.from_page.get((entity_type, None if before is None else entity.id))
         if from_page is not None:
             after[queued.FROM_NOTION] = sorted(from_page)
         now = self.clock.now()

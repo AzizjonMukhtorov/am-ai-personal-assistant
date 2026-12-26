@@ -14,14 +14,21 @@ from datetime import datetime, timedelta
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import NOTION_CLOCK_SKEW_S
-from app.db.models import Project, Task, UserSettings
+from app.db.models import PendingAction, Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NotionClient, NotionError
 from app.notion.connect import projects_schema, tasks_schema
 from app.services.clock import Clock
 from app.services.dates import user_timezone
 from app.services.notion import queued
-from app.services.notion.incoming import Changes, apply_changes, project_changes, task_changes
+from app.services.notion.incoming import (
+    Changes,
+    apply_changes,
+    create_from_page,
+    project_changes,
+    readable,
+    task_changes,
+)
 from app.services.uow import UnitOfWork
 
 # Type of every property a page of ours has; one that is missing means a changed schema.
@@ -29,6 +36,10 @@ KINDS = {
     "task": {name: next(iter(config)) for name, config in tasks_schema([], "").items()},
     "project": {name: next(iter(config)) for name, config in projects_schema([]).items()},
 }
+
+# A carried out action of this kind says that all pages were read by a version that makes
+# tasks of new ones. An earlier version passed them over and moved the time of the sync.
+READ_ALL = "notion_read_all"
 
 SourceOf = Callable[[str, str], Awaitable[str]]
 
@@ -71,6 +82,7 @@ class NotionReader:
         self._clock = clock
         self._source_of = source_of
         self._left = left
+        self._bot_id: str | None = None  # the author of the bot's own pages
 
     async def read(self, user_id: int) -> int:
         """Apply the edits of one user's databases; how many records changed."""
@@ -79,7 +91,8 @@ class NotionReader:
             settings = await uow.settings.row()
             databases = _databases(settings)
             last_sync = settings.notion_last_sync_at
-        since = None if last_sync is None else _since(last_sync)
+            read_all = await uow.pending.done_before(READ_ALL)
+        since = _since(last_sync) if read_all and last_sync is not None else None
         changed = 0
         complete = True
         # Projects first: a task may link to a project that has just been renamed.
@@ -94,6 +107,16 @@ class NotionReader:
                 settings = await uow.settings.lock()
                 if _databases(settings) == databases:
                     settings.notion_last_sync_at = started
+                    if not read_all:
+                        uow.pending.add(
+                            PendingAction(
+                                user_id=user_id,
+                                tool_name=READ_ALL,
+                                arguments={},
+                                expires_at=started,
+                                resolved_at=started,
+                            )
+                        )
                     await uow.commit()
         return changed
 
@@ -159,7 +182,12 @@ class NotionReader:
         async with self._uow(user_id) as uow:
             entity_id = await uow.outbox.record_of_page(entity_type, page["id"])
         if entity_id is None:
-            return  # not a page of the bot's records
+            # What to do with a page made among the projects is not decided.
+            if entity_type == "task":
+                created = await self._create(user_id, database_id, page)
+                if created is not None:
+                    changed.add(created)
+            return
         complete = not any(p.get("has_more") for p in page["properties"].values())
         record = (user_id, entity_type, entity_id, database_id)
         if complete and not (await self._compare(*record, page, apply=False)).changed:
@@ -172,6 +200,56 @@ class NotionReader:
             changed.add(entity_id)
         if outcome.refused:
             refused.append(_Refused(entity_id, fresh, outcome.refused))
+
+    async def _create(self, user_id: int, database_id: str, page: pages.Page) -> int | None:
+        """The task made of a page of the owner; None if it is not one to be made.
+
+        The page and the task are stored together, so an interrupted attempt leaves nothing
+        and a page is never taken twice.
+        """
+        if await self._made_by_bot(user_id, page):
+            return None  # its answer was lost: the queue will find it
+        fresh = await pages.read_page(self._client, page["id"])
+        if fresh.get("in_trash"):
+            return None
+        _check_properties("task", fresh)
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.lock()
+            if _databases(settings).get("task") != database_id:
+                return None  # replaced meanwhile
+            if await uow.outbox.record_of_page("task", fresh["id"]) is not None:
+                return None
+            read, skipped = readable(fresh, await self._refs(uow))
+            if not read.fields.title.strip():
+                return None  # taken once it has a title
+            task_id, refused = await create_from_page(uow, fresh["id"], read)
+            await uow.commit()
+        names = ", ".join(sorted({*skipped, *refused}))
+        if task_id is None:
+            _warn(user_id, "a new page is no task: %s", names)
+        elif names:
+            _warn(user_id, "task %s: not applied: %s", task_id, names)
+        return task_id
+
+    async def _made_by_bot(self, user_id: int, page: pages.Page) -> bool:
+        author = (page.get("created_by") or {}).get("id")
+        if author is not None:
+            if self._bot_id is None:
+                self._bot_id = await pages.bot_id(self._client)
+            return bool(author == self._bot_id)
+        # Without the author: only the bot fills in «Создана», with the time of its task.
+        shown = pages.shown_creation(page)
+        if shown is None or shown.tzinfo is None:
+            return False
+        async with self._uow(user_id) as uow:
+            return await uow.tasks.created_in_minute(shown)
+
+    async def _refs(self, uow: UnitOfWork) -> mapping.Refs:
+        return mapping.Refs(
+            zone=await user_timezone(uow),
+            categories={c.id: c.name for c in await uow.categories.list_all()},
+            project_pages=await uow.outbox.project_pages(),
+        )
 
     async def _compare(
         self,
@@ -213,14 +291,8 @@ class NotionReader:
     ) -> Changes:
         """What the page changes, without the properties the bot has yet to send."""
         entity_type = "task" if isinstance(entity, Task) else "project"
-        for name, kind in KINDS[entity_type].items():
-            if page["properties"].get(name, {}).get("type") != kind:
-                raise _Unreadable(name)
-        refs = mapping.Refs(
-            zone=await user_timezone(uow),
-            categories={c.id: c.name for c in await uow.categories.list_all()},
-            project_pages=await uow.outbox.project_pages(),
-        )
+        _check_properties(entity_type, page)
+        refs = await self._refs(uow)
         if isinstance(entity, Task):
             project_ids = await uow.tasks.project_ids(entity.id)
             known = mapping.TaskFields.of(entity, project_ids)
@@ -234,6 +306,12 @@ class NotionReader:
             for name in queued.unsent(row, rows, logged, self._left):
                 changes.pop(name, None)
         return changes
+
+
+def _check_properties(entity_type: str, page: pages.Page) -> None:
+    for name, kind in KINDS[entity_type].items():
+        if page["properties"].get(name, {}).get("type") != kind:
+            raise _Unreadable(name)
 
 
 def _databases(settings: UserSettings) -> dict[str, str]:
