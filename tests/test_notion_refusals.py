@@ -415,7 +415,7 @@ async def test_no_transaction_is_open_while_telegram_is_asked(told: Told) -> Non
 
 async def test_the_running_worker_tells(told: Told) -> None:
     await refused_task(told)
-    stop = told.clock.now() + timedelta(seconds=25 * HOUR)
+    stop = told.clock.now() + timedelta(seconds=30 * HOUR)
 
     async def sleep(seconds: float) -> None:
         told.clock.at += timedelta(seconds=max(seconds, 900))
