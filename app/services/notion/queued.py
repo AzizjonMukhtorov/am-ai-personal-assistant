@@ -8,7 +8,7 @@ from collections.abc import Mapping
 
 from app.db.models import ActionLog, NotionOutbox
 from app.notion import mapping
-from app.services.notion.repository import RELINK, TRASHED
+from app.services.notion.repository import RELINK, TRASHED, UNSENT
 
 # In place of a property: the page is moved to the trash or back (F-52). The owner reads it
 # when Notion refuses the return.
@@ -50,10 +50,12 @@ def changed(logged: list[ActionLog], names: Mapping[str, str]) -> set[str]:
     for log in logged:
         before, after = log.before, log.after or {}
         from_page = after.get(FROM_NOTION, ())
+        found |= after.get(UNSENT, {}).keys()
         found |= {
             name
             for column, name in names.items()
             if column not in from_page
+            and not (column == "archived_at" and after.get(TRASHED))  # done already
             # A new record has a new page, which is in no trash.
             and (
                 column != "archived_at"
@@ -117,6 +119,9 @@ def behind(
         if row.operation == RELINK or name not in unsent(row, rows, logged, left):
             continue
         for log in _logs_of(row, rows, logged):
-            if name in changed([log], NAMES[row.entity_type]):
+            earlier = (log.after or {}).get(UNSENT, {}).get(name)
+            if earlier is not None:
+                found |= {known.id: known for known in logged if known.id in earlier}
+            elif name in changed([log], NAMES[row.entity_type]):
                 found[log.id] = log
     return [found[key] for key in sorted(found)]

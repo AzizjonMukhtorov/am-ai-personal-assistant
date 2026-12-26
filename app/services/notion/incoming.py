@@ -11,13 +11,15 @@ from contextlib import contextmanager
 from typing import Any
 
 from app.config import FALLBACK_CATEGORY
-from app.db.models import Project, Task, TaskStatus
+from app.db.models import ActionLog, Project, Task, TaskStatus
 from app.notion import mapping
 from app.services.errors import ServiceError
 from app.services.notion import queued
+from app.services.notion.repository import UNSENT
 from app.services.projects.service import update_project
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import archive_task, create_task, get_task, update_task
+from app.services.undo.service import undo
 from app.services.uow import UnitOfWork
 
 # Property -> the columns it changes and their new values.
@@ -97,14 +99,36 @@ async def apply_changes(
     return await _apply(uow, changes, change)
 
 
-async def archive_from_page(uow: UnitOfWork, task: Task) -> None:
+async def archive_from_page(uow: UnitOfWork, task: Task, left: Mapping[int, set[str]]) -> None:
     """The owner moved the page of the task to the trash of Notion: the task is archived.
 
-    Nothing is queued for it, and what was queued is dropped: the page takes no changes.
+    Nothing is queued for it, and what was queued is dropped: the page takes no changes. What
+    was still to be sent is noted at the logged deletion, for the return.
     """
+    rows = await uow.outbox.rows("task", task.id)
+    logged = await uow.outbox.logged("task", task.id) if rows else []
+    names = {name for row in rows for name in queued.unsent(row, rows, logged, left)}
+    unsent = {
+        name: [log.id for log in queued.behind(name, rows, logged, left)]
+        for name in sorted(names - {queued.TRASH})
+    }
     with _from_page(uow, "task", task.id, ["archived_at"]):
         await archive_task(uow, task)
-    await uow.outbox.delete([row.id for row in await uow.outbox.rows("task", task.id)])
+    if unsent:
+        await uow.outbox.note_unsent("task", task.id, unsent)
+    await uow.outbox.delete([row.id for row in rows])
+
+
+async def restore_from_page(uow: UnitOfWork, task: Task, deletion: ActionLog) -> None:
+    """The owner took the page of the deleted task out of the trash: the deletion is undone.
+
+    The page is back already, so only what was not sent before the deletion is queued.
+    """
+    unsent = (deletion.after or {}).get(UNSENT)
+    with _from_page(uow, "task", task.id, ["archived_at"]):
+        await undo(uow, deletion.id)
+    if unsent:
+        await uow.outbox.queue(await uow.outbox.note_unsent("task", task.id, unsent))
 
 
 async def create_from_page(

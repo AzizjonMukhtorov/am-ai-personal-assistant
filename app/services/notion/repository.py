@@ -18,6 +18,9 @@ ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Proj
 RELINK = "relink"
 # Key of a logged `after` of a deletion: Notion has said that the page is in its trash.
 TRASHED = "trashed"
+# Key of a logged `after`: property -> IDs of the logged changes of it that were still to be
+# sent when the page was moved to the trash. The change that returns the task sends them.
+UNSENT = "unsent"
 
 
 async def connected_users(session: AsyncSession) -> list[int]:
@@ -152,6 +155,20 @@ class OutboxRepository:
         if log is not None:
             log.after = {**(log.after or {}), TRASHED: True}
 
+    async def note_unsent(
+        self, entity_type: str, entity_id: int, unsent: dict[str, list[int]]
+    ) -> ActionLog:
+        """Note at the last logged change of the record what is still to be sent."""
+        log = (await self.logged(entity_type, entity_id))[-1]
+        log.after = {**(log.after or {}), UNSENT: unsent}
+        return log
+
+    async def queue(self, log: ActionLog) -> None:
+        """Queue the logged change of a record."""
+        assert log.entity_type is not None and log.entity_id is not None
+        self._add(log.entity_type, [log.entity_id], "upsert", log.created_at)
+        await self._session.flush()
+
     async def project_pages(self) -> dict[int, str]:
         """Project ID -> page ID of every project of the user that has a page."""
         rows = await self._session.execute(
@@ -178,14 +195,18 @@ class OutboxRepository:
             select(model.id).where(model.user_id == self._user_id, model.notion_page_id == page_id)
         )
 
-    async def task_pages(self) -> dict[int, str]:
-        """Task ID -> page ID of every task of the user that has a page and is not deleted."""
+    async def task_pages(self, *, archived: bool = False) -> dict[int, str]:
+        """Task ID -> page ID of every task of the user that has a page.
+
+        Of those that are not deleted, or with `archived` of the deleted ones.
+        """
+        deleted = Task.archived_at.is_not(None)
         rows = await self._session.execute(
             select(Task.id, Task.notion_page_id)
             .where(
                 Task.user_id == self._user_id,
                 Task.notion_page_id.is_not(None),
-                Task.archived_at.is_(None),
+                deleted if archived else ~deleted,
             )
             .order_by(Task.id)
         )
@@ -234,8 +255,14 @@ class OutboxRepository:
         )
         self._add("task", linked, RELINK)
 
-    def _add(self, entity_type: str, ids: Iterable[int], operation: str) -> None:
-        now = self._clock.now()
+    def _add(
+        self,
+        entity_type: str,
+        ids: Iterable[int],
+        operation: str,
+        created_at: datetime | None = None,
+    ) -> None:
+        now = created_at or self._clock.now()
         self._session.add_all(
             NotionOutbox(
                 user_id=self._user_id,

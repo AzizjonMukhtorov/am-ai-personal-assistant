@@ -28,6 +28,8 @@ class Note:
     refused: dict[str, datetime] = field(default_factory=dict)  # what -> since when
     refused_at: datetime | None = None  # the last time
     told: dict[str, datetime] = field(default_factory=dict)  # what -> when
+    # When the page was asked to go to the trash and the answer was lost: it may have gone.
+    moved_at: datetime | None = None
 
     @classmethod
     def read(cls, text: str | None) -> Self:
@@ -38,6 +40,7 @@ class Note:
                 refused=_moments(value["refused"]),
                 refused_at=datetime.fromisoformat(value["at"]) if value["at"] else None,
                 told=_moments(value["told"]),
+                moved_at=datetime.fromisoformat(value["moved"]) if value.get("moved") else None,
             )
         except (ValueError, TypeError, KeyError, AttributeError):
             return cls()  # nothing noted, or an error in words from before
@@ -49,6 +52,7 @@ class Note:
                 "refused": {what: at.isoformat() for what, at in self.refused.items()},
                 "at": self.refused_at.isoformat() if self.refused_at else None,
                 "told": {what: at.isoformat() for what, at in self.told.items()},
+                "moved": self.moved_at.isoformat() if self.moved_at else None,
             },
             ensure_ascii=False,
         )

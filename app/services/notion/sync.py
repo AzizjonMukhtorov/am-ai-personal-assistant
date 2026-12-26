@@ -101,6 +101,7 @@ class _Job:
     # What came of it.
     page_is_new: bool = False  # to the database
     trashed: bool = False  # Notion says that the page is in the trash
+    moved_at: datetime | None = None  # sent to the trash, and the answer was lost
     accepted: set[str] = field(default_factory=set)
     refusals: dict[str, Exception] = field(default_factory=dict)  # by property
 
@@ -269,6 +270,8 @@ class NotionSync:
         if job is None:
             return
         try:
+            if await self._came_back(job):
+                return
             if self._waited(job):
                 await self._settle(job)
             await self._deliver(job)
@@ -366,6 +369,42 @@ class NotionSync:
             row.tried and not row.note.refused and _minute(row.queued_at) < now for row in job.rows
         )
 
+    async def _came_back(self, job: _Job) -> bool:
+        """Whether the owner took the page out of the trash after a move whose answer was lost.
+
+        The move is not repeated then: the task is brought back. The page was in the trash if
+        someone else than the bot edited it in a later minute than that of the move. The rows
+        stay queued: the next pass sends them for the task as it is then.
+        """
+        if job.page_id is None or not _archived(job.entity):
+            return False
+        moves = [
+            # Without a note the bot was stopped before the answer.
+            row.note.moved_at or (None if row.note.error else row.queued_at)
+            for row in job.rows
+            if queued.TRASH in row.fields and row.attempts > 1
+        ]
+        moved_at = max((at for at in moves if at is not None), default=None)
+        if moved_at is None:
+            return False
+        try:
+            page = await pages.read_page(self._client, job.page_id)
+        except NotionError as error:
+            if error.status not in (400, 404):
+                raise
+            return False
+        edited = page.get("last_edited_time")
+        if page.get("in_trash") or edited is None:
+            return False
+        if _minute(datetime.fromisoformat(edited)) <= _minute(moved_at):
+            return False
+        editor = (page.get("last_edited_by") or {}).get("id")
+        if editor is not None and await self._reader.is_bot(editor):
+            return False
+        return await self._reader.bring_back(
+            job.user_id, job.database_id, job.entity_id, job.page_id, lost=True
+        )
+
     async def _settle(self, job: _Job) -> None:
         """Take the later edits of the page and read the record again."""
         assert job.page_id is not None
@@ -420,6 +459,8 @@ class NotionSync:
                 if not row.tried or error is None:
                     continue
                 # A row with several refused properties is tried as soon as one may be taken.
+                if queued.TRASH in left:
+                    row.note.moved_at = job.moved_at or row.note.moved_at
                 errors = [job.refusals[name] for name in left if name in job.refusals]
                 if not errors or not _refused(error):
                     errors = [error]
@@ -513,10 +554,13 @@ class NotionSync:
             raise refusal
 
     async def _move(self, job: _Job, page_id: str, *, to_trash: bool) -> None:
+        asked_at = self._clock.now()
         try:
             job.trashed = await pages.move_page(self._client, page_id, to_trash=to_trash)
         except Exception as error:
             if not _refused(error):
+                if to_trash and not _nothing_done(error):
+                    job.moved_at = asked_at
                 raise
             gone = await pages.is_gone(self._client, page_id) if to_trash else False
             if gone is False:

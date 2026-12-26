@@ -32,6 +32,7 @@ from app.services.notion.incoming import (
     create_from_page,
     project_changes,
     readable,
+    restore_from_page,
     task_changes,
 )
 from app.services.uow import UnitOfWork
@@ -109,7 +110,7 @@ class NotionReader:
                 count, all_handled = await self._take_all(user_id, entity_type, database_id, found)
                 changed += count
                 if entity_type == "task":
-                    changed += await self._archive_deleted(user_id, database_id, source)
+                    changed += await self._follow_trash(user_id, database_id, source)
             except NotionError as error:
                 if error.status != 404:
                     raise
@@ -144,7 +145,7 @@ class NotionReader:
         refused: list[_Refused] = []
         for page in found:
             if page.get("in_trash"):
-                continue  # seen by `_archive_deleted`
+                continue  # seen by `_follow_trash`
             try:
                 await self._take(user_id, entity_type, database_id, page, changed, refused)
             except _Unreadable as error:
@@ -257,11 +258,12 @@ class NotionReader:
             _warn(user_id, "%s %s: not applied: %s", entity_type, entity_id, names)
         return False
 
-    async def _archive_deleted(self, user_id: int, database_id: str, source: str) -> int:
-        """Archive the tasks whose pages the owner moved to the trash; how many.
+    async def _follow_trash(self, user_id: int, database_id: str, source: str) -> int:
+        """Archive the tasks whose pages the owner moved to the trash and bring back those
+        whose pages were taken out of it; how many.
 
-        Notion leaves such a page out of every query, so the tasks whose pages are not shown
-        are asked about one by one. Only a page that says it is in the trash counts: one that
+        Notion leaves a page in the trash out of every query, so the tasks whose pages are not
+        shown are asked about one by one. Only a page that says it is in the trash counts: one that
         is not found may as well be out of the bot's reach. Nothing is archived when the
         whole database is in the trash.
         """
@@ -275,17 +277,51 @@ class NotionReader:
                 for task_id, page_id in (await uow.outbox.task_pages()).items()
                 if _key(page_id) not in shown and not await self._moving(uow, task_id)
             }
+            returned = {
+                task_id: page_id
+                for task_id, page_id in (await uow.outbox.task_pages(archived=True)).items()
+                if _key(page_id) in shown and await self._was_trashed(uow, task_id)
+            }
+        restored = 0
+        for task_id, page_id in returned.items():
+            # The query may be behind and show a page that has just been moved.
+            if await pages.is_gone(self._client, page_id) is False:
+                restored += await self.bring_back(user_id, database_id, task_id, page_id)
         trashed = {
             task_id: page_id
             for task_id, page_id in missing.items()
             if await pages.is_gone(self._client, page_id)
         }
         if not trashed or await pages.database_gone(self._client, database_id):
-            return 0
+            return restored
         archived = 0
         for task_id, page_id in trashed.items():
             archived += await self._archive(user_id, database_id, task_id, page_id)
-        return archived
+        return restored + archived
+
+    async def bring_back(
+        self, user_id: int, database_id: str, task_id: int, page_id: str, *, lost: bool = False
+    ) -> bool:
+        """Return the deleted task whose page the owner took out of the trash.
+
+        Only if the page is known to have been there: pages of tasks deleted long ago were
+        never moved. `lost` says that it was moved although the answer did not come.
+        """
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.lock()
+            if _databases(settings).get("task") != database_id:
+                return False  # replaced meanwhile
+            task = await uow.tasks.get(task_id)
+            if task is None or task.archived_at is None or task.notion_page_id != page_id:
+                return False
+            deletion = queued.deletion(await uow.outbox.logged("task", task_id))
+            if deletion is None or not (lost or queued.was_trashed(deletion)):
+                return False
+            await restore_from_page(uow, task, deletion)
+            await uow.commit()
+        # What was edited on the page meanwhile.
+        await self.settle(user_id, "task", task_id, database_id, page_id)
+        return True
 
     async def _archive(self, user_id: int, database_id: str, task_id: int, page_id: str) -> bool:
         async with self._uow(user_id) as uow:
@@ -295,9 +331,12 @@ class NotionReader:
             task = await uow.tasks.get_active(task_id)
             if task is None or task.notion_page_id != page_id or await self._moving(uow, task_id):
                 return False
-            await archive_from_page(uow, task)
+            await archive_from_page(uow, task, self._left)
             await uow.commit()
         return True
+
+    async def _was_trashed(self, uow: UnitOfWork, task_id: int) -> bool:
+        return queued.was_trashed(queued.deletion(await uow.outbox.logged("task", task_id)))
 
     async def _moving(self, uow: UnitOfWork, task_id: int) -> bool:
         """Whether the bot has yet to move the page of the task to the trash or back."""
@@ -375,15 +414,18 @@ class NotionReader:
     async def _made_by_bot(self, user_id: int, page: pages.Page) -> bool:
         author = (page.get("created_by") or {}).get("id")
         if author is not None:
-            if self._bot_id is None:
-                self._bot_id = await pages.bot_id(self._client)
-            return bool(author == self._bot_id)
+            return await self.is_bot(author)
         # Without the author: only the bot fills in «Создана», with the time of its task.
         shown = pages.shown_creation(page)
         if shown is None or shown.tzinfo is None:
             return False
         async with self._uow(user_id) as uow:
             return await uow.tasks.created_in_minute(shown)
+
+    async def is_bot(self, notion_user_id: str) -> bool:
+        if self._bot_id is None:
+            self._bot_id = await pages.bot_id(self._client)
+        return notion_user_id == self._bot_id
 
     async def _refs(self, uow: UnitOfWork) -> mapping.Refs:
         return mapping.Refs(
