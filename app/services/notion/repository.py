@@ -157,6 +157,19 @@ class OutboxRepository:
             select(model.id).where(model.user_id == self._user_id, model.notion_page_id == page_id)
         )
 
+    async def task_pages(self) -> dict[int, str]:
+        """Task ID -> page ID of every task of the user that has a page and is not deleted."""
+        rows = await self._session.execute(
+            select(Task.id, Task.notion_page_id)
+            .where(
+                Task.user_id == self._user_id,
+                Task.notion_page_id.is_not(None),
+                Task.archived_at.is_(None),
+            )
+            .order_by(Task.id)
+        )
+        return {task_id: page for task_id, page in rows if page is not None}
+
     async def set_page(self, entity_type: str, entity_id: int, page_id: str) -> None:
         """Remember the page of a record; `updated_at` stays, it is no user edit."""
         model = ENTITIES[entity_type]

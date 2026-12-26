@@ -322,16 +322,24 @@ async def _archive_task(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
     if not isinstance(task_id, int) or isinstance(task_id, bool):
         raise InvalidInput("task_id must be an integer")
     task = await get_task(uow, task_id)
-    before = await uow.snapshot(task)
-    now = uow.clock.now()
-    task.archived_at = now
-    task.updated_at = now
-    log_id = await uow.record("delete_task", task, before=before)
+    log_id = await archive_task(uow, task)
     message = "Встреча удалена" if task.kind == TaskKind.MEETING else "Задача удалена"
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
 
 
 register_tool("delete_task", _archive_task)
+
+
+async def archive_task(uow: UnitOfWork, task: Task) -> int:
+    """Soft delete of a task of the user; the ID of the logged action.
+
+    For a deletion the owner has made: confirmed by button, or done in Notion (F-52).
+    """
+    before = await uow.snapshot(task)
+    now = uow.clock.now()
+    task.archived_at = now
+    task.updated_at = now
+    return await uow.record("delete_task", task, before=before)
 
 
 async def get_task(uow: UnitOfWork, task_id: int) -> Task:

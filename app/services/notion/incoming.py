@@ -17,7 +17,7 @@ from app.services.errors import ServiceError
 from app.services.notion import queued
 from app.services.projects.service import update_project
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
-from app.services.tasks.service import create_task, get_task, update_task
+from app.services.tasks.service import archive_task, create_task, get_task, update_task
 from app.services.uow import UnitOfWork
 
 # Property -> the columns it changes and their new values.
@@ -95,6 +95,16 @@ async def apply_changes(
                 await _update_task(uow, entity_id, values)
 
     return await _apply(uow, changes, change)
+
+
+async def archive_from_page(uow: UnitOfWork, task: Task) -> None:
+    """The owner moved the page of the task to the trash of Notion: the task is archived.
+
+    Nothing is queued for it, and what was queued is dropped: the page takes no changes.
+    """
+    with _from_page(uow, "task", task.id, ["archived_at"]):
+        await archive_task(uow, task)
+    await uow.outbox.delete([row.id for row in await uow.outbox.rows("task", task.id)])
 
 
 async def create_from_page(

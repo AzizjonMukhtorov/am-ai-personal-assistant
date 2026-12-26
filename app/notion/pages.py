@@ -11,9 +11,11 @@ import httpx
 
 from app.config import NOTION_REQUEST_MAX_BYTES
 from app.notion import mapping
-from app.notion.client import NotionClient
+from app.notion.client import NotionClient, NotionError
 
 Page = dict[str, Any]
+
+EVER = "1970-01-01T00:00:00+00:00"
 
 
 async def create_page(
@@ -34,6 +36,55 @@ async def update_page(client: NotionClient, page_id: str, properties: Mapping[st
     body = {"properties": properties}
     _check_size(body)
     await client.request("PATCH", f"/pages/{page_id}", body=body)
+
+
+async def move_page(client: NotionClient, page_id: str, *, to_trash: bool) -> None:
+    """To the trash, or back from it. The API removes no page for good."""
+    body = {"in_trash": to_trash, "properties": {}}  # no property is changed
+    await client.request("PATCH", f"/pages/{page_id}", body=body)
+
+
+async def is_gone(client: NotionClient, page_id: str) -> bool | None:
+    """Whether the page is in the trash; None if Notion does not find it."""
+    try:
+        page = await client.request("GET", f"/pages/{page_id}")
+    except NotionError as error:
+        if error.status not in (400, 404):
+            raise
+        return None
+    return bool(page.get("in_trash"))
+
+
+async def database_gone(client: NotionClient, database_id: str) -> bool:
+    """Whether the database is in the trash or not found."""
+    try:
+        database = await client.request("GET", f"/databases/{database_id}")
+    except NotionError as error:
+        if error.status != 404:
+            raise
+        return True
+    return bool(database.get("in_trash"))
+
+
+async def present_pages(client: NotionClient, data_source_id: str) -> list[str] | None:
+    """IDs of all pages a query shows: those in the trash are left out by Notion.
+
+    None if Notion says it has not shown them all (it stops at 10 000).
+    """
+    body: dict[str, Any] = {
+        # A filter every page passes: by the time of creation, not of an edit.
+        "filter": {"timestamp": "created_time", "created_time": {"on_or_after": EVER}},
+        "page_size": 100,
+    }
+    found: list[str] = []
+    while True:
+        answer = await client.request("POST", f"/data_sources/{data_source_id}/query", body=body)
+        if (answer.get("request_status") or {}).get("type") == "incomplete":
+            return None
+        found += [page["id"] for page in answer["results"] if not page.get("in_trash")]
+        if not answer.get("has_more"):
+            return found
+        body["start_cursor"] = answer["next_cursor"]
 
 
 async def pages_created_since(

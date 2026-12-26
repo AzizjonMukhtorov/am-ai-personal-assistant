@@ -3,7 +3,9 @@ the owner's edits back (F-51, `poll.py`): one worker, so the two never run at on
 
 A queued row only says that a record changed. What is sent is the record as it is now:
 all of it for a new page, and for an existing one the properties that the logged changes
-behind its rows touched. All rows of one record are sent together, so a later change
+behind its rows touched. A deleted task moves its page to the trash and an undone deletion
+brings the same page back (F-52). Before a change that has waited is sent, the page is read:
+a later edit of the owner wins. All rows of one record are sent together, so a later change
 never overtakes an earlier one. If Notion refuses them, each property is sent on its own
 and only the refused ones stay queued.
 
@@ -73,6 +75,7 @@ class _Row:
     fields: set[str]  # the properties it touched and Notion has not taken yet
     tried: bool  # now; the others still wait after a refusal
     note: Note  # since when what is refused
+    queued_at: datetime
 
 
 @dataclass
@@ -263,6 +266,8 @@ class NotionSync:
         if job is None:
             return
         try:
+            if self._waited(job):
+                await self._settle(job)
             await self._deliver(job)
         except Exception as error:
             await self._store(job, error)
@@ -316,6 +321,7 @@ class NotionSync:
                         attempts=row.attempts + 1,
                         fields=queued.unsent(row, rows, logged, self._left),
                         tried=row.id in ids,
+                        queued_at=row.created_at,
                         note=Note.read(row.last_error),
                     )
                     for row in rows
@@ -336,6 +342,46 @@ class NotionSync:
             )
             await uow.commit()
         return job
+
+    def _waited(self, job: _Job) -> bool:
+        """Whether the owner may have edited the page after a change that is still queued.
+
+        Notion shows the time of an edit cut to the minute, so within the minute of the change
+        nothing can be later. A page on its way to the trash or back is not asked about, nor is
+        one whose change Notion has refused before: that is tried for days, and the poll sees
+        what the owner does meanwhile.
+        """
+        if job.page_id is None or not job.rows or _archived(job.entity):
+            return False
+        if any(queued.TRASH in row.fields for row in job.rows):
+            return False
+        now = _minute(self._clock.now())
+        return any(
+            row.tried and not row.note.refused and _minute(row.queued_at) < now for row in job.rows
+        )
+
+    async def _settle(self, job: _Job) -> None:
+        """Take the later edits of the page and read the record again."""
+        assert job.page_id is not None
+        deleted = await self._reader.settle(
+            job.user_id, job.entity_type, job.entity_id, job.database_id, job.page_id
+        )
+        if deleted:  # the queued changes are gone with the task
+            job.accepted = set().union(*(row.fields for row in job.rows))
+            job.rows = []
+            return
+        async with self._uow(job.user_id) as uow:
+            entity: Task | Project | None = (
+                await uow.tasks.get(job.entity_id)
+                if job.entity_type == "task"
+                else await uow.projects.get(job.entity_id)
+            )
+            if entity is None:
+                return
+            job.entity = entity
+            if job.entity_type == "task":
+                job.project_ids = await uow.tasks.project_ids(job.entity_id)
+            await uow.commit()  # nothing to store: a rollback would expire the record
 
     async def _store(self, job: _Job, error: Exception | None = None) -> None:
         """Remember the page, drop the changes that are done and put the others off."""
@@ -388,22 +434,60 @@ class NotionSync:
     async def _deliver(self, job: _Job) -> None:
         """Bring the page up to date and note in the job what was done.
 
-        A deleted task gets no page. What happens to the one it has is F-52.
+        A deleted task gets no new page; the one it has goes to the trash.
         """
         if job.page_id is None:
             if job.may_exist:
                 job.page_id = await self._find(job)
             if job.page_id is None:
-                if isinstance(job.entity, Task) and job.entity.archived_at is not None:
+                if _archived(job.entity):
                     return
                 await self._create(job)
                 return
             job.page_is_new = True
         changed = job.changed
+        if queued.TRASH not in changed:
+            await self._send_changes(job, job.page_id, changed)
+        elif _archived(job.entity):
+            await self._send_and_trash(job, job.page_id, changed - {queued.TRASH})
+        else:  # the deletion is undone: the page takes changes only out of the trash
+            await self._move(job, job.page_id, to_trash=False)
+            await self._send_changes(job, job.page_id, changed - {queued.TRASH})
+
+    async def _send_and_trash(self, job: _Job, page_id: str, changed: set[str]) -> None:
+        """Send what was changed before the deletion, then move the page to the trash.
+
+        A refused value does not keep the page: it stays queued for the return.
+        """
+        refusal: Exception | None = None
+        try:
+            await self._send_changes(job, page_id, changed)
+        except Exception as error:
+            if not _refused(error):
+                raise
+            refusal = error
+        await self._move(job, page_id, to_trash=True)
+        if refusal is not None:
+            raise refusal
+
+    async def _move(self, job: _Job, page_id: str, *, to_trash: bool) -> None:
+        try:
+            await pages.move_page(self._client, page_id, to_trash=to_trash)
+        except Exception as error:
+            if not _refused(error):
+                raise
+            # In the trash already, or not there at all: nothing is left to remove.
+            if not to_trash or await pages.is_gone(self._client, page_id) is False:
+                job.refusals[queued.TRASH] = error
+                raise
+        job.accepted.add(queued.TRASH)
+
+    async def _send_changes(self, job: _Job, page_id: str, changed: set[str]) -> None:
+        """Change the properties of a page; if Notion refuses them, each on its own."""
         if not changed:
             return
         try:
-            await self._update(job, job.page_id, changed)
+            await self._update(job, page_id, changed)
         except Exception as error:
             if not _refused(error):
                 raise
@@ -415,7 +499,7 @@ class NotionSync:
         # One value may be the reason: each is sent on its own, so that only it is left.
         for name in sorted(changed):
             try:
-                await self._update(job, job.page_id, {name})
+                await self._update(job, page_id, {name})
             except Exception as error:
                 if not _refused(error):
                     raise
@@ -425,7 +509,7 @@ class NotionSync:
 
     async def _create(self, job: _Job) -> None:
         names = TASK_PROPERTIES if job.entity_type == "task" else PROJECT_PROPERTIES
-        wanted = set(names.values())
+        wanted = set(names.values()) - {queued.TRASH}
         if job.entity_type == "task":
             wanted.add(mapping.CREATED)
         properties = await self._properties(job, wanted)
@@ -541,6 +625,10 @@ class NotionSync:
         current = job.entity.title if isinstance(job.entity, Task) else job.entity.name
         candidates.sort(key=lambda page: pages.page_title(page) != current)
         return str(candidates[0]["id"]) if candidates else None
+
+
+def _archived(entity: Task | Project) -> bool:
+    return isinstance(entity, Task) and entity.archived_at is not None
 
 
 def _database_id(settings: UserSettings, entity_type: str) -> str | None:

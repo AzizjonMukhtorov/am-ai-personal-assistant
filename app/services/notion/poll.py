@@ -4,6 +4,9 @@ Notion shows the time of an edit cut to the minute, so every poll asks again abo
 last minutes before the previous one; what is applied already no longer differs. The time
 of the last sync moves only when every page was handled. No transaction is open while
 Notion is asked. Logs carry IDs and names of properties, never the text of a page.
+
+F-52: of two changes of one property the later wins (`conflicts.py`), and a task whose page
+the owner moved to the trash is archived.
 """
 
 import logging
@@ -21,9 +24,11 @@ from app.notion.connect import projects_schema, tasks_schema
 from app.services.clock import Clock
 from app.services.dates import user_timezone
 from app.services.notion import queued
+from app.services.notion.conflicts import owner_wins
 from app.services.notion.incoming import (
     Changes,
     apply_changes,
+    archive_from_page,
     create_from_page,
     project_changes,
     readable,
@@ -65,6 +70,7 @@ class _Refused:
     entity_id: int
     page: pages.Page
     names: list[str]
+    gone: set[int]
 
 
 class NotionReader:
@@ -101,6 +107,8 @@ class NotionReader:
             found = await pages.pages_edited_since(self._client, source, since)
             count, all_handled = await self._take_all(user_id, entity_type, database_id, found)
             changed += count
+            if entity_type == "task":
+                changed += await self._archive_deleted(user_id, database_id, source)
             complete = complete and all_handled
         if complete:
             async with self._uow(user_id) as uow:
@@ -129,7 +137,7 @@ class NotionReader:
         refused: list[_Refused] = []
         for page in found:
             if page.get("in_trash"):
-                continue  # deletion is F-52
+                continue  # seen by `_archive_deleted`
             try:
                 await self._take(user_id, entity_type, database_id, page, changed, refused)
             except _Unreadable as error:
@@ -150,13 +158,19 @@ class NotionReader:
             again, refused, progress = refused, [], False
             for item in again:
                 outcome = await self._compare(
-                    user_id, entity_type, item.entity_id, database_id, item.page, apply=True
+                    user_id,
+                    entity_type,
+                    item.entity_id,
+                    database_id,
+                    item.page,
+                    apply=True,
+                    gone=item.gone,
                 )
                 if outcome.changed:
                     changed.add(item.entity_id)
                     progress = True
                 if outcome.refused:
-                    refused.append(_Refused(item.entity_id, item.page, outcome.refused))
+                    refused.append(_Refused(item.entity_id, item.page, outcome.refused, item.gone))
         for item in refused:
             names = ", ".join(item.names)
             _warn(user_id, "%s %s: not applied: %s", entity_type, item.entity_id, names)
@@ -195,11 +209,127 @@ class NotionReader:
         fresh = await pages.read_page(self._client, page["id"])
         if fresh.get("in_trash"):
             return
-        outcome = await self._compare(*record, fresh, apply=True)
+        gone = await self._gone_projects(user_id, entity_type, entity_id, fresh)
+        outcome = await self._compare(*record, fresh, apply=True, gone=gone)
         if outcome.changed:
             changed.add(entity_id)
         if outcome.refused:
-            refused.append(_Refused(entity_id, fresh, outcome.refused))
+            refused.append(_Refused(entity_id, fresh, outcome.refused, gone))
+
+    async def settle(
+        self, user_id: int, entity_type: str, entity_id: int, database_id: str, page_id: str
+    ) -> bool:
+        """Before an old change is sent: take what the owner did to the page since.
+
+        True if the owner moved it to the trash and the task is archived now. A page that
+        cannot be read is left to the sending, which says why.
+        """
+        try:
+            page = await pages.read_page(self._client, page_id)
+        except NotionError as error:
+            if error.status not in (400, 404):
+                raise
+            return False
+        if page.get("in_trash"):
+            if entity_type != "task" or await pages.database_gone(self._client, database_id):
+                return False
+            return await self._archive(user_id, database_id, entity_id, page_id)
+        try:
+            gone = await self._gone_projects(user_id, entity_type, entity_id, page)
+            outcome = await self._compare(
+                user_id, entity_type, entity_id, database_id, page, apply=True, gone=gone
+            )
+        except _Unreadable as error:
+            _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
+            return False
+        except (KeyError, TypeError, ValueError) as error:  # a page of an unexpected shape
+            _warn(user_id, "%s %s not read: %s", entity_type, entity_id, type(error).__name__)
+            return False
+        if outcome.refused:
+            names = ", ".join(outcome.refused)
+            _warn(user_id, "%s %s: not applied: %s", entity_type, entity_id, names)
+        return False
+
+    async def _archive_deleted(self, user_id: int, database_id: str, source: str) -> int:
+        """Archive the tasks whose pages the owner moved to the trash; how many.
+
+        Notion leaves such a page out of every query, so the tasks whose pages are not shown
+        are asked about one by one. Only a page that says it is in the trash counts: one that
+        is not found may as well be out of the bot's reach. Nothing is archived when the
+        whole database is in the trash.
+        """
+        present = await pages.present_pages(self._client, source)
+        if present is None:
+            return 0
+        shown = {_key(page) for page in present}
+        async with self._uow(user_id) as uow:
+            missing = {
+                task_id: page_id
+                for task_id, page_id in (await uow.outbox.task_pages()).items()
+                if _key(page_id) not in shown and not await self._moving(uow, task_id)
+            }
+        trashed = {
+            task_id: page_id
+            for task_id, page_id in missing.items()
+            if await pages.is_gone(self._client, page_id)
+        }
+        if not trashed or await pages.database_gone(self._client, database_id):
+            return 0
+        archived = 0
+        for task_id, page_id in trashed.items():
+            archived += await self._archive(user_id, database_id, task_id, page_id)
+        return archived
+
+    async def _archive(self, user_id: int, database_id: str, task_id: int, page_id: str) -> bool:
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.lock()
+            if _databases(settings).get("task") != database_id:
+                return False  # replaced meanwhile
+            task = await uow.tasks.get_active(task_id)
+            if task is None or task.notion_page_id != page_id or await self._moving(uow, task_id):
+                return False
+            await archive_from_page(uow, task)
+            await uow.commit()
+        return True
+
+    async def _moving(self, uow: UnitOfWork, task_id: int) -> bool:
+        """Whether the bot has yet to move the page of the task to the trash or back."""
+        rows = await uow.outbox.rows("task", task_id)
+        logged = await uow.outbox.logged("task", task_id) if rows else []
+        return any(queued.TRASH in queued.unsent(row, rows, logged, self._left) for row in rows)
+
+    async def _gone_projects(
+        self, user_id: int, entity_type: str, entity_id: int, page: pages.Page
+    ) -> set[int]:
+        """Projects of the task whose link vanished because their page is in the trash.
+
+        Notion drops links to such a page; that is not the owner taking the project off.
+        """
+        if entity_type != "task":
+            return set()
+        links = page["properties"].get(mapping.PROJECTS, {}).get("relation")
+        if links is None:
+            return set()
+        linked = {_key(link["id"]) for link in links}
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.row()
+            database_id = _databases(settings).get("project")
+            project_pages = await uow.outbox.project_pages()
+            unlinked = {
+                project_id: project_pages[project_id]
+                for project_id in await uow.tasks.project_ids(entity_id)
+                if project_id in project_pages and _key(project_pages[project_id]) not in linked
+            }
+        if not unlinked or database_id is None:
+            return set()
+        if await pages.database_gone(self._client, database_id):
+            return set(unlinked)
+        return {
+            project_id
+            for project_id, page_id in unlinked.items()
+            # Not found: as good as in the trash.
+            if await pages.is_gone(self._client, page_id) is not False
+        }
 
     async def _create(self, user_id: int, database_id: str, page: pages.Page) -> int | None:
         """The task made of a page of the owner; None if it is not one to be made.
@@ -260,6 +390,7 @@ class NotionReader:
         page: pages.Page,
         *,
         apply: bool,
+        gone: set[int] | None = None,
     ) -> _Outcome:
         """Whether the page differs from the record; with `apply`, what came of applying it."""
         async with self._uow(user_id) as uow:
@@ -268,14 +399,14 @@ class NotionReader:
             if _databases(settings).get(entity_type) != database_id:
                 return _Outcome()  # replaced meanwhile
             entity: Task | Project | None = (
-                await uow.tasks.get_active(entity_id)  # a deleted task is F-52
+                await uow.tasks.get_active(entity_id)  # a deleted task is left alone
                 if entity_type == "task"
                 else await uow.projects.get(entity_id)
             )
             if entity is None or entity.notion_page_id != page["id"]:
                 return _Outcome()
             try:
-                changes = await self._differences(uow, entity, page)
+                changes = await self._differences(uow, entity, page, gone or set())
             except mapping.MappingError as error:
                 name = str(error).split(":")[0]
                 _warn(user_id, "%s %s not read: %s", entity_type, entity_id, name)
@@ -287,9 +418,12 @@ class NotionReader:
         return _Outcome(applied, refused)
 
     async def _differences(
-        self, uow: UnitOfWork, entity: Task | Project, page: pages.Page
+        self, uow: UnitOfWork, entity: Task | Project, page: pages.Page, gone: set[int]
     ) -> Changes:
-        """What the page changes, without the properties the bot has yet to send."""
+        """What the page changes, without the properties where the bot's unsent value wins.
+
+        `gone` are projects whose link the page cannot show.
+        """
         entity_type = "task" if isinstance(entity, Task) else "project"
         _check_properties(entity_type, page)
         refs = await self._refs(uow)
@@ -297,14 +431,19 @@ class NotionReader:
             project_ids = await uow.tasks.project_ids(entity.id)
             known = mapping.TaskFields.of(entity, project_ids)
             fields = mapping.parse_task_page(page, refs, known).fields
-            changes = task_changes(entity, project_ids, refs.project_pages, fields)
+            linkable = {key: value for key, value in refs.project_pages.items() if key not in gone}
+            changes = task_changes(entity, project_ids, linkable, fields)
         else:
             changes = project_changes(entity, mapping.parse_project_page(page, refs))
         rows = await uow.outbox.rows(entity_type, entity.id)
         logged = await uow.outbox.logged(entity_type, entity.id) if rows else []
-        for row in rows:
-            for name in queued.unsent(row, rows, logged, self._left):
-                changes.pop(name, None)
+        edited = page.get("last_edited_time")
+        edited_at = datetime.fromisoformat(edited) if edited else None
+        for name in {name for row in rows for name in queued.unsent(row, rows, logged, self._left)}:
+            if name in changes and not owner_wins(
+                name, changes[name], edited_at, rows, logged, self._left
+            ):
+                del changes[name]
         return changes
 
 
@@ -320,6 +459,11 @@ def _databases(settings: UserSettings) -> dict[str, str]:
         "task": settings.notion_tasks_db_id,
     }
     return {entity_type: database for entity_type, database in found.items() if database}
+
+
+def _key(page_id: str) -> str:
+    """Notion writes the same ID with or without dashes."""
+    return page_id.replace("-", "").lower()
 
 
 def _since(last_sync: datetime) -> datetime:

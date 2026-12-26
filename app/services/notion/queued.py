@@ -10,6 +10,10 @@ from app.db.models import ActionLog, NotionOutbox
 from app.notion import mapping
 from app.services.notion.repository import RELINK
 
+# In place of a property: the page is moved to the trash or back (F-52). The owner reads it
+# when Notion refuses the return.
+TRASH = "возврат из корзины"
+
 # Column of the logged snapshot -> property of the page. «Создана» is only ever created.
 TASK_PROPERTIES = {
     "title": mapping.TITLE,
@@ -23,6 +27,7 @@ TASK_PROPERTIES = {
     "due_has_time": mapping.DUE,
     "source": mapping.SOURCE,
     "completed_at": mapping.COMPLETED,
+    "archived_at": TRASH,
 }
 PROJECT_PROPERTIES = {
     "name": mapping.TITLE,
@@ -49,7 +54,12 @@ def changed(logged: list[ActionLog], names: Mapping[str, str]) -> set[str]:
             name
             for column, name in names.items()
             if column not in from_page
-            and (before is None or before.get(column) != after.get(column))
+            # A new record has a new page, which is in no trash.
+            and (
+                column != "archived_at"
+                if before is None
+                else before.get(column) != after.get(column)
+            )
         }
     return found
 
@@ -79,3 +89,20 @@ def _logs_of(
     logs = [log for log in logged if log.created_at == row.created_at]
     same = [other.id for other in rows if other.created_at == row.created_at]
     return [logs[same.index(row.id)]] if len(logs) == len(same) else logs
+
+
+def behind(
+    name: str,
+    rows: list[NotionOutbox],
+    logged: list[ActionLog],
+    left: Mapping[int, set[str]],
+) -> list[ActionLog]:
+    """The logged changes whose value of the property is still to be sent, oldest first."""
+    found: dict[int, ActionLog] = {}
+    for row in rows:
+        if row.operation == RELINK or name not in unsent(row, rows, logged, left):
+            continue
+        for log in _logs_of(row, rows, logged):
+            if name in changed([log], NAMES[row.entity_type]):
+                found[log.id] = log
+    return [found[key] for key in sorted(found)]
