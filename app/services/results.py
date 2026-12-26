@@ -44,6 +44,8 @@ class NotionConnection(BaseModel):
     created: list[str]  # titles of the databases made by this run
     problem: NotionProblem | None = None
     base: str | None = None  # title of the missing database
+    # Titles of the databases that are not in the trash either: only these may be made anew.
+    gone: list[str] = []
 
 
 class MessageSchedule(BaseModel):

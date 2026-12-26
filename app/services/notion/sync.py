@@ -28,13 +28,13 @@ from app.config import (
     NOTION_RETRY_MAX_S,
     NOTION_RETRY_REFUSED_MAX_S,
 )
-from app.db.models import ActionLog, NotionOutbox, Project, Task
+from app.db.models import ActionLog, NotionOutbox, Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NOT_PROCESSED, NotionClient, NotionError, Pacer, Sleep
 from app.notion.connect import data_source
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
-from app.services.notion.repository import due_entities
+from app.services.notion.repository import RELINK, due_entities
 from app.services.uow import UnitOfWork
 
 # Column of the logged snapshot -> property of the page. «Создана» is only ever created.
@@ -101,6 +101,7 @@ class _Job:
     may_exist: bool  # a page may have been created by an earlier attempt
     project_ids: list[int] = field(default_factory=list)
     titles: set[str] = field(default_factory=set)  # every title the record has had
+    relinking: bool = False  # the page still shows links to a projects database that is gone
     # What came of it.
     page_is_new: bool = False  # to the database
     accepted: set[str] = field(default_factory=set)
@@ -199,11 +200,7 @@ class NotionSync:
             # must be read either before it or after it.
             settings = await uow.settings.lock()
             rows = await uow.outbox.rows(entity_type, entity_id)
-            database_id = (
-                settings.notion_tasks_db_id
-                if entity_type == "task"
-                else settings.notion_projects_db_id
-            )
+            database_id = _database_id(settings, entity_type)
             entity: Task | Project | None = (
                 await uow.tasks.get(entity_id)
                 if entity_type == "task"
@@ -239,7 +236,11 @@ class NotionSync:
                         id=row.id,
                         attempts=row.attempts + 1,
                         fields=self._left.get(row.id)
-                        or _changed(_logs_of(row, rows, logged), names),
+                        or (
+                            {mapping.PROJECTS}
+                            if row.operation == RELINK
+                            else _changed(_logs_of(row, rows, logged), names)
+                        ),
                         tried=row.id in ids,
                     )
                     for row in rows
@@ -249,6 +250,7 @@ class NotionSync:
                 # Without rows it is unknown whether a page was asked for: look for it.
                 may_exist=not rows or any(row.attempts for row in rows),
                 titles={log.after[title] for log in logged if log.after},
+                relinking=any(row.operation == RELINK for row in rows),
             )
             job.titles.add(entity.title if isinstance(entity, Task) else entity.name)
             if entity_type == "task":
@@ -273,6 +275,9 @@ class NotionSync:
         now = self._clock.now()
         done = []
         async with self._uow(job.user_id) as uow:
+            settings = await uow.settings.lock()
+            if _database_id(settings, job.entity_type) != job.database_id:
+                return  # replaced meanwhile: the record is queued anew for the new database
             if job.page_is_new and job.page_id is not None:
                 await uow.outbox.set_page(job.entity_type, job.entity_id, job.page_id)
             for row in job.rows:
@@ -350,7 +355,8 @@ class NotionSync:
 
     async def _update(self, job: _Job, page_id: str, wanted: set[str]) -> None:
         properties = await self._properties(job, wanted)
-        if job.entity_type == "task" and mapping.PROJECTS in wanted:
+        # A relation holds pages of one database: links from before the new one lead nowhere.
+        if job.entity_type == "task" and mapping.PROJECTS in wanted and not job.relinking:
             await self._keep_unknown_links(job.user_id, page_id, properties)
         await pages.update_page(self._client, page_id, properties)
         job.accepted |= wanted
@@ -456,6 +462,12 @@ class NotionSync:
         current = job.entity.title if isinstance(job.entity, Task) else job.entity.name
         candidates.sort(key=lambda page: pages.page_title(page) != current)
         return str(candidates[0]["id"]) if candidates else None
+
+
+def _database_id(settings: UserSettings, entity_type: str) -> str | None:
+    if entity_type == "task":
+        return settings.notion_tasks_db_id
+    return settings.notion_projects_db_id
 
 
 def _changed(logged: list[ActionLog], names: dict[str, str]) -> set[str]:

@@ -3,16 +3,19 @@
 `due_entities` alone looks across users: it is where the worker starts.
 """
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ActionLog, NotionOutbox, Project, Task, UserSettings
+from app.db.models import ActionLog, NotionOutbox, Project, Task, TaskProject, UserSettings
+from app.services.clock import Clock
 
 ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Project}
+# `operation` of a row that stands for no edit: the links of the task are to be written anew.
+RELINK = "relink"
 
 
 async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, str, int]]:
@@ -38,9 +41,10 @@ async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, 
 
 
 class OutboxRepository:
-    def __init__(self, session: AsyncSession, user_id: int) -> None:
+    def __init__(self, session: AsyncSession, user_id: int, clock: Clock) -> None:
         self._session = session
         self._user_id = user_id
+        self._clock = clock
 
     async def rows(self, entity_type: str, entity_id: int) -> list[NotionOutbox]:
         """Queued changes of one record, oldest first."""
@@ -131,4 +135,51 @@ class OutboxRepository:
             .where(model.id == entity_id, model.user_id == self._user_id)
             .values(notion_page_id=page_id, updated_at=model.updated_at)
             .execution_options(synchronize_session=False)
+        )
+
+    async def start_over(self, entity_type: str) -> None:
+        """Forget the pages of all records of this type and queue every one that needs a page.
+
+        For a new, empty database. The rows queued before are dropped: a new page gets
+        everything. A deleted task needs no page.
+        """
+        model = ENTITIES[entity_type]
+        await self._session.execute(
+            delete(NotionOutbox).where(
+                NotionOutbox.user_id == self._user_id, NotionOutbox.entity_type == entity_type
+            )
+        )
+        await self._session.execute(
+            update(model)
+            .where(model.user_id == self._user_id, model.notion_page_id.is_not(None))
+            .values(notion_page_id=None, updated_at=model.updated_at)
+            .execution_options(synchronize_session=False)
+        )
+        needed = select(model.id).where(model.user_id == self._user_id).order_by(model.id)
+        if model is Task:
+            needed = needed.where(Task.archived_at.is_(None))
+        self._add(entity_type, await self._session.scalars(needed), "upsert")
+
+    async def relink_tasks(self) -> None:
+        """Queue the links of every task that has projects: the projects have new pages."""
+        linked = await self._session.scalars(
+            select(TaskProject.task_id)
+            .where(TaskProject.user_id == self._user_id)
+            .distinct()
+            .order_by(TaskProject.task_id)
+        )
+        self._add("task", linked, RELINK)
+
+    def _add(self, entity_type: str, ids: Iterable[int], operation: str) -> None:
+        now = self._clock.now()
+        self._session.add_all(
+            NotionOutbox(
+                user_id=self._user_id,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                operation=operation,
+                next_attempt_at=now,
+                created_at=now,
+            )
+            for entity_id in ids
         )

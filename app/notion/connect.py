@@ -36,6 +36,8 @@ class NotionSetup:
         # An ID or a link to the page, as written in NOTION_PARENT_PAGE_ID.
         self.parent_page = parent_page
         self.lock = asyncio.Lock()
+        # Users whose last check found a database gone; forgotten at a restart.
+        self.gone: set[int] = set()
 
 
 @dataclass
@@ -47,6 +49,7 @@ class Bases:
     created: list[str] = field(default_factory=list)
     problem: NotionProblem | None = None
     base: str | None = None  # the one that is missing
+    gone: list[str] = field(default_factory=list)  # missing and not in the trash
 
 
 async def ensure_databases(
@@ -56,11 +59,14 @@ async def ensure_databases(
     tasks_id: str | None,
     connected: bool,
     categories: Sequence[str],
+    replace: bool = False,
 ) -> Bases:
     """Find or create both databases.
 
     Once `connected`, a recorded database that is gone is reported and not replaced: it
     may be in the trash with the owner's tasks, or only the access to it was taken away.
+    With `replace` (the owner has confirmed it) a new one is made for it, unless it is in the
+    trash; a tasks database that is left is linked to the new projects.
     """
     bases = Bases(projects_id, tasks_id)
     page = page_id(setup.parent_page)
@@ -69,18 +75,30 @@ async def ensure_databases(
         return bases
     client = setup.client
     try:
-        projects = await _recorded(client, projects_id)
-        tasks = await _recorded(client, tasks_id)
+        projects = await _read(client, projects_id)
+        tasks = await _read(client, tasks_id)
         if connected:
-            for title, recorded, found in (
-                (PROJECTS_TITLE, projects_id, projects),
-                (TASKS_TITLE, tasks_id, tasks),
-            ):
-                if recorded and found is None:
-                    bases.problem, bases.base = NotionProblem.BASE_MISSING, title
-                    return bases
-            if projects and tasks:
+            missing = [
+                (title, found is None)
+                for title, recorded, found in (
+                    (PROJECTS_TITLE, projects_id, projects),
+                    (TASKS_TITLE, tasks_id, tasks),
+                )
+                if recorded and not _usable(found)
+            ]
+            trashed = [title for title, gone in missing if not gone]
+            if missing and not trashed:
+                # Without the page nothing can be made, and it is the access that is lost.
+                await client.request("GET", f"/blocks/{page}/children", params={"page_size": "1"})
+                bases.gone = [title for title, _ in missing]
+            if trashed or (missing and not replace):
+                bases.problem = NotionProblem.BASE_MISSING
+                bases.base = (trashed or bases.gone)[0]
                 return bases
+            if _usable(projects) and _usable(tasks):
+                return bases
+        projects = projects if _usable(projects) else None
+        tasks = tasks if _usable(tasks) else None
 
         schema = projects_schema(categories)
         if projects is None:
@@ -97,6 +115,8 @@ async def ensure_databases(
         if tasks is None:
             tasks = await _create(client, page, TASKS_TITLE, schema)
             bases.created.append(TASKS_TITLE)
+        elif replace:
+            await _link_to_projects(client, tasks["id"], schema)
         bases.tasks_id = tasks["id"]
         tasks_source = await data_source(client, bases.tasks_id, schema)
 
@@ -158,17 +178,23 @@ def _select(names: Any) -> dict[str, Any]:
 # --- Requests ---
 
 
-async def _recorded(client: NotionClient, database_id: str | None) -> Database | None:
-    """The database with this ID; None if it is gone or in the trash."""
+async def _read(client: NotionClient, database_id: str | None) -> Database | None:
+    """The database with this ID, maybe in the trash; None if Notion does not show it.
+
+    Notion answers the same whether it was deleted for good or the access was taken away.
+    """
     if database_id is None:
         return None
     try:
-        database = await client.request("GET", f"/databases/{database_id}")
+        return await client.request("GET", f"/databases/{database_id}")
     except NotionError as error:
         if error.status == 404:
             return None
         raise
-    return None if database.get("in_trash") else database
+
+
+def _usable(database: Database | None) -> bool:
+    return database is not None and not database.get("in_trash")
 
 
 async def _find(client: NotionClient, page: str, title: str, schema: Schema) -> Database | None:
@@ -180,12 +206,12 @@ async def _find(client: NotionClient, page: str, title: str, schema: Schema) -> 
             if block.get("type") != "child_database" or block["child_database"]["title"] != title:
                 continue
             try:
-                database = await _recorded(client, block["id"])
+                database = await _read(client, block["id"])
             except NotionError as error:
                 if error.status != 400:
                     raise
                 continue  # a linked view of a database cannot be read
-            if database is None or not database.get("data_sources"):
+            if database is None or not _usable(database) or not database.get("data_sources"):
                 continue
             source = await data_source(client, database["id"], schema)
             if _fits(source, schema):
@@ -233,6 +259,18 @@ def _fits(source: Mapping[str, Any], schema: Schema) -> bool:
         ):
             return False
     return True
+
+
+async def _link_to_projects(client: NotionClient, tasks_id: str, schema: Schema) -> None:
+    """Point «Проекты» of a tasks database that was kept at the new projects."""
+    others = {name: config for name, config in schema.items() if name != mapping.PROJECTS}
+    source = await data_source(client, tasks_id, others)
+    if not _fits(source, {mapping.PROJECTS: schema[mapping.PROJECTS]}):
+        await client.request(
+            "PATCH",
+            f"/data_sources/{source['id']}",
+            body={"properties": {mapping.PROJECTS: schema[mapping.PROJECTS]}},
+        )
 
 
 async def _name_back_relation(

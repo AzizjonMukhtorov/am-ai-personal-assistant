@@ -61,6 +61,7 @@ NO_PROJECTS_YET = "Проектов пока нет. Напишите: «соз�
 
 BUTTON_BAD_DATA = "Кнопка не распознана."
 BUTTON_NOT_FOUND = "Действие не найдено или уже устарело."
+ALREADY_DONE = "Действие уже выполнено."
 BUTTON_EXPIRED = "Время подтверждения истекло. Повторите команду."
 BUTTON_CONFIRM = "Подтвердить"
 BUTTON_REJECT = "Не надо"
@@ -167,6 +168,7 @@ SETTINGS_NOTION_NOT_YET = "Notion: не подключён"
 SETTINGS_NOTION_OFF = "Notion: выключен (не настроен в .env)"
 BUTTON_NOTION_CONNECT = "Подключить Notion"
 BUTTON_NOTION_CHECK = "Проверить Notion"
+BUTTON_NOTION_RECREATE = "Создать базы заново"
 NOTION_CONNECTING = "Обращаюсь к Notion…"
 # A button answer takes at most 200 characters.
 NOTION_NOT_CONFIGURED = (
@@ -177,6 +179,25 @@ NOTION_CREATED = "Notion подключён. Созданы базы: {bases}."
 NOTION_FOUND = "Notion подключён: базы «Задачи» и «Проекты» найдены на странице."
 NOTION_ALREADY = "Notion уже подключён, обе базы на месте."
 NOTION_NOT_SENT_YET = "Задачи в них пока не переносятся: отправка появится в следующем обновлении."
+# A database that is not in the trash either.
+NOTION_GONE = (
+    "Не вижу в Notion: {bases}. Либо удалено навсегда, либо у интеграции забрали доступ. "
+    "Если база цела, верните доступ: откройте её → ••• → «Подключения» — и нажмите "
+    "«Проверить Notion». Если удалена, нажмите «Создать базы заново» в /settings."
+)
+NOTION_RECREATE_QUESTION = (
+    "Создать заново: {bases}? Заполню из базы бота: все задачи и проекты, кроме удалённых "
+    "в боте.\n\n"
+    "Notion не отличает удалённую базу от базы, к которой у интеграции забрали доступ. "
+    "Если база цела, не подтверждайте, а верните доступ: иначе в Notion останутся две, "
+    "и бот будет вести только новую.\n\n"
+    "То, что было записано только в Notion, в новую базу не попадёт."
+)
+NOTION_RECREATED = (
+    "Созданы заново: {bases}. Задачи и проекты появятся в Notion сами, на каждую сотню уходит "
+    "около минуты."
+)
+NOTION_NOTHING_TO_RECREATE = "Обе базы Notion на месте, создавать нечего."
 # Keys are `NotionProblem` values.
 NOTION_PROBLEMS = {
     "bad_page_id": (

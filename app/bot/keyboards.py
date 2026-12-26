@@ -371,8 +371,11 @@ def _short(name: str) -> str:
     return name[: texts.BUTTON_NAME_MAX - 1] + "…"
 
 
-def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup:
-    """A row per briefing and report: switch it on or off, choose its time."""
+def settings_keyboard(view: SettingsView, *, notion_gone: bool = False) -> InlineKeyboardMarkup:
+    """A row per briefing and report: switch it on or off, choose its time.
+
+    `notion_gone`: the last check has not found a database, a new one is offered.
+    """
     rows = []
     for key, field in SETTINGS_FIELDS.items():
         message: MessageSchedule = getattr(view, field)
@@ -389,7 +392,20 @@ def settings_keyboard(view: SettingsView) -> InlineKeyboardMarkup:
     rows.append([InlineKeyboardButton(text=texts.BUTTON_TIMEZONE, callback_data="set:tz")])
     notion = texts.BUTTON_NOTION_CHECK if view.notion_connected else texts.BUTTON_NOTION_CONNECT
     rows.append([InlineKeyboardButton(text=notion, callback_data="set:notion")])
+    if notion_gone:
+        rows.append(
+            [InlineKeyboardButton(text=texts.BUTTON_NOTION_RECREATE, callback_data="set:rebase")]
+        )
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def recreate_keyboard(pending_id: UUID) -> InlineKeyboardMarkup:
+    """Under the question whether to make the databases of Notion anew."""
+    confirm = InlineKeyboardButton(
+        text=texts.BUTTON_NOTION_RECREATE, callback_data=f"set:rebase:{pending_id.hex}"
+    )
+    reject = InlineKeyboardButton(text=texts.BUTTON_REJECT, callback_data=f"reject:{pending_id}")
+    return InlineKeyboardMarkup(inline_keyboard=[[confirm], [reject]])
 
 
 def settings_times_keyboard(key: str) -> InlineKeyboardMarkup:

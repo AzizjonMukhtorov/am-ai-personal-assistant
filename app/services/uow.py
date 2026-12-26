@@ -58,7 +58,7 @@ class UnitOfWork:
         self.dialog = DialogRepository(self.session, self.user_id)
         self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)
-        self.outbox = OutboxRepository(self.session, self.user_id)
+        self.outbox = OutboxRepository(self.session, self.user_id, self.clock)
         return self
 
     async def __aexit__(

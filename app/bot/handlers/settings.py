@@ -2,12 +2,13 @@
 
 The buttons keep their state in the callback data:
 `set:home`, `set:on:<message>:<0|1>`, `set:times:<message>`, `set:at:<message>:<HHMM>`,
-`set:tz`, `set:zone:<IANA name>`, `set:notion`.
+`set:tz`, `set:zone:<IANA name>`, `set:notion`, `set:rebase[:<pending>]`.
 """
 
 import logging
 from datetime import time
 from typing import Any
+from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
@@ -20,6 +21,7 @@ from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import redraw
 from app.bot.keyboards import (
     SETTINGS_FIELDS,
+    recreate_keyboard,
     settings_keyboard,
     settings_times_keyboard,
     settings_zones_keyboard,
@@ -28,9 +30,14 @@ from app.bot.render import render_settings
 from app.bot.schedule import Reschedule, apply_schedule
 from app.db.models import User
 from app.notion.connect import NotionSetup
-from app.services.errors import NightEveningTime, ServiceError
-from app.services.notion.service import connect_notion
-from app.services.results import NotionConnection, SettingsView
+from app.services.errors import NightEveningTime, NotFound, PendingExpired, ServiceError
+from app.services.notion.service import (
+    connect_notion,
+    offer_recreation,
+    open_question,
+    recreate_notion,
+)
+from app.services.results import NotionConnection, NotionProblem, SettingsView
 from app.services.settings.service import UpdateSettingsData, settings_view, update_settings
 from app.services.uow import UnitOfWork
 
@@ -55,7 +62,7 @@ async def on_settings(
         view = await settings_view(uow)
     await message.answer(
         render_settings(view, notion_configured=notion is not None),
-        reply_markup=settings_keyboard(view),
+        reply_markup=_main_keyboard(view, user, notion),
         parse_mode=ParseMode.HTML,
     )
 
@@ -69,6 +76,12 @@ async def on_settings_button(
 ) -> None:
     if callback.data == "set:notion":
         await _connect(callback, user, session_factory, notion)
+        return
+    if callback.data == "set:rebase":
+        await _offer_new_bases(callback, user, session_factory, notion)
+        return
+    if (callback.data or "").startswith("set:rebase:"):
+        await _make_new_bases(callback, user, session_factory, notion)
         return
     action, _, argument = (callback.data or "").removeprefix("set:").partition(":")
     data: UpdateSettingsData | None = None
@@ -99,7 +112,8 @@ async def on_settings_button(
     else:
         await answer_button(callback, texts.SCHEDULE_FAILED, show_alert=True)
     text = render_settings(view, notion_configured=notion is not None)
-    await redraw(callback, _keyboard(action, argument, view), text)
+    keyboard = _keyboard(action, argument, view) or _main_keyboard(view, user, notion)
+    await redraw(callback, keyboard, text)
 
 
 async def _connect(
@@ -120,15 +134,98 @@ async def _connect(
         view = await settings_view(uow)
         await uow.commit()
     await send_to_chat(callback, _connection_text(outcome, was_connected))
-    await redraw(callback, settings_keyboard(view), render_settings(view, notion_configured=True))
+    await redraw(
+        callback,
+        _main_keyboard(view, user, notion),
+        render_settings(view, notion_configured=True),
+    )
+
+
+async def _offer_new_bases(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    notion: NotionSetup | None,
+) -> None:
+    """Check once more and ask; nothing is made here."""
+    if notion is None:
+        await answer_button(callback, texts.NOTION_NOT_CONFIGURED, show_alert=True)
+        return
+    async with UnitOfWork(session_factory, user.id) as uow:
+        connected = (await settings_view(uow)).notion_connected
+    if not connected:  # an old button: connecting is not what was asked for
+        await answer_button(callback, texts.BUTTON_EXPIRED)
+        return
+    await answer_button(callback, texts.NOTION_CONNECTING)
+    async with UnitOfWork(session_factory, user.id) as uow:
+        outcome = await connect_notion(uow, notion)
+        pending_id = await offer_recreation(uow) if outcome.gone else None
+        await uow.commit()
+    if pending_id is None:
+        await send_to_chat(callback, _connection_text(outcome, was_connected=True))
+        return
+    question = texts.NOTION_RECREATE_QUESTION.format(bases=_names(outcome.gone))
+    await send_to_chat(callback, question, recreate_keyboard(pending_id))
+
+
+async def _make_new_bases(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    notion: NotionSetup | None,
+) -> None:
+    try:
+        pending_id = UUID(hex=(callback.data or "").removeprefix("set:rebase:"))
+    except ValueError:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    if notion is None:
+        await answer_button(callback, texts.NOTION_NOT_CONFIGURED, show_alert=True)
+        return
+    try:
+        # Looked at first: Notion may take longer than Telegram waits for the answer.
+        async with UnitOfWork(session_factory, user.id) as uow:
+            done = (await open_question(uow, pending_id)).resolved_at is not None
+    except NotFound:
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
+        return
+    except PendingExpired:
+        await answer_button(callback, texts.BUTTON_EXPIRED)
+        return
+    if done:
+        await answer_button(callback, texts.ALREADY_DONE)
+        await redraw(callback, None)
+        return
+    await answer_button(callback, texts.NOTION_CONNECTING)
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            outcome = await recreate_notion(uow, notion, pending_id)
+            await uow.commit()
+    except (NotFound, PendingExpired):  # another press was faster
+        await send_to_chat(callback, texts.BUTTON_EXPIRED)
+        return
+    if outcome.problem is not None:  # the buttons stay for another try
+        await send_to_chat(callback, _connection_text(outcome, was_connected=True))
+        return
+    await redraw(callback, None)
+    if outcome.created:
+        text = texts.NOTION_RECREATED.format(bases=_names(outcome.created))
+    else:
+        text = texts.NOTION_NOTHING_TO_RECREATE
+    await send_to_chat(callback, text)
+
+
+def _names(bases: list[str]) -> str:
+    return ", ".join(f"«{title}»" for title in bases)
 
 
 def _connection_text(outcome: NotionConnection, was_connected: bool) -> str:
+    if outcome.problem is NotionProblem.BASE_MISSING and outcome.gone:
+        return texts.NOTION_GONE.format(bases=_names(outcome.gone))
     if outcome.problem is not None:
         return texts.NOTION_PROBLEMS[outcome.problem].format(base=outcome.base)
     if outcome.created:
-        bases = ", ".join(f"«{title}»" for title in outcome.created)
-        done = texts.NOTION_CREATED.format(bases=bases)
+        done = texts.NOTION_CREATED.format(bases=_names(outcome.created))
     elif was_connected:
         return texts.NOTION_ALREADY
     else:
@@ -166,9 +263,16 @@ def _change(action: str, argument: str) -> UpdateSettingsData | None:
     return UpdateSettingsData(**values)
 
 
-def _keyboard(action: str, argument: str, view: SettingsView) -> InlineKeyboardMarkup:
+def _main_keyboard(
+    view: SettingsView, user: User, notion: NotionSetup | None
+) -> InlineKeyboardMarkup:
+    return settings_keyboard(view, notion_gone=notion is not None and user.id in notion.gone)
+
+
+def _keyboard(action: str, argument: str, view: SettingsView) -> InlineKeyboardMarkup | None:
+    """The keyboard the button opens; None for the main one."""
     if action == "times":
         return settings_times_keyboard(argument)
     if action == "tz":
         return settings_zones_keyboard(view.timezone)
-    return settings_keyboard(view)
+    return None
