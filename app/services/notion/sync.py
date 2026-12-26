@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import (
+    NOTION_CLOCK_SKEW_S,
     NOTION_FIND_AFTER_S,
     NOTION_POLL_INTERVAL_S,
     NOTION_QUEUE_IDLE_S,
@@ -47,8 +48,7 @@ SOURCE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
     "task": {mapping.DUE: {"date": {}}},
     "project": {mapping.ALIASES: {"rich_text": {}}},
 }
-# Notion's clock and ours may differ.
-CLOCK_SKEW = timedelta(minutes=5)
+CLOCK_SKEW = timedelta(seconds=NOTION_CLOCK_SKEW_S)
 FIND_AFTER = timedelta(seconds=NOTION_FIND_AFTER_S)
 
 logger = logging.getLogger(__name__)

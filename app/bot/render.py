@@ -6,6 +6,7 @@ from html import escape
 from zoneinfo import ZoneInfo
 
 from app.bot import texts
+from app.config import TITLE_SHOWN_MAX
 from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
@@ -22,6 +23,7 @@ from app.services.results import (
     TaskList,
     WeeklyReport,
 )
+from app.text import shortened
 
 WEEKDAYS = (
     "понедельник",
@@ -82,6 +84,8 @@ FREQUENCIES = {
 OVERDUE = "⚠️ просрочено"
 # Longest title in a list: TASK_LIST_LIMIT of them fit one message.
 LIST_TITLE_MAX = 100
+# Longest list of projects on a card: with the title and a heading it fits one message.
+CARD_PROJECTS_MAX = 500
 # Projects in one message and the longest line of one: together they fit Telegram.
 PROJECTS_SHOWN = 20
 PROJECT_LINE_MAX = 180
@@ -147,11 +151,12 @@ def render_task_card(
         if task.due_at is not None
         else NO_DUE
     )
-    lines = [f"{title}: <b>{escape(task.title)}</b>", f"📅 {due}", f"🏷 {escape(category)}"]
+    name = escape(shortened(task.title, TITLE_SHOWN_MAX))
+    lines = [f"{title}: <b>{name}</b>", f"📅 {due}", f"🏷 {escape(category)}"]
     if task.recurrence_rule:
         lines.append(f"🔁 {escape(describe_rule(task.recurrence_rule))}")
     if projects:
-        lines.append("📁 " + ", ".join(escape(name) for name in projects))
+        lines.append("📁 " + escape(shortened(", ".join(projects), CARD_PROJECTS_MAX)))
     lines.append(f"⚡ Приоритет: {PRIORITY_LABELS[task.priority]}")
     if task.status != TaskStatus.TODO:
         lines.append(f"Статус: {STATUS_LABELS[task.status]}")
@@ -244,12 +249,12 @@ def _render_report(report: PeriodReport, title: str, empty: str, conclusion: str
     parts.append(texts.REPORT_OVERDUE.format(count=report.overdue))
     if report.waiting:
         lines = [
-            f"• {escape(_shortened(task.title, REPORT_NAME_MAX))} — {task.days} дн."
+            f"• {escape(shortened(task.title, REPORT_NAME_MAX))} — {task.days} дн."
             for task in report.waiting
         ]
         parts.append("\n".join([texts.REPORT_WAITING, *lines]))
     if conclusion:
-        text = escape(_shortened(conclusion, CONCLUSION_MAX), quote=False)
+        text = escape(shortened(conclusion, CONCLUSION_MAX), quote=False)
         parts.append(f"{texts.REPORT_CONCLUSION}\n{text}")
     return "\n\n".join(parts)
 
@@ -257,7 +262,7 @@ def _render_report(report: PeriodReport, title: str, empty: str, conclusion: str
 def _report_groups(header: str, groups: Sequence[GroupCount]) -> str:
     lines = [header]
     for group in groups[:REPORT_GROUPS_SHOWN]:
-        lines.append(f"• {escape(_shortened(group.name, REPORT_NAME_MAX))} — {group.count}")
+        lines.append(f"• {escape(shortened(group.name, REPORT_NAME_MAX))} — {group.count}")
     if len(groups) > REPORT_GROUPS_SHOWN:
         lines.append(texts.REPORT_GROUPS_MORE.format(count=len(groups) - REPORT_GROUPS_SHOWN))
     return "\n".join(lines)
@@ -294,11 +299,7 @@ def _plan_item(number: int, task: TaskBrief, timezone: str, *, with_date: bool) 
 
 
 def _list_title(task: TaskBrief) -> str:
-    return _shortened(task.title, LIST_TITLE_MAX)
-
-
-def _shortened(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[: limit - 1] + "…"
+    return shortened(task.title, LIST_TITLE_MAX)
 
 
 def _list_item(number: int, task: TaskBrief, timezone: str) -> str:

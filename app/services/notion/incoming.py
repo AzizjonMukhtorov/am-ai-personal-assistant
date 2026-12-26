@@ -6,7 +6,7 @@ service functions, with the same checks, as a change made in Telegram. The text 
 page is data only.
 """
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from app.db.models import Project, Task, TaskStatus
@@ -80,42 +80,44 @@ def project_changes(project: Project, page: mapping.ProjectFields) -> Changes:
 async def apply_changes(
     uow: UnitOfWork, entity_type: str, entity_id: int, changes: Changes
 ) -> tuple[bool, list[str]]:
-    """Apply what can be applied; whether anything changed and the refused properties.
+    """Apply what can be applied; whether anything was and the refused properties.
 
-    All go at once. If the service refuses that, each goes on its own, again and again
-    while one more gets through: a meeting needs its time first.
+    All go at once. If the service refuses that, it is found out which of them go together,
+    and those are applied as one change: applied apart, one could make the service set what
+    the page says itself, such as the date of completion.
     """
-    if await _attempt(uow, entity_type, entity_id, changes, changes):
+    if await _attempt(uow, entity_type, entity_id, changes):
         return True, []
+    taken: Changes = {}
     left = dict(changes)
-    applied = False
     progress = True
-    while progress:
+    while progress:  # a meeting needs its time first
         progress = False
         for name in list(left):
-            if await _attempt(uow, entity_type, entity_id, {name: left[name]}, changes):
+            more = {**taken, name: left[name]}
+            if await _attempt(uow, entity_type, entity_id, more, keep=False):
+                taken = more
                 del left[name]
-                applied = progress = True
+                progress = True
+    applied = bool(taken) and await _attempt(uow, entity_type, entity_id, taken)
     return applied, sorted(left)
 
 
 async def _attempt(
-    uow: UnitOfWork,
-    entity_type: str,
-    entity_id: int,
-    changes: Changes,
-    from_page: Collection[str],
+    uow: UnitOfWork, entity_type: str, entity_id: int, changes: Changes, *, keep: bool = True
 ) -> bool:
-    """Apply the changes in a savepoint; False if they are refused."""
+    """Apply the changes in a savepoint; False if they are refused. Without `keep` only try."""
     values = {column: value for part in changes.values() for column, value in part.items()}
-    # Everything the page says is marked, so that none of it is queued back to Notion.
+    # What the page says is marked, so that it is not queued back to Notion.
     uow.from_page[entity_type, entity_id] = set(values)
     try:
-        async with uow.session.begin_nested():
+        async with uow.session.begin_nested() as savepoint:
             if entity_type == "project":
                 await update_project(uow, entity_id, values)
             else:
                 await _update_task(uow, entity_id, values)
+            if not keep:
+                await savepoint.rollback()
     except (ServiceError, ValueError):
         return False
     finally:

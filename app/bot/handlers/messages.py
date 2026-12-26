@@ -51,7 +51,7 @@ from app.bot.keyboards import (
 )
 from app.bot.render import format_due, render_settings, render_task_card, render_task_list
 from app.bot.schedule import Reschedule, apply_schedule
-from app.config import PROJECT_NAME_MAX
+from app.config import PROJECT_NAME_MAX, TITLE_SHOWN_MAX
 from app.db.models import User
 from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
 from app.services.context import build_ai_context
@@ -227,7 +227,8 @@ async def _handle(
         await message.answer(texts.SCHEDULE_FAILED)
     if asked is not None:
         await message.answer(
-            texts.ASK_DUE.format(title=escape(asked.title)), parse_mode=ParseMode.HTML
+            texts.ASK_DUE.format(title=escape(_shorten(asked.title, TITLE_SHOWN_MAX))),
+            parse_mode=ParseMode.HTML,
         )
 
 

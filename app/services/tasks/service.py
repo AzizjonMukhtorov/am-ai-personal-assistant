@@ -4,7 +4,12 @@ import logging
 from datetime import date, datetime, timedelta
 from typing import Any
 
-from app.config import BULK_CONFIRM_THRESHOLD, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
+from app.config import (
+    BULK_CONFIRM_THRESHOLD,
+    DUE_MAX_FUTURE_DAYS,
+    DUE_MAX_PAST_DAYS,
+    TITLE_SHOWN_MAX,
+)
 from app.db.models import Project, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.dates import on_day, user_timezone
 from app.services.errors import InvalidInput, NotFound
@@ -15,6 +20,7 @@ from app.services.results import PendingAction, Result
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.uow import UnitOfWork
+from app.text import shortened
 
 logger = logging.getLogger(__name__)
 
@@ -294,8 +300,9 @@ async def delete_task(uow: UnitOfWork, task_id: int) -> PendingAction:
     """Ask to archive the user's task; nothing changes until the action is confirmed."""
     task = await get_task(uow, task_id)
     noun = "встречу" if task.kind == TaskKind.MEETING else "задачу"
+    title = shortened(task.title, TITLE_SHOWN_MAX)
     return await create_pending(
-        uow, "delete_task", {"task_id": task.id}, summary=f"Удалить {noun} «{task.title}»?"
+        uow, "delete_task", {"task_id": task.id}, summary=f"Удалить {noun} «{title}»?"
     )
 
 

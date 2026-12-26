@@ -12,7 +12,7 @@ of it in Notion is ignored.
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, tzinfo
+from datetime import UTC, date, datetime, timedelta, tzinfo
 from itertools import groupby
 from typing import Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -64,6 +64,11 @@ PROJECT_STATUS_LABELS = {ProjectStatus.ACTIVE: "Активен", ProjectStatus.A
 TEXT_CONTENT_MAX = 2000  # one rich text object, counted in UTF-16 units
 TEXT_PARTS_MAX = 100
 RELATION_MAX = 100
+
+# The offsets from UTC a time zone may have.
+UTC_OFFSET_MIN = timedelta(hours=-12)
+UTC_OFFSET_MAX = timedelta(hours=14)
+UTC_OFFSET_STEP = timedelta(minutes=15)
 
 # An alias up to the next comma or line. Quotes are special only around a whole alias;
 # any other quote is a character of the name.
@@ -274,9 +279,7 @@ def parse_task_page(
     if known is not None:
         if _same_date(DUE, due_at, due_has_time, known.due_at, known.due_has_time, refs.zone):
             due_at = known.due_at
-        if _same_date(
-            COMPLETED, completed_at, completed_has_time, known.completed_at, True, refs.zone
-        ):
+        if _same_completion(completed_at, completed_has_time, known.completed_at, refs.zone):
             completed_at = known.completed_at
     fields = TaskFields(
         title=_read_text(properties, TITLE, "title"),
@@ -429,6 +432,23 @@ def _same_date(
     if read_has_time:
         return read.replace(second=0, microsecond=0) == stored.replace(second=0, microsecond=0)
     return _in_zone(name, read, zone).date() == _in_zone(name, stored, zone).date()
+
+
+def _same_completion(
+    read: datetime | None, read_has_time: bool, stored: datetime | None, zone: ZoneInfo
+) -> bool:
+    """Whether Notion shows the stored moment of completion, which always has a time.
+
+    A day alone is the same if the task was done on it. It may also have been stored as
+    the end of that day in a time zone the owner has left since.
+    """
+    if read is None or stored is None or read_has_time:
+        return _same_date(COMPLETED, read, read_has_time, stored, True, zone)
+    day = _in_zone(COMPLETED, read, zone).date()
+    if day == _in_zone(COMPLETED, stored, zone).date():
+        return True
+    offset = datetime.combine(day, END_OF_DAY, tzinfo=UTC) - stored
+    return UTC_OFFSET_MIN <= offset <= UTC_OFFSET_MAX and not offset % UTC_OFFSET_STEP
 
 
 def _split_aliases(text: str) -> tuple[str, ...]:

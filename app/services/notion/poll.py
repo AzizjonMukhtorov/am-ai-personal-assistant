@@ -8,11 +8,12 @@ Notion is asked. Logs carry IDs and names of properties, never the text of a pag
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.config import NOTION_POLL_OVERLAP_S
+from app.config import NOTION_CLOCK_SKEW_S
 from app.db.models import Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NotionClient, NotionError
@@ -36,6 +37,23 @@ logger = logging.getLogger(__name__)
 
 class _Unreadable(Exception):
     """The page lacks a property: the database was changed, not this one page."""
+
+
+@dataclass
+class _Outcome:
+    """What came of one page."""
+
+    changed: bool = False  # the record; before applying: whether the page differs from it
+    refused: list[str] = field(default_factory=list)  # properties the service did not take
+
+
+@dataclass
+class _Refused:
+    """A page some of whose edits were not taken."""
+
+    entity_id: int
+    page: pages.Page
+    names: list[str]
 
 
 class NotionReader:
@@ -67,23 +85,10 @@ class NotionReader:
         # Projects first: a task may link to a project that has just been renamed.
         for entity_type, database_id in databases.items():
             source = await self._source_of(database_id, entity_type)
-            for page in await pages.pages_edited_since(self._client, source, since):
-                if page.get("in_trash"):
-                    continue  # deletion is F-52
-                try:
-                    changed += await self._take(user_id, entity_type, database_id, page)
-                except _Unreadable as error:
-                    _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
-                    complete = False
-                except NotionError as error:
-                    if error.status == 404:
-                        continue  # gone since the query
-                    if error.status != 400:
-                        raise
-                    complete = False
-                except Exception as error:  # noqa: BLE001 - the text may quote a task
-                    _warn(user_id, "a %s page failed: %s", entity_type, type(error).__name__)
-                    complete = False
+            found = await pages.pages_edited_since(self._client, source, since)
+            count, all_handled = await self._take_all(user_id, entity_type, database_id, found)
+            changed += count
+            complete = complete and all_handled
         if complete:
             async with self._uow(user_id) as uow:
                 settings = await uow.settings.lock()
@@ -92,13 +97,61 @@ class NotionReader:
                     await uow.commit()
         return changed
 
+    async def _take_all(
+        self, user_id: int, entity_type: str, database_id: str, found: list[pages.Page]
+    ) -> tuple[int, bool]:
+        """Apply the pages of one query: how many records changed, and whether all is handled."""
+        changed: set[int] = set()
+        complete = True
+        refused: list[_Refused] = []
+        for page in found:
+            if page.get("in_trash"):
+                continue  # deletion is F-52
+            try:
+                await self._take(user_id, entity_type, database_id, page, changed, refused)
+            except _Unreadable as error:
+                _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
+                complete = False
+            except NotionError as error:
+                if error.status == 404:
+                    continue  # gone since the query
+                if error.status != 400:
+                    raise
+                complete = False
+            except Exception as error:  # noqa: BLE001 - the text may quote a task
+                _warn(user_id, "a %s page failed: %s", entity_type, type(error).__name__)
+                complete = False
+        # A project may take the name that another one gave up on a page read after it.
+        progress = True
+        while refused and progress:
+            again, refused, progress = refused, [], False
+            for item in again:
+                outcome = await self._compare(
+                    user_id, entity_type, item.entity_id, database_id, item.page, apply=True
+                )
+                if outcome.changed:
+                    changed.add(item.entity_id)
+                    progress = True
+                if outcome.refused:
+                    refused.append(_Refused(item.entity_id, item.page, outcome.refused))
+        for item in refused:
+            names = ", ".join(item.names)
+            _warn(user_id, "%s %s: not applied: %s", entity_type, item.entity_id, names)
+        return len(changed), complete
+
     def _uow(self, user_id: int) -> UnitOfWork:
         return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)
 
     async def _take(
-        self, user_id: int, entity_type: str, database_id: str, page: pages.Page
-    ) -> int:
-        """Apply one page of the query; 1 if its record changed.
+        self,
+        user_id: int,
+        entity_type: str,
+        database_id: str,
+        page: pages.Page,
+        changed: set[int],
+        refused: list[_Refused],
+    ) -> None:
+        """Apply one page of the query; note the record that changed and what was refused.
 
         The query may lag behind, so a page that seems to differ is read again by itself,
         with all of its links.
@@ -106,15 +159,19 @@ class NotionReader:
         async with self._uow(user_id) as uow:
             entity_id = await uow.outbox.record_of_page(entity_type, page["id"])
         if entity_id is None:
-            return 0  # not a page of the bot's records
+            return  # not a page of the bot's records
         complete = not any(p.get("has_more") for p in page["properties"].values())
         record = (user_id, entity_type, entity_id, database_id)
-        if complete and not await self._compare(*record, page, apply=False):
-            return 0
+        if complete and not (await self._compare(*record, page, apply=False)).changed:
+            return
         fresh = await pages.read_page(self._client, page["id"])
         if fresh.get("in_trash"):
-            return 0
-        return await self._compare(*record, fresh, apply=True)
+            return
+        outcome = await self._compare(*record, fresh, apply=True)
+        if outcome.changed:
+            changed.add(entity_id)
+        if outcome.refused:
+            refused.append(_Refused(entity_id, fresh, outcome.refused))
 
     async def _compare(
         self,
@@ -125,34 +182,31 @@ class NotionReader:
         page: pages.Page,
         *,
         apply: bool,
-    ) -> int:
-        """1 if the page differs from the record, after applying that when `apply`."""
+    ) -> _Outcome:
+        """Whether the page differs from the record; with `apply`, what came of applying it."""
         async with self._uow(user_id) as uow:
             # Locked before the record, as a change of the time zone does it.
             settings = await uow.settings.lock()
             if _databases(settings).get(entity_type) != database_id:
-                return 0  # replaced meanwhile
+                return _Outcome()  # replaced meanwhile
             entity: Task | Project | None = (
                 await uow.tasks.get_active(entity_id)  # a deleted task is F-52
                 if entity_type == "task"
                 else await uow.projects.get(entity_id)
             )
             if entity is None or entity.notion_page_id != page["id"]:
-                return 0
+                return _Outcome()
             try:
                 changes = await self._differences(uow, entity, page)
             except mapping.MappingError as error:
                 name = str(error).split(":")[0]
                 _warn(user_id, "%s %s not read: %s", entity_type, entity_id, name)
-                return 0
+                return _Outcome()
             if not apply or not changes:
-                return int(bool(changes))
+                return _Outcome(changed=bool(changes))
             applied, refused = await apply_changes(uow, entity_type, entity_id, changes)
-            if refused:
-                names = ", ".join(refused)
-                _warn(user_id, "%s %s: not applied: %s", entity_type, entity_id, names)
             await uow.commit()
-        return int(applied)
+        return _Outcome(applied, refused)
 
     async def _differences(
         self, uow: UnitOfWork, entity: Task | Project, page: pages.Page
@@ -191,7 +245,7 @@ def _databases(settings: UserSettings) -> dict[str, str]:
 
 
 def _since(last_sync: datetime) -> datetime:
-    moment = last_sync - timedelta(seconds=NOTION_POLL_OVERLAP_S)
+    moment = last_sync - timedelta(seconds=NOTION_CLOCK_SKEW_S)
     return moment.replace(second=0, microsecond=0)
 
 

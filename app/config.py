@@ -98,12 +98,16 @@ NOTION_QUEUE_IDLE_S = 5
 # A due date without a time is the end of that day.
 END_OF_DAY = time(23, 59, 59)
 
-# How often Notion is asked for edits (F-51), and how far before the last sync the question
-# reaches back: Notion cuts the time of an edit to the minute, and its clock may differ.
+# How often Notion is asked for edits (F-51).
 NOTION_POLL_INTERVAL_S = 150
-NOTION_POLL_OVERLAP_S = 120
+# How far Notion's clock and ours may differ: every search by time reaches back so much.
+NOTION_CLOCK_SKEW_S = 300
 # Notion refuses a larger request.
 NOTION_REQUEST_MAX_BYTES = 500_000
+
+# Longest title of one task in a Telegram message. Notion gives titles of any length, and
+# Telegram takes 4096 characters, counting an emoji as two. The stored title stays whole.
+TITLE_SHOWN_MAX = 1000
 
 # Longest text search query, in characters.
 SEARCH_MAX_QUERY_LENGTH = 500
