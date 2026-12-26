@@ -1,4 +1,5 @@
-"""From `notion_outbox` to the owner's Notion (F-50, ADR-030).
+"""From `notion_outbox` to the owner's Notion (F-50, ADR-030), and the turns of reading
+the owner's edits back (F-51, `poll.py`): one worker, so the two never run at once.
 
 A queued row only says that a record changed. What is sent is the record as it is now:
 all of it for a new page, and for an existing one the properties that the logged changes
@@ -23,41 +24,24 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import (
     NOTION_FIND_AFTER_S,
+    NOTION_POLL_INTERVAL_S,
     NOTION_QUEUE_IDLE_S,
     NOTION_RETRY_FIRST_S,
     NOTION_RETRY_MAX_S,
     NOTION_RETRY_REFUSED_MAX_S,
 )
-from app.db.models import ActionLog, NotionOutbox, Project, Task, UserSettings
+from app.db.models import NotionOutbox, Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NOT_PROCESSED, NotionClient, NotionError, Pacer, Sleep
 from app.notion.connect import data_source
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
-from app.services.notion.repository import RELINK, due_entities
+from app.services.notion import queued
+from app.services.notion.poll import NotionReader
+from app.services.notion.queued import PROJECT_PROPERTIES, TASK_PROPERTIES
+from app.services.notion.repository import RELINK, connected_users, due_entities
 from app.services.uow import UnitOfWork
 
-# Column of the logged snapshot -> property of the page. «Создана» is only ever created.
-TASK_PROPERTIES = {
-    "title": mapping.TITLE,
-    "description": mapping.DESCRIPTION,
-    "status": mapping.STATUS,
-    "priority": mapping.PRIORITY,
-    "kind": mapping.KIND,
-    "category_id": mapping.CATEGORY,
-    "project_ids": mapping.PROJECTS,
-    "due_at": mapping.DUE,
-    "due_has_time": mapping.DUE,
-    "source": mapping.SOURCE,
-    "completed_at": mapping.COMPLETED,
-}
-PROJECT_PROPERTIES = {
-    "name": mapping.TITLE,
-    "aliases": mapping.ALIASES,
-    "default_category_id": mapping.CATEGORY,
-    "status": mapping.STATUS,
-    "description": mapping.DESCRIPTION,
-}
 # A field that tells the data source of each database apart (the owner may add others).
 SOURCE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
     "task": {mapping.DUE: {"date": {}}},
@@ -134,9 +118,21 @@ class NotionSync:
         # Queued row -> its properties that are still refused, if Notion took the others.
         # After a restart all of them are sent once more.
         self._left: dict[int, set[str]] = {}
+        self._poll_failures = 0  # in a row
+        self._reader = NotionReader(
+            session_factory,
+            self._client,
+            clock=self._clock,
+            source_of=self._source_of,
+            left=self._left,
+        )
 
     async def run(self) -> None:
-        """Send what is queued until cancelled; no failure ends it."""
+        """Send what is queued and every few minutes read the edits, until cancelled.
+
+        No failure ends it.
+        """
+        polled_at: datetime | None = None
         while True:
             try:
                 await self.run_once()
@@ -144,6 +140,15 @@ class NotionSync:
                 logger.error(
                     "notion queue failed: %s", type(error).__name__, extra={"action": "notion"}
                 )
+            now = self._clock.now()
+            if polled_at is None or (now - polled_at).total_seconds() >= NOTION_POLL_INTERVAL_S:
+                polled_at = now
+                try:
+                    await self.poll()
+                except Exception as error:  # noqa: BLE001 - the text may quote a task
+                    logger.error(
+                        "notion poll failed: %s", type(error).__name__, extra={"action": "notion"}
+                    )
             await self._sleep(NOTION_QUEUE_IDLE_S)
 
     async def run_once(self) -> int:
@@ -173,6 +178,34 @@ class NotionSync:
                 self._outages = 0
                 sent += 1
         return sent
+
+    async def poll(self) -> int:
+        """Apply what was edited in Notion since the last time; how many records changed.
+
+        A failure leaves the time of the last sync, so the next poll asks again.
+        """
+        if self._paused_until is not None and self._clock.now() < self._paused_until:
+            return 0
+        async with self._session_factory() as session:
+            users = await connected_users(session)
+        changed = 0
+        for user_id in users:
+            try:
+                changed += await self._reader.read(user_id)
+            except Exception as error:  # noqa: BLE001 - the text may quote a task
+                logger.warning(
+                    "notion poll failed: %s",
+                    _reason(error),
+                    extra={"user_id": user_id, "action": "notion"},
+                )
+                if _outage(error):
+                    self._poll_failures += 1
+                    pause = max(_delay(self._poll_failures), _asked(error))
+                    self._paused_until = self._clock.now() + pause
+                    break
+            else:
+                self._poll_failures = 0
+        return changed
 
     def _uow(self, user_id: int) -> UnitOfWork:
         return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)
@@ -221,7 +254,6 @@ class NotionSync:
                 raise _NotDue
             ids = {row.id for row in tried}
             logged = await uow.outbox.logged(entity_type, entity_id)
-            names = TASK_PROPERTIES if entity_type == "task" else PROJECT_PROPERTIES
             title = "title" if entity_type == "task" else "name"
             job = _Job(
                 user_id=user_id,
@@ -235,12 +267,7 @@ class NotionSync:
                     _Row(
                         id=row.id,
                         attempts=row.attempts + 1,
-                        fields=self._left.get(row.id)
-                        or (
-                            {mapping.PROJECTS}
-                            if row.operation == RELINK
-                            else _changed(_logs_of(row, rows, logged), names)
-                        ),
+                        fields=queued.unsent(row, rows, logged, self._left),
                         tried=row.id in ids,
                     )
                     for row in rows
@@ -348,7 +375,7 @@ class NotionSync:
         if job.entity_type == "task":
             wanted.add(mapping.CREATED)
         properties = await self._properties(job, wanted)
-        source = await self._source(job)
+        source = await self._source_of(job.database_id, job.entity_type)
         job.page_id = await pages.create_page(self._client, source, properties)
         job.page_is_new = True
         job.accepted = wanted
@@ -432,13 +459,11 @@ class NotionSync:
                 f"{mapping.PROJECTS}: more than {mapping.RELATION_MAX} links"
             )
 
-    async def _source(self, job: _Job) -> str:
-        if job.database_id not in self._sources:
-            source = await data_source(
-                self._client, job.database_id, SOURCE_FIELDS[job.entity_type]
-            )
-            self._sources[job.database_id] = str(source["id"])
-        return self._sources[job.database_id]
+    async def _source_of(self, database_id: str, entity_type: str) -> str:
+        if database_id not in self._sources:
+            source = await data_source(self._client, database_id, SOURCE_FIELDS[entity_type])
+            self._sources[database_id] = str(source["id"])
+        return self._sources[database_id]
 
     async def _find(self, job: _Job) -> str | None:
         """The page an earlier attempt created and could not record.
@@ -446,7 +471,7 @@ class NotionSync:
         It was made after the change was queued, belongs to no other record and shows a title
         the record has had; a task's page also shows the minute the task was created.
         """
-        source = await self._source(job)
+        source = await self._source_of(job.database_id, job.entity_type)
         found = await pages.pages_created_since(self._client, source, job.queued_at - CLOCK_SKEW)
         async with self._uow(job.user_id) as uow:
             taken = {_key(page) for page in await uow.outbox.taken_pages(job.entity_type)}
@@ -468,32 +493,6 @@ def _database_id(settings: UserSettings, entity_type: str) -> str | None:
     if entity_type == "task":
         return settings.notion_tasks_db_id
     return settings.notion_projects_db_id
-
-
-def _changed(logged: list[ActionLog], names: dict[str, str]) -> set[str]:
-    """Properties that the logged changes touched; a creation touched all."""
-    changed: set[str] = set()
-    for log in logged:
-        before, after = log.before, log.after or {}
-        changed |= {
-            name
-            for column, name in names.items()
-            if before is None or before.get(column) != after.get(column)
-        }
-    return changed
-
-
-def _logs_of(
-    row: NotionOutbox, rows: list[NotionOutbox], logged: list[ActionLog]
-) -> list[ActionLog]:
-    """The logged change behind the row: `record` writes both with one moment.
-
-    Changes of the same moment go in the same order. If some of them are already sent, it is
-    not known which are left, and the row stands for all.
-    """
-    logs = [log for log in logged if log.created_at == row.created_at]
-    same = [other.id for other in rows if other.created_at == row.created_at]
-    return [logs[same.index(row.id)]] if len(logs) == len(same) else logs
 
 
 def _may_create(rows: list[NotionOutbox], now: datetime) -> bool:

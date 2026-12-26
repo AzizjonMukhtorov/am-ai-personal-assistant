@@ -55,8 +55,14 @@ async def create_task(uow: UnitOfWork, data: CreateTaskData) -> Result:
     return Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
 
 
-async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Result:
-    """Apply the passed fields to the user's task; archived tasks are not found."""
+async def update_task(
+    uow: UnitOfWork, task_id: int, data: UpdateTaskData, *, completed_at: datetime | None = None
+) -> Result:
+    """Apply the passed fields to the user's task; archived tasks are not found.
+
+    `completed_at` is the moment of completion the owner gave for a task that is done
+    after the change; without it the moment it became done stays.
+    """
     task = await uow.tasks.get_active(task_id) if 0 < task_id <= TASK_ID_MAX else None
     if task is None:
         raise NotFound(f"task {task_id}")
@@ -91,6 +97,9 @@ async def update_task(uow: UnitOfWork, task_id: int, data: UpdateTaskData) -> Re
             changes["completed_at"] = None
         elif task.completed_at is None:
             changes["completed_at"] = now
+    if completed_at is not None and changes.get("status", task.status) == TaskStatus.DONE:
+        _check_due_range(completed_at, now)
+        changes["completed_at"] = completed_at
     old_due, old_has_time = task.due_at, task.due_has_time
     for name, value in changes.items():
         setattr(task, name, value)

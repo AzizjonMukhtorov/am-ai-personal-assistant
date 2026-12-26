@@ -1,6 +1,6 @@
-"""Pages of the «Задачи» and «Проекты» databases: create, change, find, read the links.
+"""Pages of the «Задачи» and «Проекты» databases: create, change, find, read.
 
-Only requests; what to send is decided by `app/services/notion/sync.py`.
+Only requests; what to send and what to take is decided by `app/services/notion/`.
 """
 
 from collections.abc import Mapping
@@ -53,19 +53,52 @@ async def pages_created_since(
         body["start_cursor"] = answer["next_cursor"]
 
 
-async def linked_pages(client: NotionClient, page_id: str) -> list[str]:
-    """IDs of all pages in «Проекты» of the page; a page object carries only the first ones."""
+async def pages_edited_since(
+    client: NotionClient, data_source_id: str, since: datetime | None
+) -> list[Page]:
+    """Pages of the data source edited at `since` or later, all of them without it."""
+    body: dict[str, Any] = {
+        "sorts": [{"timestamp": "last_edited_time", "direction": "ascending"}],
+        "page_size": 100,
+    }
+    if since is not None:
+        body["filter"] = {
+            "timestamp": "last_edited_time",
+            "last_edited_time": {"on_or_after": since.isoformat()},
+        }
+    pages: list[Page] = []
+    while True:
+        answer = await client.request("POST", f"/data_sources/{data_source_id}/query", body=body)
+        pages += answer["results"]
+        if not answer.get("has_more"):
+            return pages
+        body["start_cursor"] = answer["next_cursor"]
+
+
+async def read_page(client: NotionClient, page_id: str) -> Page:
+    """The page with all of its links; a page object carries only the first ones."""
     page = await client.request("GET", f"/pages/{page_id}")
-    prop = page["properties"][mapping.PROJECTS]
-    if not prop.get("has_more"):
-        return [link["id"] for link in prop["relation"]]
-    links: list[str] = []
+    for prop in page["properties"].values():
+        if prop.get("type") == "relation" and prop.get("has_more"):
+            prop["relation"] = await _all_links(client, page_id, prop["id"])
+            prop["has_more"] = False
+    return page
+
+
+async def linked_pages(client: NotionClient, page_id: str) -> list[str]:
+    """IDs of all pages in «Проекты» of the page."""
+    page = await read_page(client, page_id)
+    return [link["id"] for link in page["properties"][mapping.PROJECTS]["relation"]]
+
+
+async def _all_links(client: NotionClient, page_id: str, property_id: str) -> list[dict[str, str]]:
+    links: list[dict[str, str]] = []
     params = {"page_size": "100"}
     while True:
         answer = await client.request(
-            "GET", f"/pages/{page_id}/properties/{prop['id']}", params=params
+            "GET", f"/pages/{page_id}/properties/{property_id}", params=params
         )
-        links += [item["relation"]["id"] for item in answer["results"]]
+        links += [item["relation"] for item in answer["results"]]
         if not answer.get("has_more"):
             return links
         params["start_cursor"] = answer["next_cursor"]

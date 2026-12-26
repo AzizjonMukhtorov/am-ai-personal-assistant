@@ -10,14 +10,13 @@ zone comes from `user_settings`, never from the server.
 
 import re
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from app.config import DEFAULT_TIMEZONE, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS
+from app.config import DEFAULT_TIMEZONE, DUE_MAX_FUTURE_DAYS, DUE_MAX_PAST_DAYS, END_OF_DAY
 from app.services.errors import InvalidInput
 from app.services.uow import UnitOfWork
 
-END_OF_DAY = time(23, 59, 59)
 DATE_ONLY = re.compile(r"\d{4}-\d{2}-\d{2}")
 DATE_TIME = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?(Z|[+-]\d{2}:\d{2})?")
 

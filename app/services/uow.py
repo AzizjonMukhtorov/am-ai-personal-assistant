@@ -17,6 +17,7 @@ from app.services.categories.repository import CategoryRepository
 from app.services.clock import Clock, SystemClock
 from app.services.dialog.repository import DialogRepository
 from app.services.messages.repository import RecipientRepository
+from app.services.notion import queued
 from app.services.notion.repository import OutboxRepository
 from app.services.pending.repository import PendingRepository
 from app.services.projects.repository import ProjectRepository
@@ -46,6 +47,8 @@ class UnitOfWork:
         self.user_id = user_id
         self.origin = origin
         self.clock: Clock = clock or SystemClock()
+        # (entity type, ID) -> columns being set to what its Notion page says (F-51).
+        self.from_page: dict[tuple[str, int], set[str]] = {}
 
     async def __aenter__(self) -> Self:
         self.session = self._session_factory()
@@ -88,11 +91,16 @@ class UnitOfWork:
     ) -> int:
         """Log a change and queue it for Notion in the current transaction.
 
+        A change read from Notion is queued only if it did more than the page says.
+
         Flushes pending changes so the entity has its ID and server defaults.
         Returns the action_log ID for the undo button.
         """
         entity_type = ENTITY_TYPES[type(entity)]
         after = await self.snapshot(entity)
+        from_page = self.from_page.get((entity_type, entity.id))
+        if from_page is not None:
+            after[queued.FROM_NOTION] = sorted(from_page)
         now = self.clock.now()
         log = ActionLog(
             user_id=self.user_id,
@@ -105,16 +113,18 @@ class UnitOfWork:
             created_at=now,
         )
         self.session.add(log)
-        self.session.add(
-            NotionOutbox(
-                user_id=self.user_id,
-                entity_type=entity_type,
-                entity_id=entity.id,
-                operation=operation,
-                next_attempt_at=now,
-                created_at=now,
+        # Nothing is queued for a change that the page shows already.
+        if from_page is None or queued.changed([log], queued.NAMES[entity_type]):
+            self.session.add(
+                NotionOutbox(
+                    user_id=self.user_id,
+                    entity_type=entity_type,
+                    entity_id=entity.id,
+                    operation=operation,
+                    next_attempt_at=now,
+                    created_at=now,
+                )
             )
-        )
         await self.session.flush()
         return log.id
 

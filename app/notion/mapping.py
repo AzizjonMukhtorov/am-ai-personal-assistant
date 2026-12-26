@@ -17,6 +17,7 @@ from itertools import groupby
 from typing import Any, Self
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from app.config import END_OF_DAY
 from app.db.models import (
     Project,
     ProjectStatus,
@@ -26,7 +27,6 @@ from app.db.models import (
     TaskSource,
     TaskStatus,
 )
-from app.services.dates import END_OF_DAY
 
 TITLE = "Название"
 DESCRIPTION = "Описание"

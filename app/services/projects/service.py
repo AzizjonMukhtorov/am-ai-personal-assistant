@@ -134,6 +134,49 @@ async def _check_aliases(uow: UnitOfWork, aliases: Sequence[str]) -> None:
         raise ProjectExists("an alias is taken by another project")
 
 
+async def update_project(uow: UnitOfWork, project_id: int, changes: dict[str, Any]) -> None:
+    """Change the passed columns of the user's project, all or none; checked as a new one.
+
+    Takes `name`, `aliases`, `default_category_id`, `status` and `description`.
+    """
+    project = await uow.projects.get(project_id)
+    if project is None:
+        raise NotFound(f"project {project_id}")
+    before = await uow.snapshot(project)
+    values = dict(changes)
+    name = project.name
+    if "name" in values:
+        name = values["name"] = _clean_name(values["name"])
+    if "aliases" in values:
+        values["aliases"] = _clean_aliases(name, values["aliases"])
+    if "description" in values:
+        values["description"] = _clean_description(values["description"])
+    category_id = values.get("default_category_id")
+    if category_id is not None and await uow.categories.get(category_id) is None:
+        raise InvalidInput(f"unknown category {category_id}")
+
+    # Only a name or alias that is new to the active projects may clash with another one.
+    revived = values.get("status") == ProjectStatus.ACTIVE != project.status
+    taken: list[str] = []
+    if "name" in values or revived:
+        namesake = await uow.projects.get_by_name(name)
+        if namesake is not None and namesake.id != project.id:
+            raise ProjectExists("a project with this name exists")
+        taken.append(name)
+    if "aliases" in values or revived:
+        taken.extend(values.get("aliases", project.aliases))
+    found, _ = await match_projects(uow, taken)
+    if any(other.id != project.id for other in found):
+        raise ProjectExists("a name or alias is taken by another project")
+
+    if all(getattr(project, column) == value for column, value in values.items()):
+        return
+    for column, value in values.items():
+        setattr(project, column, value)
+    project.updated_at = uow.clock.now()
+    await uow.record("update_project", project, before=before)
+
+
 async def offer_project(uow: UnitOfWork, task_id: int, name: str) -> PendingAction:
     """Save the offer for one unknown project name; nothing is created yet."""
     return await create_pending(

@@ -1,0 +1,81 @@
+"""Which page properties the queued and logged changes stand for.
+
+Used by the queue that sends them (F-50) and by the poll that must not overwrite what is
+still to be sent (F-51).
+"""
+
+from collections.abc import Mapping
+
+from app.db.models import ActionLog, NotionOutbox
+from app.notion import mapping
+from app.services.notion.repository import RELINK
+
+# Column of the logged snapshot -> property of the page. «Создана» is only ever created.
+TASK_PROPERTIES = {
+    "title": mapping.TITLE,
+    "description": mapping.DESCRIPTION,
+    "status": mapping.STATUS,
+    "priority": mapping.PRIORITY,
+    "kind": mapping.KIND,
+    "category_id": mapping.CATEGORY,
+    "project_ids": mapping.PROJECTS,
+    "due_at": mapping.DUE,
+    "due_has_time": mapping.DUE,
+    "source": mapping.SOURCE,
+    "completed_at": mapping.COMPLETED,
+}
+PROJECT_PROPERTIES = {
+    "name": mapping.TITLE,
+    "aliases": mapping.ALIASES,
+    "default_category_id": mapping.CATEGORY,
+    "status": mapping.STATUS,
+    "description": mapping.DESCRIPTION,
+}
+NAMES = {"task": TASK_PROPERTIES, "project": PROJECT_PROPERTIES}
+# Key of a logged `after`: the columns whose values came from the page itself (F-51).
+FROM_NOTION = "from_notion"
+
+
+def changed(logged: list[ActionLog], names: Mapping[str, str]) -> set[str]:
+    """Properties that the logged changes touched; a creation touched all.
+
+    A value taken from the page is there already and is not sent back.
+    """
+    found: set[str] = set()
+    for log in logged:
+        before, after = log.before, log.after or {}
+        from_page = after.get(FROM_NOTION, ())
+        found |= {
+            name
+            for column, name in names.items()
+            if column not in from_page
+            and (before is None or before.get(column) != after.get(column))
+        }
+    return found
+
+
+def unsent(
+    row: NotionOutbox,
+    rows: list[NotionOutbox],
+    logged: list[ActionLog],
+    left: Mapping[int, set[str]],
+) -> set[str]:
+    """Properties the queued row still has to send; `left` knows the ones partly sent."""
+    if row.id in left:
+        return left[row.id]
+    if row.operation == RELINK:
+        return {mapping.PROJECTS}
+    return changed(_logs_of(row, rows, logged), NAMES[row.entity_type])
+
+
+def _logs_of(
+    row: NotionOutbox, rows: list[NotionOutbox], logged: list[ActionLog]
+) -> list[ActionLog]:
+    """The logged change behind the row: `record` writes both with one moment.
+
+    Changes of the same moment go in the same order. If some of them are already sent, it is
+    not known which are left, and the row stands for all.
+    """
+    logs = [log for log in logged if log.created_at == row.created_at]
+    same = [other.id for other in rows if other.created_at == row.created_at]
+    return [logs[same.index(row.id)]] if len(logs) == len(same) else logs

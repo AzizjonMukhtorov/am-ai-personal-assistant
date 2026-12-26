@@ -1,0 +1,199 @@
+"""Reading what was edited in Notion since the last time (F-51, ADR-031).
+
+Notion shows the time of an edit cut to the minute, so every poll asks again about the
+last minutes before the previous one; what is applied already no longer differs. The time
+of the last sync moves only when every page was handled. No transaction is open while
+Notion is asked. Logs carry IDs and names of properties, never the text of a page.
+"""
+
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from datetime import datetime, timedelta
+
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import NOTION_POLL_OVERLAP_S
+from app.db.models import Project, Task, UserSettings
+from app.notion import mapping, pages
+from app.notion.client import NotionClient, NotionError
+from app.notion.connect import projects_schema, tasks_schema
+from app.services.clock import Clock
+from app.services.dates import user_timezone
+from app.services.notion import queued
+from app.services.notion.incoming import Changes, apply_changes, project_changes, task_changes
+from app.services.uow import UnitOfWork
+
+# Type of every property a page of ours has; one that is missing means a changed schema.
+KINDS = {
+    "task": {name: next(iter(config)) for name, config in tasks_schema([], "").items()},
+    "project": {name: next(iter(config)) for name, config in projects_schema([]).items()},
+}
+
+SourceOf = Callable[[str, str], Awaitable[str]]
+
+logger = logging.getLogger(__name__)
+
+
+class _Unreadable(Exception):
+    """The page lacks a property: the database was changed, not this one page."""
+
+
+class NotionReader:
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        client: NotionClient,
+        *,
+        clock: Clock,
+        source_of: SourceOf,
+        left: Mapping[int, set[str]],
+    ) -> None:
+        self._session_factory = session_factory
+        self._client = client
+        self._clock = clock
+        self._source_of = source_of
+        self._left = left
+
+    async def read(self, user_id: int) -> int:
+        """Apply the edits of one user's databases; how many records changed."""
+        started = self._clock.now()
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.row()
+            databases = _databases(settings)
+            last_sync = settings.notion_last_sync_at
+        since = None if last_sync is None else _since(last_sync)
+        changed = 0
+        complete = True
+        # Projects first: a task may link to a project that has just been renamed.
+        for entity_type, database_id in databases.items():
+            source = await self._source_of(database_id, entity_type)
+            for page in await pages.pages_edited_since(self._client, source, since):
+                if page.get("in_trash"):
+                    continue  # deletion is F-52
+                try:
+                    changed += await self._take(user_id, entity_type, database_id, page)
+                except _Unreadable as error:
+                    _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
+                    complete = False
+                except NotionError as error:
+                    if error.status == 404:
+                        continue  # gone since the query
+                    if error.status != 400:
+                        raise
+                    complete = False
+                except Exception as error:  # noqa: BLE001 - the text may quote a task
+                    _warn(user_id, "a %s page failed: %s", entity_type, type(error).__name__)
+                    complete = False
+        if complete:
+            async with self._uow(user_id) as uow:
+                settings = await uow.settings.lock()
+                if _databases(settings) == databases:
+                    settings.notion_last_sync_at = started
+                    await uow.commit()
+        return changed
+
+    def _uow(self, user_id: int) -> UnitOfWork:
+        return UnitOfWork(self._session_factory, user_id, origin="notion", clock=self._clock)
+
+    async def _take(
+        self, user_id: int, entity_type: str, database_id: str, page: pages.Page
+    ) -> int:
+        """Apply one page of the query; 1 if its record changed.
+
+        The query may lag behind, so a page that seems to differ is read again by itself,
+        with all of its links.
+        """
+        async with self._uow(user_id) as uow:
+            entity_id = await uow.outbox.record_of_page(entity_type, page["id"])
+        if entity_id is None:
+            return 0  # not a page of the bot's records
+        complete = not any(p.get("has_more") for p in page["properties"].values())
+        record = (user_id, entity_type, entity_id, database_id)
+        if complete and not await self._compare(*record, page, apply=False):
+            return 0
+        fresh = await pages.read_page(self._client, page["id"])
+        if fresh.get("in_trash"):
+            return 0
+        return await self._compare(*record, fresh, apply=True)
+
+    async def _compare(
+        self,
+        user_id: int,
+        entity_type: str,
+        entity_id: int,
+        database_id: str,
+        page: pages.Page,
+        *,
+        apply: bool,
+    ) -> int:
+        """1 if the page differs from the record, after applying that when `apply`."""
+        async with self._uow(user_id) as uow:
+            # Locked before the record, as a change of the time zone does it.
+            settings = await uow.settings.lock()
+            if _databases(settings).get(entity_type) != database_id:
+                return 0  # replaced meanwhile
+            entity: Task | Project | None = (
+                await uow.tasks.get_active(entity_id)  # a deleted task is F-52
+                if entity_type == "task"
+                else await uow.projects.get(entity_id)
+            )
+            if entity is None or entity.notion_page_id != page["id"]:
+                return 0
+            try:
+                changes = await self._differences(uow, entity, page)
+            except mapping.MappingError as error:
+                name = str(error).split(":")[0]
+                _warn(user_id, "%s %s not read: %s", entity_type, entity_id, name)
+                return 0
+            if not apply or not changes:
+                return int(bool(changes))
+            applied, refused = await apply_changes(uow, entity_type, entity_id, changes)
+            if refused:
+                names = ", ".join(refused)
+                _warn(user_id, "%s %s: not applied: %s", entity_type, entity_id, names)
+            await uow.commit()
+        return int(applied)
+
+    async def _differences(
+        self, uow: UnitOfWork, entity: Task | Project, page: pages.Page
+    ) -> Changes:
+        """What the page changes, without the properties the bot has yet to send."""
+        entity_type = "task" if isinstance(entity, Task) else "project"
+        for name, kind in KINDS[entity_type].items():
+            if page["properties"].get(name, {}).get("type") != kind:
+                raise _Unreadable(name)
+        refs = mapping.Refs(
+            zone=await user_timezone(uow),
+            categories={c.id: c.name for c in await uow.categories.list_all()},
+            project_pages=await uow.outbox.project_pages(),
+        )
+        if isinstance(entity, Task):
+            project_ids = await uow.tasks.project_ids(entity.id)
+            known = mapping.TaskFields.of(entity, project_ids)
+            fields = mapping.parse_task_page(page, refs, known).fields
+            changes = task_changes(entity, project_ids, refs.project_pages, fields)
+        else:
+            changes = project_changes(entity, mapping.parse_project_page(page, refs))
+        rows = await uow.outbox.rows(entity_type, entity.id)
+        logged = await uow.outbox.logged(entity_type, entity.id) if rows else []
+        for row in rows:
+            for name in queued.unsent(row, rows, logged, self._left):
+                changes.pop(name, None)
+        return changes
+
+
+def _databases(settings: UserSettings) -> dict[str, str]:
+    found = {
+        "project": settings.notion_projects_db_id,
+        "task": settings.notion_tasks_db_id,
+    }
+    return {entity_type: database for entity_type, database in found.items() if database}
+
+
+def _since(last_sync: datetime) -> datetime:
+    moment = last_sync - timedelta(seconds=NOTION_POLL_OVERLAP_S)
+    return moment.replace(second=0, microsecond=0)
+
+
+def _warn(user_id: int, message: str, *args: object) -> None:
+    logger.warning("notion poll: " + message, *args, extra={"user_id": user_id, "action": "notion"})

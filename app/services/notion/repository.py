@@ -1,6 +1,6 @@
-"""The queue of outgoing changes and what it needs to know, limited to one user.
+"""The queue of outgoing changes and what the sync needs to know, limited to one user.
 
-`due_entities` alone looks across users: it is where the worker starts.
+`due_entities` and `connected_users` alone look across users: the worker starts there.
 """
 
 from collections.abc import Iterable, Sequence
@@ -16,6 +16,20 @@ from app.services.clock import Clock
 ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Project}
 # `operation` of a row that stands for no edit: the links of the task are to be written anew.
 RELINK = "relink"
+
+
+async def connected_users(session: AsyncSession) -> list[int]:
+    """Users whose Notion is connected."""
+    result = await session.scalars(
+        select(UserSettings.user_id)
+        .where(
+            UserSettings.notion_enabled,
+            UserSettings.notion_tasks_db_id.is_not(None),
+            UserSettings.notion_projects_db_id.is_not(None),
+        )
+        .order_by(UserSettings.user_id)
+    )
+    return list(result)
 
 
 async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, str, int]]:
@@ -126,6 +140,13 @@ class OutboxRepository:
             )
         )
         return {page for page in result if page is not None}
+
+    async def record_of_page(self, entity_type: str, page_id: str) -> int | None:
+        """ID of the user's record this page belongs to."""
+        model = ENTITIES[entity_type]
+        return await self._session.scalar(
+            select(model.id).where(model.user_id == self._user_id, model.notion_page_id == page_id)
+        )
 
     async def set_page(self, entity_type: str, entity_id: int, page_id: str) -> None:
         """Remember the page of a record; `updated_at` stays, it is no user edit."""

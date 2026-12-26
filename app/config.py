@@ -95,6 +95,13 @@ NOTION_RETRY_REFUSED_MAX_S = 24 * 60 * 60
 NOTION_FIND_AFTER_S = 60
 # How often the queue is looked at.
 NOTION_QUEUE_IDLE_S = 5
+# A due date without a time is the end of that day.
+END_OF_DAY = time(23, 59, 59)
+
+# How often Notion is asked for edits (F-51), and how far before the last sync the question
+# reaches back: Notion cuts the time of an edit to the minute, and its clock may differ.
+NOTION_POLL_INTERVAL_S = 150
+NOTION_POLL_OVERLAP_S = 120
 # Notion refuses a larger request.
 NOTION_REQUEST_MAX_BYTES = 500_000
 
