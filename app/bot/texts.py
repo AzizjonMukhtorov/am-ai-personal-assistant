@@ -164,6 +164,9 @@ SETTINGS_ZONE = "🕒 Часовой пояс: {zone}"
 SETTINGS_LANGUAGE = "Язык хранения задач: русский"
 SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
 SETTINGS_NOTION_ON = "Notion: подключён"
+SETTINGS_NOTION_PAUSED = (
+    "Notion: подключён, но синхронизация приостановлена из-за изменённых полей:"
+)
 SETTINGS_NOTION_NOT_YET = "Notion: не подключён"
 SETTINGS_NOTION_OFF = "Notion: выключен (не настроен в .env)"
 BUTTON_NOTION_CONNECT = "Подключить Notion"
@@ -229,6 +232,11 @@ NOTION_PAUSED_HINT = (
     "Верните названия и типы полей — дальше продолжу сам, нажимать ничего не нужно. "
     "Бот работает как обычно: мои изменения уйдут в Notion после этого, а ваши правки "
     "в Notion я тогда заберу."
+)
+NOTION_CHECKED_PAUSED = "Обе базы Notion на месте, но синхронизация приостановлена: изменены поля."
+NOTION_PAUSED_CHECK_HINT = (
+    "Верните названия и типы полей — дальше продолжу сам в течение нескольких минут, "
+    "и остановка здесь пропадёт."
 )
 # Keys are Notion's names of types; another one is shown as it is.
 NOTION_FIELD_TYPES = {

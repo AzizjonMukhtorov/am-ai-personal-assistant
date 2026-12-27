@@ -195,7 +195,12 @@ async def _note(
 
 async def is_paused(uow: UnitOfWork) -> bool:
     """By the last check, and only for the databases recorded now."""
-    return bool(_problems(await _row(uow), _databases(await uow.settings.row())))
+    return bool(await broken_fields(uow))
+
+
+async def broken_fields(uow: UnitOfWork) -> list[NotionField]:
+    """What pauses the sync by the last check; empty if it goes on."""
+    return list(_problems(await _row(uow), _databases(await uow.settings.row())).values())
 
 
 async def break_to_tell(uow: UnitOfWork) -> NotionSchemaBreak | None:

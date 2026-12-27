@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict
 from app.config import EVENING_EARLIEST
 from app.services.dates import user_timezone
 from app.services.errors import InvalidInput, NightEveningTime
+from app.services.notion.schema import broken_fields
 from app.services.results import MessageSchedule, Result, SettingsView
 from app.services.tasks.zone_change import keep_local_dates
 from app.services.uow import UnitOfWork
@@ -84,4 +85,5 @@ async def settings_view(uow: UnitOfWork) -> SettingsView:
         timezone=row.timezone,
         storage_language=row.storage_language,
         notion_connected=row.notion_enabled,
+        notion_broken=await broken_fields(uow) if row.notion_enabled else [],
     )

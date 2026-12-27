@@ -20,6 +20,7 @@ from app.services.results import (
     MessageSchedule,
     MonthlyReport,
     NotionDeletion,
+    NotionField,
     NotionRefusal,
     NotionSchemaBreak,
     PeriodReport,
@@ -345,6 +346,9 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
     lines.append(texts.SETTINGS_LANGUAGE)
     if notion_configured is False:
         lines.append(texts.SETTINGS_NOTION_OFF)
+    elif notion_configured and view.notion_broken:
+        lines.append(texts.SETTINGS_NOTION_PAUSED)
+        lines += [escape(_broken_field(each)) for each in view.notion_broken]
     elif notion_configured:
         connected = view.notion_connected
         lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
@@ -366,31 +370,39 @@ def render_deletion(question: NotionDeletion) -> str:
 
 def render_schema_break(found: NotionSchemaBreak) -> str:
     """Which fields stop the sync with Notion, as plain text."""
+    return _paused(texts.NOTION_PAUSED, found.fields, texts.NOTION_PAUSED_HINT)
+
+
+def render_paused_check(fields: Sequence[NotionField]) -> str:
+    """The answer to a check of Notion while the sync is paused, as plain text."""
+    return _paused(texts.NOTION_CHECKED_PAUSED, fields, texts.NOTION_PAUSED_CHECK_HINT)
+
+
+def _paused(head: str, fields: Sequence[NotionField], hint: str) -> str:
+    return "\n".join([head, *map(_broken_field, fields), f"\n{hint}"])
+
+
+def _broken_field(each: NotionField) -> str:
+    """One field as plain text."""
     types = texts.NOTION_FIELD_TYPES
-    lines = [texts.NOTION_PAUSED]
-    for each in found.fields:
-        if each.problem == "type":
-            line = texts.NOTION_FIELD_TYPE
-        elif each.problem == "target":
-            line = texts.NOTION_FIELD_TARGET
-        elif each.problem == "other":
-            line = texts.NOTION_FIELD_OTHER
-        elif each.renamed:
-            line = texts.NOTION_FIELD_RENAMED
-        else:
-            line = texts.NOTION_FIELD_MISSING
-        lines.append(
-            line.format(
-                base=each.base,
-                field=each.field,
-                renamed=shortened(each.renamed or "", LIST_TITLE_MAX),
-                was=each.was,
-                found=types.get(each.found or "", each.found),
-                expected=types.get(each.expected, each.expected),
-            )
-        )
-    lines.append(f"\n{texts.NOTION_PAUSED_HINT}")
-    return "\n".join(lines)
+    if each.problem == "type":
+        line = texts.NOTION_FIELD_TYPE
+    elif each.problem == "target":
+        line = texts.NOTION_FIELD_TARGET
+    elif each.problem == "other":
+        line = texts.NOTION_FIELD_OTHER
+    elif each.renamed:
+        line = texts.NOTION_FIELD_RENAMED
+    else:
+        line = texts.NOTION_FIELD_MISSING
+    return line.format(
+        base=each.base,
+        field=each.field,
+        renamed=shortened(each.renamed or "", LIST_TITLE_MAX),
+        was=each.was,
+        found=types.get(each.found or "", each.found),
+        expected=types.get(each.expected, each.expected),
+    )
 
 
 def render_refusals(refusals: Sequence[NotionRefusal]) -> str:

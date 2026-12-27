@@ -6,6 +6,7 @@ The buttons keep their state in the callback data:
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import time
 from typing import Any
 from uuid import UUID
@@ -26,7 +27,7 @@ from app.bot.keyboards import (
     settings_times_keyboard,
     settings_zones_keyboard,
 )
-from app.bot.render import render_settings
+from app.bot.render import render_paused_check, render_settings
 from app.bot.schedule import Reschedule, apply_schedule
 from app.db.models import User
 from app.notion.connect import NotionSetup
@@ -37,7 +38,7 @@ from app.services.notion.service import (
     open_question,
     recreate_notion,
 )
-from app.services.results import NotionConnection, NotionProblem, SettingsView
+from app.services.results import NotionConnection, NotionField, NotionProblem, SettingsView
 from app.services.settings.service import UpdateSettingsData, settings_view, update_settings
 from app.services.uow import UnitOfWork
 
@@ -133,7 +134,7 @@ async def _connect(
         outcome = await connect_notion(uow, notion)
         view = await settings_view(uow)
         await uow.commit()
-    await send_to_chat(callback, _connection_text(outcome, was_connected))
+    await send_to_chat(callback, _connection_text(outcome, was_connected, view.notion_broken))
     await redraw(
         callback,
         _main_keyboard(view, user, notion),
@@ -159,10 +160,11 @@ async def _offer_new_bases(
     await answer_button(callback, texts.NOTION_CONNECTING)
     async with UnitOfWork(session_factory, user.id) as uow:
         outcome = await connect_notion(uow, notion)
+        broken = (await settings_view(uow)).notion_broken
         pending_id = await offer_recreation(uow) if outcome.gone else None
         await uow.commit()
     if pending_id is None:
-        await send_to_chat(callback, _connection_text(outcome, was_connected=True))
+        await send_to_chat(callback, _connection_text(outcome, True, broken))
         return
     question = texts.NOTION_RECREATE_QUESTION.format(bases=_names(outcome.gone))
     await send_to_chat(callback, question, recreate_keyboard(pending_id))
@@ -219,11 +221,15 @@ def _names(bases: list[str]) -> str:
     return ", ".join(f"«{title}»" for title in bases)
 
 
-def _connection_text(outcome: NotionConnection, was_connected: bool) -> str:
+def _connection_text(
+    outcome: NotionConnection, was_connected: bool, broken: Sequence[NotionField] = ()
+) -> str:
     if outcome.problem is NotionProblem.BASE_MISSING and outcome.gone:
         return texts.NOTION_GONE.format(bases=_names(outcome.gone))
     if outcome.problem is not None:
         return texts.NOTION_PROBLEMS[outcome.problem].format(base=outcome.base)
+    if broken:
+        return render_paused_check(broken)
     if outcome.created:
         done = texts.NOTION_CREATED.format(bases=_names(outcome.created))
     elif was_connected:

@@ -108,6 +108,8 @@ class SettingsView(BaseModel):
     timezone: str
     storage_language: str
     notion_connected: bool = False
+    # Why the sync with Notion is paused, by the last look at its databases (F-53).
+    notion_broken: list[NotionField] = []
 
 
 class TaskBrief(BaseModel):
