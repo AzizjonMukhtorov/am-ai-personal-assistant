@@ -31,6 +31,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import (
     NOTION_CLOCK_SKEW_S,
     NOTION_FIND_AFTER_S,
+    NOTION_PAGE_AWAY_S,
     NOTION_POLL_INTERVAL_S,
     NOTION_QUEUE_IDLE_S,
     NOTION_RETRY_FIRST_S,
@@ -71,6 +72,7 @@ SOURCE_FIELDS: dict[str, dict[str, dict[str, Any]]] = {
 }
 CLOCK_SKEW = timedelta(seconds=NOTION_CLOCK_SKEW_S)
 FIND_AFTER = timedelta(seconds=NOTION_FIND_AFTER_S)
+PAGE_AWAY = timedelta(seconds=NOTION_PAGE_AWAY_S)
 
 # Tells the user of refusals; raises if they were not told.
 Tell = Callable[[int, list[NotionRefusal]], Awaitable[None]]
@@ -475,15 +477,22 @@ class NotionSync:
                 return None
             if database_id is None:
                 return None
+            logged = await uow.outbox.logged(entity_type, entity_id)
+            fields = {row.id: queued.unsent(row, rows, logged, self._left) for row in rows}
             creating = entity.notion_page_id is None
             if creating:
                 tried = rows if _may_create(rows, now) else []
             else:
-                tried = [row for row in rows if row.next_attempt_at <= now]
+                # While the page is in the trash, a value to be written again waits.
+                away = _archived(entity) or any(queued.TRASH in each for each in fields.values())
+                tried = [
+                    row
+                    for row in rows
+                    if row.next_attempt_at <= now and not (away and queued.refilled(row))
+                ]
             if rows and not tried:
                 raise _NotDue
             ids = {row.id for row in tried}
-            logged = await uow.outbox.logged(entity_type, entity_id)
             title = "title" if entity_type == "task" else "name"
             deletion = queued.deletion(logged)
             job = _Job(
@@ -498,7 +507,7 @@ class NotionSync:
                     _Row(
                         id=row.id,
                         attempts=row.attempts + 1,
-                        fields=queued.unsent(row, rows, logged, self._left),
+                        fields=fields[row.id],
                         tried=row.id in ids,
                         queued_at=row.created_at,
                         note=Note.read(row.last_error),
@@ -540,7 +549,7 @@ class NotionSync:
             return False
         now = _minute(self._clock.now())
         return any(
-            row.tried and not row.note.refused and (row.refill or _minute(row.queued_at) < now)
+            row.tried and (row.refill or (not row.note.refused and _minute(row.queued_at) < now))
             for row in job.rows
         )
 
@@ -583,13 +592,18 @@ class NotionSync:
     async def _settle(self, job: _Job) -> None:
         """Take the later edits of the page and read the record again."""
         assert job.page_id is not None
-        deleted = await self._reader.settle(
+        settled = await self._reader.settle(
             job.user_id, job.entity_type, job.entity_id, job.database_id, job.page_id
         )
-        if deleted:  # the queued changes are gone with the task
+        if settled.deleted:  # the queued changes are gone with the task
             job.accepted = set().union(*(row.fields for row in job.rows))
             job.rows = []
             return
+        if not settled.read:
+            await self._put_off_refills(job)
+        for row in job.rows:
+            if row.refill:  # filled by the owner, though not in a way the bot understands
+                row.fields = row.fields - set(settled.unknown)
         async with self._uow(job.user_id) as uow:
             entity: Task | Project | None = (
                 await uow.tasks.get(job.entity_id)
@@ -602,6 +616,20 @@ class NotionSync:
             if job.entity_type == "task":
                 job.project_ids = await uow.tasks.project_ids(job.entity_id)
             await uow.commit()  # nothing to store: a rollback would expire the record
+
+    async def _put_off_refills(self, job: _Job) -> None:
+        """The page is in the trash or not found: that is no refusal of a value.
+
+        The owner has changed nothing in the bot. The values are written when the page is back.
+        """
+        refills = [row for row in job.rows if row.tried and row.refill]
+        for row in refills:
+            row.tried = False
+        async with self._uow(job.user_id) as uow:
+            await uow.outbox.take_back_attempt(
+                [row.id for row in refills], next_attempt_at=self._clock.now() + PAGE_AWAY
+            )
+            await uow.commit()
 
     async def _store(self, job: _Job, error: Exception | None = None) -> None:
         """Remember the page, drop the changes that are done and put the others off."""
@@ -653,6 +681,10 @@ class NotionSync:
                     now + wait + (FIND_AFTER if lost else timedelta()),
                     error=row.note.write(),
                 )
+            if paused:
+                # Notion has carried out nothing of it, so no answer was lost.
+                tried = [row.id for row in job.rows if row.tried and row.id not in done]
+                await uow.outbox.take_back_attempt(tried)
             await uow.outbox.delete(done)
             await uow.commit()
 

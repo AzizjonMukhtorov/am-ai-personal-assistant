@@ -53,10 +53,11 @@ class NotionField(BaseModel):
 
     base: str  # the title of the database
     field: str
-    problem: str  # "missing", "type" or "target"
+    problem: str  # "missing", "type", "target" or "other"
     expected: str  # Notion's name of the type
     found: str | None = None
     renamed: str | None = None
+    was: str | None = None  # the field of the bot that has taken this name
 
 
 class NotionSchemaBreak(BaseModel):

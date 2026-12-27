@@ -14,6 +14,7 @@ from app.notion.connect import Schema
 MISSING = "missing"
 TYPE = "type"
 TARGET = "target"  # a relation that leads to another database
+OTHER = "other"  # another field of the bot has taken the name
 
 # Field -> its ID in Notion and, of a relation, the data source it leads to.
 Marks = dict[str, list[str | None]]
@@ -22,19 +23,24 @@ Marks = dict[str, list[str | None]]
 @dataclass(frozen=True)
 class Mismatch:
     field: str
-    problem: str  # MISSING, TYPE or TARGET
+    problem: str  # MISSING, TYPE, TARGET or OTHER
     expected: str  # the type
     found: str | None = None  # the type, if there is a field of this name
     renamed: str | None = None  # the name the missing field goes by now
+    was: str | None = None  # the field of the bot that goes by this name now
 
 
 def compare(
-    source: Mapping[str, Any], expected: Schema, known: Mapping[str, Sequence[str | None]]
+    source: Mapping[str, Any],
+    expected: Schema,
+    known: Mapping[str, Sequence[str | None]],
+    ids: Mapping[str, str],
 ) -> tuple[list[Mismatch], Marks]:
     """What is wrong with the data source, and the marks of the fields that are right.
 
     `known` are the marks seen before: a missing field is recognised by its ID under
-    another name.
+    another name. `ids` are the fields every ID was ever seen right at: under the name of
+    another one such a field holds the values of the first.
     """
     properties = source["properties"]
     names = {prop.get("id"): name for name, prop in properties.items() if prop.get("id")}
@@ -52,6 +58,10 @@ def compare(
             continue
         if prop["type"] != kind:
             wrong.append(Mismatch(name, TYPE, kind, found=prop["type"]))
+            continue
+        was = ids.get(prop.get("id"), name)
+        if was != name:
+            wrong.append(Mismatch(name, OTHER, kind, found=kind, was=was))
             continue
         target = None
         if kind == "relation":

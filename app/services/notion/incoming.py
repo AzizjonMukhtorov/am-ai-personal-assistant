@@ -103,9 +103,12 @@ async def archive_from_page(uow: UnitOfWork, task: Task, left: Mapping[int, set[
     """The owner moved the page of the task to the trash of Notion: the task is archived.
 
     Nothing is queued for it, and what was queued is dropped: the page takes no changes. What
-    was still to be sent is noted at the logged deletion, for the return.
+    was still to be sent is noted at the logged deletion, for the return. Values that are only
+    to be written again (F-53) wait for it in the queue.
     """
-    rows = await uow.outbox.rows("task", task.id)
+    queue = await uow.outbox.rows("task", task.id)
+    rows = [row for row in queue if queued.refilled(row) is None]
+    await uow.outbox.try_afresh([row.id for row in queue if row not in rows])
     logged = await uow.outbox.logged("task", task.id) if rows else []
     names = {name for row in rows for name in queued.unsent(row, rows, logged, left)}
     unsent = {

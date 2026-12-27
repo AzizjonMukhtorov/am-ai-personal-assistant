@@ -373,6 +373,8 @@ def render_schema_break(found: NotionSchemaBreak) -> str:
             line = texts.NOTION_FIELD_TYPE
         elif each.problem == "target":
             line = texts.NOTION_FIELD_TARGET
+        elif each.problem == "other":
+            line = texts.NOTION_FIELD_OTHER
         elif each.renamed:
             line = texts.NOTION_FIELD_RENAMED
         else:
@@ -382,6 +384,7 @@ def render_schema_break(found: NotionSchemaBreak) -> str:
                 base=each.base,
                 field=each.field,
                 renamed=shortened(each.renamed or "", LIST_TITLE_MAX),
+                was=each.was,
                 found=types.get(each.found or "", each.found),
                 expected=types.get(each.expected, each.expected),
             )

@@ -10,10 +10,11 @@ the owner moved to the trash is archived.
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from functools import partial
+from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -66,6 +67,17 @@ class _Outcome:
 
     changed: bool = False  # the record; before applying: whether the page differs from it
     refused: list[str] = field(default_factory=list)  # properties the service did not take
+    unknown: list[str] = field(default_factory=list)  # properties with values not understood
+    compared: bool = True  # False if the page could not be read
+
+
+@dataclass
+class Settled:
+    """What the page was found to be before a change is sent to it."""
+
+    deleted: bool = False  # the owner moved it to the trash and the task is archived now
+    read: bool = False  # the page can be written, and what the owner did to it is taken
+    unknown: list[str] = field(default_factory=list)  # properties with values not understood
 
 
 @dataclass
@@ -123,6 +135,8 @@ class NotionReader:
                 changed += count
                 if entity_type == "task":
                     changed += await self._follow_trash(user_id, database_id, source)
+            except SchemaBroken:
+                return changed  # changed since the look above
             except NotionError as error:
                 if error.status != 404:
                     raise
@@ -160,6 +174,8 @@ class NotionReader:
                 continue  # seen by `_follow_trash`
             try:
                 await self._take(user_id, entity_type, database_id, page, changed, refused)
+            except SchemaBroken:
+                raise
             except _Unreadable as error:
                 _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
                 complete = False
@@ -230,7 +246,7 @@ class NotionReader:
         if fresh.get("in_trash"):
             return
         gone = await self._gone_projects(user_id, entity_type, entity_id, fresh)
-        outcome = await self._compare(*record, fresh, apply=True, gone=gone)
+        outcome = await self._apply(*record, fresh, gone)
         if outcome.changed:
             changed.add(entity_id)
         if outcome.refused:
@@ -238,40 +254,38 @@ class NotionReader:
 
     async def settle(
         self, user_id: int, entity_type: str, entity_id: int, database_id: str, page_id: str
-    ) -> bool:
+    ) -> Settled:
         """Before an old change is sent: take what the owner did to the page since.
 
-        True if the owner moved it to the trash and the task is archived now. A page that
-        cannot be read is left to the sending, which says why.
+        A page that cannot be read is left to the sending, which says why.
         """
         try:
             page = await pages.read_page(self._client, page_id)
         except NotionError as error:
             if error.status not in (400, 404):
                 raise
-            return False
+            return Settled()
         if page.get("in_trash"):
-            return entity_type == "task" and await self._deleted_with_others(
-                user_id, database_id, entity_id, page_id
+            return Settled(
+                deleted=entity_type == "task"
+                and await self._deleted_with_others(user_id, database_id, entity_id, page_id)
             )
         try:
             gone = await self._gone_projects(user_id, entity_type, entity_id, page)
-            outcome = await self._compare(
-                user_id, entity_type, entity_id, database_id, page, apply=True, gone=gone
-            )
+            outcome = await self._apply(user_id, entity_type, entity_id, database_id, page, gone)
         except _Unreadable as error:
             _warn(user_id, "a %s page lacks a property: %s", entity_type, error)
             # Nothing may be sent over edits that cannot be read.
             if await self._check(user_id, entity_type):
                 raise SchemaBroken from None
-            return False
+            return Settled()
         except (KeyError, TypeError, ValueError) as error:  # a page of an unexpected shape
             _warn(user_id, "%s %s not read: %s", entity_type, entity_id, type(error).__name__)
-            return False
+            return Settled()
         if outcome.refused:
             names = ", ".join(outcome.refused)
             _warn(user_id, "%s %s: not applied: %s", entity_type, entity_id, names)
-        return False
+        return Settled(read=outcome.compared, unknown=outcome.unknown)
 
     async def _follow_trash(self, user_id: int, database_id: str, source: str) -> int:
         """Archive the tasks whose pages the owner moved to the trash and bring back those
@@ -522,6 +536,28 @@ class NotionReader:
             project_pages=await uow.outbox.project_pages(),
         )
 
+    async def _apply(
+        self,
+        user_id: int,
+        entity_type: str,
+        entity_id: int,
+        database_id: str,
+        page: pages.Page,
+        gone: set[int],
+    ) -> _Outcome:
+        """Apply what the page read just now changes.
+
+        First the fields are looked at once more: if one was made anew or took the name of
+        another since the last look, the page does not show what the owner wants of the record.
+        """
+        record = (user_id, entity_type, entity_id, database_id)
+        outcome = await self._compare(*record, page, apply=False, gone=gone)
+        if not outcome.changed:
+            return outcome
+        if await self._check(user_id, entity_type):
+            raise SchemaBroken
+        return await self._compare(*record, page, apply=True, gone=gone)
+
     async def _compare(
         self,
         user_id: int,
@@ -551,15 +587,15 @@ class NotionReader:
             except mapping.MappingError as error:
                 name = str(error).split(":")[0]
                 _warn(user_id, "%s %s not read: %s", entity_type, entity_id, name)
-                return _Outcome()
+                return _Outcome(compared=False)
             if skipped and (apply or not changes):  # not twice for one page
                 names = ", ".join(skipped)
                 _warn(user_id, "%s %s: not read: %s", entity_type, entity_id, names)
             if not apply or not changes:
-                return _Outcome(changed=bool(changes))
+                return _Outcome(changed=bool(changes), unknown=skipped)
             applied, refused = await apply_changes(uow, entity_type, entity_id, changes)
             await uow.commit()
-        return _Outcome(applied, refused)
+        return _Outcome(applied, refused, skipped)
 
     async def _differences(
         self, uow: UnitOfWork, entity: Task | Project, page: pages.Page, gone: set[int]
@@ -578,9 +614,11 @@ class NotionReader:
             known = mapping.TaskFields.of(entity, project_ids)
             read, skipped = readable(page, partial(mapping.parse_task_page, refs=refs, known=known))
             changes = task_changes(entity, project_ids, linkable, read.fields)
+            links = read.fields.project_ids
         else:
             fields, skipped = readable(page, partial(mapping.parse_project_page, refs=refs))
             changes = project_changes(entity, fields)
+            links = ()
         for name in skipped:
             changes.pop(name, None)
         rows = await uow.outbox.rows(entity_type, entity.id)
@@ -591,9 +629,11 @@ class NotionReader:
         for name in {name for row in rows for name in queued.unsent(row, rows, logged, self._left)}:
             if name not in changes:
                 continue
-            if name in refilling and not queued.behind(name, rows, logged, self._left):
-                # A field that may have been made anew: only what is written in it counts.
-                taken = _filled(page, name)
+            # A field that may have been made anew: only what is written in it counts.
+            if name in refilling and _empty(name, changes[name], links):
+                taken = False
+            elif name in refilling and not queued.behind(name, rows, logged, self._left):
+                taken = True
             else:
                 taken = owner_wins(
                     name, changes[name], edited_at, rows, logged, self._left, linkable
@@ -603,9 +643,11 @@ class NotionReader:
         return changes, skipped
 
 
-def _filled(page: pages.Page, name: str) -> bool:
-    prop = page["properties"][name]
-    return bool(prop.get(prop["type"]))
+def _empty(name: str, values: Mapping[str, Any], links: Collection[int]) -> bool:
+    """Whether the page says nothing in this property; `links` are the known ones it shows."""
+    if name == mapping.PROJECTS:
+        return not links
+    return next(iter(values.values())) in (None, [])  # the first column says it all
 
 
 def _check_properties(entity_type: str, page: pages.Page) -> None:

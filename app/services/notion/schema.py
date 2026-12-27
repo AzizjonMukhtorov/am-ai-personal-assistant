@@ -2,8 +2,9 @@
 
 What the last check found is kept in a row of `pending_actions`, one for a user: it lives
 across restarts, so the owner is told once. Its arguments hold, by database ID, the marks
-of the fields that were right (`fields`), what is wrong now (`problems`) and the fields
-that had another type or target (`retyped`); and what the owner was told of (`told`).
+of the fields that were right (`fields`), the field each ID was seen at (`ids`), what is
+wrong now (`problems`) and the fields that had another type or target (`retyped`); and what
+of the problems the owner was told of (`told`).
 
 A field that was made anew, or had another type, may be empty on every page. Its values are
 queued to be written again, and until they are, its emptiness is no edit of the owner.
@@ -88,8 +89,8 @@ async def check_schema(
     for entity_type, source in sources.items():
         database_id = databases[entity_type]
         expected = _expected(entity_type, projects_source)
-        prior = known.get(database_id, {}).get("fields", {})
-        wrong, marks = schema.compare(source, expected, prior)
+        prior = known.get(database_id, {})
+        wrong, marks = schema.compare(source, expected, prior.get("fields", {}), _ids(prior))
         if projects_source == UNKNOWN:
             wrong = [each for each in wrong if each.problem != schema.TARGET]
         if wrong:
@@ -123,36 +124,54 @@ async def _note(
     known = _bases(row)
     was_paused = bool(_problems(row, databases))
     bases: dict[str, Any] = {}
+    unseen: list[str] = []
     paused = False
     for entity_type, database_id in databases.items():
         prior = known.get(database_id, {})
         fields = dict(prior.get("fields", {}))
+        ids = _ids(prior)
         retyped = set(prior.get("retyped", []))
+        # A field never seen right: nothing says that it kept its values.
+        retyped |= {each["field"] for each in prior.get("problems", [])} - set(fields)
         if database_id not in looked_at:
-            bases[database_id] = _entry(entity_type, fields, prior.get("problems", []), retyped)
+            problems = prior.get("problems", [])
+            bases[database_id] = _entry(entity_type, fields, ids, problems, retyped)
             paused = paused or bool(prior.get("problems"))
             continue
         if database_id not in found:  # not there: nothing is known to be wrong
-            bases[database_id] = _entry(entity_type, fields, [], retyped)
+            bases[database_id] = _entry(entity_type, fields, ids, [], retyped)
+            unseen.append(database_id)
             continue
         wrong, marks = found[database_id]
-        before = {each["field"] for each in prior.get("problems", [])}
         emptied = sorted(
             name
             for name, mark in marks.items()
-            if name in retyped or _made_anew(fields.get(name), mark, name in before)
+            if name in retyped or _made_anew(fields.get(name), mark)
         )
         if emptied:
             await uow.outbox.refill(entity_type, emptied)
             _log(user_id, "%s: written again: %s", entity_type, ", ".join(emptied))
-        retyped |= {each.field for each in wrong if each.problem != schema.MISSING}
+        retyped |= {each.field for each in wrong if each.problem in (schema.TYPE, schema.TARGET)}
+        ids |= {mark[0]: name for name, mark in marks.items() if mark[0]}
         problems = [asdict(each) for each in wrong]
-        bases[database_id] = _entry(entity_type, fields | marks, problems, retyped - set(marks))
+        bases[database_id] = _entry(
+            entity_type, fields | marks, ids, problems, retyped - set(marks)
+        )
         if wrong:
             paused = True
             if not was_paused:
                 _log(user_id, "paused, %s: %s", entity_type, ", ".join(e.field for e in wrong))
-    told = list(row.arguments["told"]) if row is not None and paused else []
+    # What is right again is told anew if it breaks once more.
+    current = {
+        _problem_key(database_id, each)
+        for database_id, base in bases.items()
+        for each in base["problems"]
+    }
+    told = [
+        key
+        for key in (row.arguments["told"] if row is not None else [])
+        if key in current or key.split("|")[0] in unseen
+    ]
     arguments = {"bases": bases, "told": told}
     now = uow.clock.now()
     if row is None:
@@ -208,29 +227,43 @@ def _problems(row: PendingAction | None, databases: dict[str, str]) -> dict[str,
     """By a key that tells one problem from another."""
     bases = _bases(row)
     return {
-        f"{database_id}|{each['field']}|{each['problem']}": NotionField(
-            base=TITLES[entity_type], **each
-        )
+        _problem_key(database_id, each): NotionField(base=TITLES[entity_type], **each)
         for entity_type, database_id in databases.items()
         for each in bases.get(database_id, {}).get("problems", [])
     }
 
 
+def _problem_key(database_id: str, problem: Mapping[str, Any]) -> str:
+    return f"{database_id}|{problem['field']}|{problem['problem']}"
+
+
+def _ids(base: Mapping[str, Any]) -> dict[str, str]:
+    """ID of a field -> the field it was seen right at; an earlier version kept no `ids`."""
+    marks: schema.Marks = base.get("fields", {})
+    ids: dict[str, str] = base.get("ids", {})
+    return {mark[0]: name for name, mark in marks.items() if mark[0]} | ids
+
+
 def _entry(
-    entity_type: str, fields: schema.Marks, problems: list[dict[str, Any]], retyped: set[str]
+    entity_type: str,
+    fields: schema.Marks,
+    ids: dict[str, str],
+    problems: list[dict[str, Any]],
+    retyped: set[str],
 ) -> dict[str, Any]:
     return {
         "entity": entity_type,
         "fields": fields,
+        "ids": ids,
         "problems": problems,
         "retyped": sorted(retyped),
     }
 
 
-def _made_anew(before: list[str | None] | None, mark: list[str | None], was_wrong: bool) -> bool:
+def _made_anew(before: list[str | None] | None, mark: list[str | None]) -> bool:
     """Whether the field that is right now is another one than it was."""
     if before is None:
-        return was_wrong  # never seen right: nothing says that it kept its values
+        return False  # seen for the first time
     # A relation that leads elsewhere was moved there by the bot, with new databases.
     return before[0] != mark[0] and before[1] == mark[1]
 

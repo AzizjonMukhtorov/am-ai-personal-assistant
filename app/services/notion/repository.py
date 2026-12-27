@@ -43,8 +43,19 @@ async def connected_users(session: AsyncSession) -> list[int]:
 async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, str, int]]:
     """User, type and ID of every record that has a due change, the longest due first.
 
-    Only of users whose Notion is connected.
+    Only of users whose Notion is connected. The value of a deleted task that is to be
+    written again waits for the task to return.
     """
+    waits = (
+        select(Task.id)
+        .where(
+            NotionOutbox.entity_type == "task",
+            NotionOutbox.operation.startswith(REFILL),
+            Task.id == NotionOutbox.entity_id,
+            Task.archived_at.is_not(None),
+        )
+        .exists()
+    )
     since = func.min(NotionOutbox.next_attempt_at)
     rows = await session.execute(
         select(NotionOutbox.user_id, NotionOutbox.entity_type, NotionOutbox.entity_id)
@@ -55,6 +66,7 @@ async def due_entities(session: AsyncSession, now: datetime) -> list[tuple[int, 
             UserSettings.notion_projects_db_id.is_not(None),
             NotionOutbox.entity_type.in_(ENTITIES),
             NotionOutbox.next_attempt_at <= now,
+            ~waits,
         )
         .group_by(NotionOutbox.user_id, NotionOutbox.entity_type, NotionOutbox.entity_id)
         .order_by(since, func.min(NotionOutbox.id))
@@ -109,6 +121,20 @@ class OutboxRepository:
             update(NotionOutbox)
             .where(NotionOutbox.user_id == self._user_id, NotionOutbox.id == row_id)
             .values(next_attempt_at=next_attempt_at, last_error=error)
+        )
+
+    async def take_back_attempt(
+        self, ids: Sequence[int], *, next_attempt_at: datetime | None = None
+    ) -> None:
+        """Nothing was sent after all: the attempt `note_attempt` counted does not count."""
+        values: dict[str, Any] = {"attempts": func.greatest(NotionOutbox.attempts - 1, 0)}
+        if next_attempt_at is not None:
+            values["next_attempt_at"] = next_attempt_at
+        await self._session.execute(
+            update(NotionOutbox)
+            .where(NotionOutbox.user_id == self._user_id, NotionOutbox.id.in_(ids))
+            .values(values)
+            .execution_options(synchronize_session=False)
         )
 
     async def try_afresh(self, ids: Sequence[int]) -> None:
@@ -259,16 +285,25 @@ class OutboxRepository:
         self._add("task", linked, RELINK)
 
     async def refill(self, entity_type: str, names: Sequence[str]) -> None:
-        """Queue the values of these properties of every record that has a page."""
+        """Queue the values of these properties of every record that has a page.
+
+        Of a deleted task too: its page is as empty when the task returns.
+        """
         model = ENTITIES[entity_type]
-        needed = (
-            select(model.id)
-            .where(model.user_id == self._user_id, model.notion_page_id.is_not(None))
-            .order_by(model.id)
+        ids = list(
+            await self._session.scalars(
+                select(model.id)
+                .where(model.user_id == self._user_id, model.notion_page_id.is_not(None))
+                .order_by(model.id)
+            )
         )
-        if model is Task:
-            needed = needed.where(Task.archived_at.is_(None))
-        ids = list(await self._session.scalars(needed))
+        await self._session.execute(  # those of the field that was there before
+            delete(NotionOutbox).where(
+                NotionOutbox.user_id == self._user_id,
+                NotionOutbox.entity_type == entity_type,
+                NotionOutbox.operation.in_([REFILL + name for name in names]),
+            )
+        )
         for name in names:
             self._add(entity_type, ids, REFILL + name)
         await self._session.flush()

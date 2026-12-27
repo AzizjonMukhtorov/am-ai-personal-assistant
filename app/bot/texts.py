@@ -224,6 +224,7 @@ NOTION_FIELD_MISSING = "• База «{base}», поле «{field}» — так
 NOTION_FIELD_RENAMED = "• База «{base}», поле «{field}» — переименовано в «{renamed}»"
 NOTION_FIELD_TYPE = "• База «{base}», поле «{field}» — тип «{found}», а нужен «{expected}»"
 NOTION_FIELD_TARGET = "• База «{base}», поле «{field}» — связь ведёт не в базу «Проекты»"
+NOTION_FIELD_OTHER = "• База «{base}», поле «{field}» — это бывшее «{was}»: названия перепутаны"
 NOTION_PAUSED_HINT = (
     "Верните названия и типы полей — дальше продолжу сам, нажимать ничего не нужно. "
     "Бот работает как обычно: мои изменения уйдут в Notion после этого, а ваши правки "

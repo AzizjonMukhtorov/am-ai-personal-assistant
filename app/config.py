@@ -98,6 +98,8 @@ NOTION_TELL_EVERY_S = 60 * 60
 NOTION_TELL_GATHER_S = 10 * 60
 # How long a page that may have been created is given to appear in the search of Notion.
 NOTION_FIND_AFTER_S = 60
+# How often a page in the trash is asked about, whose new field is still to be filled.
+NOTION_PAGE_AWAY_S = 60 * 60
 # How often the queue is looked at.
 NOTION_QUEUE_IDLE_S = 5
 # A due date without a time is the end of that day.
