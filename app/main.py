@@ -134,6 +134,7 @@ def build(settings: Settings) -> Components:
             tell=partial(tell_refusals, bot, session_factory),
             ask=partial(ask_deletion, bot, session_factory),
             warn=partial(warn_schema, bot, session_factory),
+            parent_page=settings.notion_parent_page_id,
         ),
     )
 

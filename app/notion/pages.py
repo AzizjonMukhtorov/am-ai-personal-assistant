@@ -1,5 +1,7 @@
 """Pages of the «Задачи» and «Проекты» databases: create, change, find, read.
 
+And the ordinary pages of the reports, one under another.
+
 Only requests; what to send and what to take is decided by `app/services/notion/`.
 """
 
@@ -36,6 +38,34 @@ async def update_page(client: NotionClient, page_id: str, properties: Mapping[st
     body = {"properties": properties}
     _check_size(body)
     await client.request("PATCH", f"/pages/{page_id}", body=body)
+
+
+async def create_child_page(
+    client: NotionClient, parent_id: str, title: str, children: list[dict[str, Any]]
+) -> str:
+    """A page under another page, with its content at once; its ID."""
+    body: dict[str, Any] = {
+        "parent": {"type": "page_id", "page_id": parent_id},
+        "properties": {"title": {"title": mapping.write_text("title", title)}},
+    }
+    if children:
+        body["children"] = children
+    _check_size(body)
+    page = await client.request("POST", "/pages", body=body)
+    return str(page["id"])
+
+
+async def child_page(client: NotionClient, parent_id: str, title: str) -> str | None:
+    """The first page of this title under the page; those in the trash are not listed."""
+    params = {"page_size": "100"}
+    while True:
+        answer = await client.request("GET", f"/blocks/{parent_id}/children", params=params)
+        for block in answer["results"]:
+            if block.get("type") == "child_page" and block["child_page"]["title"] == title:
+                return str(block["id"])
+        if not answer.get("has_more"):
+            return None
+        params["start_cursor"] = answer["next_cursor"]
 
 
 async def move_page(client: NotionClient, page_id: str, *, to_trash: bool) -> bool:

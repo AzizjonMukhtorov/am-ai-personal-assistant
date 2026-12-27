@@ -14,6 +14,9 @@ request, so that after a restart or a lost answer the page that may already exis
 looked for before one is created, and not before Notion had the time to show it.
 Logs and `last_error` carry no task text.
 
+F-54: the pages of the reports are made here too (`reports.py`). Their failures put off
+only the report: a page of a report never holds back the tasks.
+
 F-53: while the fields of a database are changed, nothing is sent or read (`schema.py`).
 """
 
@@ -41,10 +44,10 @@ from app.config import (
 from app.db.models import NotionOutbox, Project, Task, UserSettings
 from app.notion import mapping, pages
 from app.notion.client import NOT_PROCESSED, NotionClient, NotionError, Pacer, Sleep
-from app.notion.connect import data_source
+from app.notion.connect import data_source, page_id
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
-from app.services.notion import deletions, queued
+from app.services.notion import deletions, queued, reports
 from app.services.notion.poll import NotionReader
 from app.services.notion.queued import PROJECT_PROPERTIES, TASK_PROPERTIES
 from app.services.notion.refusals import Note, mark_told, refusals_to_tell
@@ -148,11 +151,14 @@ class NotionSync:
         tell: Tell | None = None,
         ask: Ask | None = None,
         warn: Warn | None = None,
+        parent_page: str | None = None,
     ) -> None:
         self._session_factory = session_factory
         self._tell = tell
         self._ask = ask
         self._warn = warn
+        # Where «Отчёты» is made; without it the reports wait.
+        self._parent_page = page_id(parent_page) if parent_page else None
         self._clock: Clock = clock or SystemClock()
         self._sleep = sleep
         self._client = client.paced(Pacer(clock=self._clock, sleep=sleep))
@@ -194,6 +200,12 @@ class NotionSync:
             except Exception as error:  # noqa: BLE001 - the text may quote a task
                 logger.error(
                     "notion queue failed: %s", type(error).__name__, extra={"action": "notion"}
+                )
+            try:
+                await self.send_reports()
+            except Exception as error:  # noqa: BLE001 - the text may quote a task
+                logger.error(
+                    "notion reports failed: %s", type(error).__name__, extra={"action": "notion"}
                 )
             await self.carry_out_deletions()
             now = self._clock.now()
@@ -244,6 +256,62 @@ class NotionSync:
                 self._outages = 0
                 sent += 1
         return sent
+
+    async def send_reports(self) -> int:
+        """Make the pages of the reports that are due; how many.
+
+        None while Notion does not serve or the sync is paused. A report that fails is put
+        off alone; only the wait Notion asks for holds the queue too.
+        """
+        parent = self._parent_page
+        if parent is None or (
+            self._paused_until is not None and self._clock.now() < self._paused_until
+        ):
+            return 0
+        async with self._session_factory() as session:
+            users = await connected_users(session)
+        made = 0
+        for user_id in users:
+            if await self._is_paused(user_id):
+                continue
+            try:
+                while await self._send_report(user_id, parent):
+                    made += 1
+            except Exception as error:  # noqa: BLE001 - the text may quote a task
+                logger.warning(
+                    "notion report not made: %s",
+                    _reason(error),
+                    extra={"user_id": user_id, "action": "notion"},
+                )
+                if _asked(error):
+                    self._paused_until = self._clock.now() + _asked(error)
+                    break
+        return made
+
+    async def _send_report(self, user_id: int, parent: str) -> bool:
+        """Make one page; False if no report is due. A failure puts it off and is raised."""
+        async with self._uow(user_id) as uow:
+            job = await reports.take(uow)
+            await uow.commit()
+        if job is None:
+            return False
+        try:
+            root = await reports.root_page(self._client, job.root_id, parent)
+            if root != job.root_id:
+                async with self._uow(user_id) as uow:
+                    await reports.record_root(uow, root)
+                    await uow.commit()
+            made = await reports.make_page(self._client, job, root)
+        except Exception as error:
+            longest = NOTION_RETRY_MAX_S if _outage(error) else NOTION_RETRY_REFUSED_MAX_S
+            async with self._uow(user_id) as uow:
+                await reports.put_off(uow, job, max(_delay(job.attempts, longest), _asked(error)))
+                await uow.commit()
+            raise
+        async with self._uow(user_id) as uow:
+            await reports.finish(uow, job, made)
+            await uow.commit()
+        return True
 
     async def poll(self) -> int:
         """Apply what was edited in Notion since the last time; how many records changed.

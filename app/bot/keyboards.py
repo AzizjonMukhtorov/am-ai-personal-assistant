@@ -14,9 +14,10 @@ from aiogram.types import (
 )
 
 from app.bot import texts
-from app.bot.render import MONTH_NAMES, PRIORITY_LABELS, WEEKDAYS_SHORT
+from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT
 from app.db.models import Category, Project, TaskPriority, TaskStatus
 from app.services.results import MessageSchedule, SettingsView, TaskBrief
+from app.text import MONTH_NAMES
 
 # Key in the callback data -> prefix of the setting fields.
 SETTINGS_FIELDS = {

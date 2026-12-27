@@ -29,7 +29,7 @@ from app.services.results import (
     TaskList,
     WeeklyReport,
 )
-from app.text import shortened
+from app.text import MONTH_NAMES, MONTHS, shortened
 
 WEEKDAYS = (
     "понедельник",
@@ -39,34 +39,6 @@ WEEKDAYS = (
     "пятница",
     "суббота",
     "воскресенье",
-)
-MONTHS = (
-    "января",
-    "февраля",
-    "марта",
-    "апреля",
-    "мая",
-    "июня",
-    "июля",
-    "августа",
-    "сентября",
-    "октября",
-    "ноября",
-    "декабря",
-)
-MONTH_NAMES = (
-    "Январь",
-    "Февраль",
-    "Март",
-    "Апрель",
-    "Май",
-    "Июнь",
-    "Июль",
-    "Август",
-    "Сентябрь",
-    "Октябрь",
-    "Ноябрь",
-    "Декабрь",
 )
 PRIORITY_LABELS = {
     TaskPriority.HIGH: "высокий",

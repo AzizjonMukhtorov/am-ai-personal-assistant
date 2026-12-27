@@ -169,8 +169,8 @@ def task_properties(task: TaskFields, refs: Refs) -> dict[str, Any]:
     Only an unknown `created_at` is left out: what Notion shows stays.
     """
     properties = {
-        TITLE: {"title": _write_text(TITLE, task.title)},
-        DESCRIPTION: {"rich_text": _write_text(DESCRIPTION, task.description)},
+        TITLE: {"title": write_text(TITLE, task.title)},
+        DESCRIPTION: {"rich_text": write_text(DESCRIPTION, task.description)},
         STATUS: _write_select(STATUS, TASK_STATUS_LABELS, task.status),
         PRIORITY: _write_select(PRIORITY, PRIORITY_LABELS, task.priority),
         KIND: _write_select(KIND, KIND_LABELS, task.kind),
@@ -188,15 +188,15 @@ def task_properties(task: TaskFields, refs: Refs) -> dict[str, Any]:
 def project_properties(project: ProjectFields, refs: Refs) -> dict[str, Any]:
     """Every property of the project's page except «Задачи», which Notion fills itself."""
     return {
-        TITLE: {"title": _write_text(TITLE, project.name)},
-        ALIASES: {"rich_text": _write_text(ALIASES, _join_aliases(project.aliases))},
+        TITLE: {"title": write_text(TITLE, project.name)},
+        ALIASES: {"rich_text": write_text(ALIASES, _join_aliases(project.aliases))},
         CATEGORY: _write_select(CATEGORY, refs.categories, project.default_category_id),
         STATUS: _write_select(STATUS, PROJECT_STATUS_LABELS, project.status),
-        DESCRIPTION: {"rich_text": _write_text(DESCRIPTION, project.description)},
+        DESCRIPTION: {"rich_text": write_text(DESCRIPTION, project.description)},
     }
 
 
-def _write_text(name: str, value: str | None) -> list[dict[str, Any]]:
+def write_text(name: str, value: str | None) -> list[dict[str, Any]]:
     """Rich text objects of at most TEXT_CONTENT_MAX, never splitting a character."""
     parts: list[str] = []
     start = size = 0

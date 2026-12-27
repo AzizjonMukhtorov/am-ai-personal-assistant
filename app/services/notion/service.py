@@ -18,6 +18,7 @@ from app.notion.connect import (
     ensure_databases,
 )
 from app.services.errors import NotFound, NotionNotConfigured, PendingExpired
+from app.services.notion import reports
 from app.services.results import NotionConnection, NotionProblem
 from app.services.uow import UnitOfWork
 
@@ -49,7 +50,9 @@ async def connect_notion(uow: UnitOfWork, setup: NotionSetup | None) -> NotionCo
         if bases.problem is None:
             row.notion_enabled = True
             # What Notion refused may have waited for this: a base or the access is back.
-            await uow.outbox.hurry(uow.clock.now() + timedelta(seconds=NOTION_FIND_AFTER_S))
+            moment = uow.clock.now() + timedelta(seconds=NOTION_FIND_AFTER_S)
+            await uow.outbox.hurry(moment)
+            await reports.hurry(uow, moment)
         await uow.session.flush()
         return _outcome(uow, setup, bases)
 

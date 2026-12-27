@@ -56,6 +56,7 @@ from app.services.assistant import task_view
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, day_review, deadlines_after
+from app.services.notion import reports as notion_reports
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.reports.service import conclusion, monthly_report, weekly_report
 from app.services.results import MonthlyReport, PeriodReport, WeeklyReport
@@ -550,11 +551,36 @@ async def _send_report[Report: PeriodReport](
     text = render(report, words)
 
     async def send() -> None:
+        # Here, so that a report that is switched off gets no page either.
+        await _note_for_notion(session_factory, user_id, report, words, clock)
         await _send_message(bot, user, text, None, action=action)
 
     return await _send_daily(
         send, session_factory, clock, user_id=user_id, action=action, give_up_at=give_up_at
     )
+
+
+async def _note_for_notion(
+    session_factory: async_sessionmaker[AsyncSession],
+    user_id: int,
+    report: PeriodReport,
+    words: str | None,
+    clock: Clock,
+) -> None:
+    """Leave the report to the worker of Notion (F-54); it asks nothing of Notion itself.
+
+    A failure is only logged: the message in Telegram comes first.
+    """
+    try:
+        async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
+            await notion_reports.queue_report(uow, report, words)
+            await uow.commit()
+    except Exception as error:  # noqa: BLE001 - the report must still be sent
+        logger.warning(
+            "report not kept for Notion: %s",
+            type(error).__name__,
+            extra={"user_id": user_id, "action": "notion"},
+        )
 
 
 async def send_evening_briefing(
