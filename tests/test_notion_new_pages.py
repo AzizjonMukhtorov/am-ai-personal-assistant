@@ -426,7 +426,7 @@ async def test_a_page_moved_to_the_trash_after_the_query_is_no_task(authored: Po
     assert await tasks(authored) == []
 
 
-async def test_a_page_made_among_the_projects_is_left_alone(notion: Polled) -> None:
+async def test_a_page_made_among_the_projects_is_a_project(notion: Polled) -> None:
     page = notion.edits.add_page(
         "Проекты",
         {
@@ -440,12 +440,13 @@ async def test_a_page_made_among_the_projects_is_left_alone(notion: Polled) -> N
     )
     new_page(notion, Проекты=links(page))
 
-    assert await notion.poll() == 1
+    assert await notion.poll() == 2
 
     [task] = await tasks(notion)
-    assert await notion.projects_of(task.id) == []
     async with notion.factory() as session:
-        assert list(await session.scalars(select(Project))) == []
+        [project] = await session.scalars(select(Project))
+    assert (project.name, project.notion_page_id) == ("Сатурн", page)
+    assert await notion.projects_of(task.id) == [project.id]
 
 
 async def test_undoing_or_deleting_the_task_does_not_make_it_again(notion: Polled) -> None:
