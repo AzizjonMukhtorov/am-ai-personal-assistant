@@ -10,6 +10,7 @@ creating anything; «Без проекта» drops it. The entry point commits.
 """
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -126,6 +127,45 @@ async def _find_namesake(uow: UnitOfWork, name: str) -> Project | None:
         raise ProjectArchived("a project with this name is archived")
     found, _ = await match_projects(uow, [name])
     return project or (found[0] if found else None)
+
+
+async def create_project(
+    uow: UnitOfWork,
+    *,
+    name: Any,
+    aliases: Sequence[str] = (),
+    default_category_id: int | None = None,
+    status: ProjectStatus = ProjectStatus.ACTIVE,
+    description: str | None = None,
+    created_at: datetime | None = None,
+    notion_page_id: str | None = None,
+) -> Project:
+    """Create the project, checked and logged; `ProjectExists` if the name or an alias is taken.
+
+    `created_at` and the page are given for a project that was made in Notion.
+    """
+    name = _clean_name(name)
+    aliases = _clean_aliases(name, aliases)
+    description = _clean_description(description)
+    if await _find_namesake(uow, name) is not None:
+        raise ProjectExists("a project with this name exists")
+    await _check_aliases(uow, aliases)
+    if default_category_id is not None and await uow.categories.get(default_category_id) is None:
+        raise InvalidInput("unknown category")
+    now = uow.clock.now()
+    project = Project(
+        name=name,
+        aliases=aliases,
+        default_category_id=default_category_id,
+        status=status,
+        description=description,
+        notion_page_id=notion_page_id,
+        created_at=created_at or now,
+        updated_at=now,
+    )
+    uow.projects.add(project)
+    await uow.record("create_project", project, before=None)
+    return project
 
 
 async def _check_aliases(uow: UnitOfWork, aliases: Sequence[str]) -> None:
@@ -268,27 +308,16 @@ async def _offer(
 async def _create_project(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
     """Pending executor: a project made meanwhile under the same name is reused."""
     # Checked again: the arguments may be stale. An offer has only the name and the task.
-    name = _clean_name(arguments.get("name"))
-    aliases = _clean_aliases(name, arguments.get("aliases", []))
-    description = _clean_description(arguments.get("description"))
-    category_id = arguments.get("default_category_id")
-    project = await _find_namesake(uow, name)
+    project = await _find_namesake(uow, _clean_name(arguments.get("name")))
     created = project is None
     if project is None:
-        await _check_aliases(uow, aliases)
-        if category_id is not None and await uow.categories.get(category_id) is None:
-            raise InvalidInput("unknown category")
-        now = uow.clock.now()
-        project = Project(
-            name=name,
-            aliases=aliases,
-            default_category_id=category_id,
-            description=description,
-            created_at=now,
-            updated_at=now,
+        project = await create_project(
+            uow,
+            name=arguments.get("name"),
+            aliases=arguments.get("aliases", []),
+            default_category_id=arguments.get("default_category_id"),
+            description=arguments.get("description"),
         )
-        uow.projects.add(project)
-        await uow.record("create_project", project, before=None)
     if arguments.get("task_id") is None:
         state = "создан" if created else "уже есть"
         return Result(ok=True, message=f"Проект «{project.name}» {state}")

@@ -8,6 +8,7 @@ owner has made: it becomes a task. The text of a page is data only.
 
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from datetime import datetime
 from typing import Any
 
 from app.config import FALLBACK_CATEGORY
@@ -16,7 +17,7 @@ from app.notion import mapping
 from app.services.errors import ServiceError
 from app.services.notion import queued
 from app.services.notion.repository import UNSENT
-from app.services.projects.service import update_project
+from app.services.projects.service import create_project, update_project
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import archive_task, create_task, get_task, update_task
 from app.services.undo.service import undo
@@ -172,6 +173,39 @@ async def create_from_page(
     return task_id if created else None, refused
 
 
+async def create_project_from_page(
+    uow: UnitOfWork, page_id: str, page: mapping.ProjectFields, created_at: datetime
+) -> tuple[int | None, list[str]]:
+    """Create the project of a page the owner made; its ID and the refused properties.
+
+    As with a task, what the page leaves empty is not written to it.
+    """
+    project_id: int | None = None
+
+    async def create(values: dict[str, Any]) -> None:
+        nonlocal project_id
+        if "name" not in values:
+            raise ValueError("a project needs a name")
+        with _from_page(uow, "project", None, queued.PROJECT_PROPERTIES):
+            project = await create_project(
+                uow,
+                **values,
+                created_at=min(created_at, uow.clock.now()),
+                notion_page_id=page_id,
+            )
+        project_id = project.id
+
+    changes: Changes = {
+        mapping.TITLE: {"name": page.name},
+        mapping.ALIASES: {"aliases": list(page.aliases) or None},
+        mapping.CATEGORY: {"default_category_id": page.default_category_id},
+        mapping.STATUS: {"status": page.status},
+        mapping.DESCRIPTION: {"description": _text(page.description)},
+    }
+    created, refused = await _apply(uow, _given(changes), create)
+    return project_id if created else None, refused
+
+
 def readable[T](
     page: Mapping[str, Any], parse: Callable[[Mapping[str, Any]], T]
 ) -> tuple[T, list[str]]:
@@ -206,6 +240,11 @@ def _new_task(page: mapping.TaskFields) -> Changes:
             "completed_at": page.completed_at if page.status == TaskStatus.DONE else None
         },
     }
+    return _given(changes)
+
+
+def _given(changes: Changes) -> Changes:
+    """Without the properties the page leaves empty."""
     return {
         name: values
         for name, values in changes.items()

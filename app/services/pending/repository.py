@@ -50,6 +50,11 @@ class PendingRepository:
         )
         return found is not None
 
+    async def forget(self, tool_name: str) -> None:
+        """Remove every action of this kind."""
+        for row in await self.of_tool(tool_name):
+            await self.delete(row)
+
     async def delete(self, row: PendingAction) -> None:
         await self._session.delete(row)
         await self._session.flush()

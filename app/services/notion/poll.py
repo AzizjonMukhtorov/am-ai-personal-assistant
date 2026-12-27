@@ -32,6 +32,7 @@ from app.services.notion.incoming import (
     apply_changes,
     archive_from_page,
     create_from_page,
+    create_project_from_page,
     project_changes,
     readable,
     restore_from_page,
@@ -47,8 +48,9 @@ KINDS = {
 }
 
 # A carried out action of this kind says that all pages were read by a version that makes
-# tasks of new ones. An earlier version passed them over and moved the time of the sync.
-READ_ALL = "notion_read_all"
+# tasks and projects of new ones. An earlier version passed them over and moved the time of
+# the sync. A new project removes it: pages of tasks may have linked to its page before.
+READ_ALL = "notion_read_all_pages"
 
 SourceOf = Callable[[str, str], Awaitable[str]]
 # Of a user's fields, or of those of one type of record; whether the sync is paused.
@@ -122,12 +124,14 @@ class NotionReader:
             settings = await uow.settings.row()
             databases = _databases(settings)
             last_sync = settings.notion_last_sync_at
-            read_all = await uow.pending.done_before(READ_ALL)
-        since = _since(last_sync) if read_all and last_sync is not None else None
+        read_all = False
         changed = carried_out
         complete = True
         # Projects first: a task may link to a project that has just been renamed.
         for entity_type, database_id in databases.items():
+            async with self._uow(user_id) as uow:
+                read_all = await uow.pending.done_before(READ_ALL)
+            since = _since(last_sync) if read_all and last_sync is not None else None
             try:
                 source = await self._source_of(database_id, entity_type)
                 found = await pages.pages_edited_since(self._client, source, since)
@@ -169,11 +173,14 @@ class NotionReader:
         changed: set[int] = set()
         complete = True
         refused: list[_Refused] = []
+        nameless: list[pages.Page] = []  # new projects whose names are taken
         for page in found:
             if page.get("in_trash"):
                 continue  # seen by `_follow_trash`
             try:
-                await self._take(user_id, entity_type, database_id, page, changed, refused)
+                await self._take(
+                    user_id, entity_type, database_id, page, changed, refused, nameless
+                )
             except SchemaBroken:
                 raise
             except _Unreadable as error:
@@ -207,6 +214,17 @@ class NotionReader:
                     progress = True
                 if outcome.refused:
                     refused.append(_Refused(item.entity_id, item.page, outcome.refused, item.gone))
+        for page in nameless:
+            try:
+                created, taken = await self._store_project(user_id, database_id, page)
+            except Exception as error:  # noqa: BLE001 - the text may quote a project
+                _warn(user_id, "a new page failed: %s", type(error).__name__)
+                complete = False
+                continue
+            if created is not None:
+                changed.add(created)
+            else:
+                _warn(user_id, "a new page is no project: %s", ", ".join(taken))
         for item in refused:
             names = ", ".join(item.names)
             _warn(user_id, "%s %s: not applied: %s", entity_type, item.entity_id, names)
@@ -223,6 +241,7 @@ class NotionReader:
         page: pages.Page,
         changed: set[int],
         refused: list[_Refused],
+        nameless: list[pages.Page],
     ) -> None:
         """Apply one page of the query; note the record that changed and what was refused.
 
@@ -232,11 +251,12 @@ class NotionReader:
         async with self._uow(user_id) as uow:
             entity_id = await uow.outbox.record_of_page(entity_type, page["id"])
         if entity_id is None:
-            # What to do with a page made among the projects is not decided.
             if entity_type == "task":
                 created = await self._create(user_id, database_id, page)
-                if created is not None:
-                    changed.add(created)
+            else:
+                created = await self._create_project(user_id, database_id, page, nameless)
+            if created is not None:
+                changed.add(created)
             return
         complete = not any(p.get("has_more") for p in page["properties"].values())
         record = (user_id, entity_type, entity_id, database_id)
@@ -488,12 +508,9 @@ class NotionReader:
         The page and the task are stored together, so an interrupted attempt leaves nothing
         and a page is never taken twice.
         """
-        if await self._made_by_bot(user_id, page):
-            return None  # its answer was lost: the queue will find it
-        fresh = await pages.read_page(self._client, page["id"])
-        if fresh.get("in_trash"):
+        fresh = await self._new_page(user_id, "task", page)
+        if fresh is None:
             return None
-        _check_properties("task", fresh)
         async with self._uow(user_id) as uow:
             settings = await uow.settings.lock()
             if _databases(settings).get("task") != database_id:
@@ -513,10 +530,68 @@ class NotionReader:
             _warn(user_id, "task %s: not applied: %s", task_id, names)
         return task_id
 
-    async def _made_by_bot(self, user_id: int, page: pages.Page) -> bool:
+    async def _create_project(
+        self, user_id: int, database_id: str, page: pages.Page, nameless: list[pages.Page]
+    ) -> int | None:
+        """The project made of a page of the owner; None if it is not one to be made now."""
+        fresh = await self._new_page(user_id, "project", page)
+        if fresh is None:
+            return None
+        project_id, refused = await self._store_project(user_id, database_id, fresh)
+        if project_id is None and refused:
+            nameless.append(fresh)
+        return project_id
+
+    async def _store_project(
+        self, user_id: int, database_id: str, page: pages.Page
+    ) -> tuple[int | None, list[str]]:
+        """Create the project; its ID, or else what of the page does not let it be created.
+
+        The page and the project are stored together, as for a task.
+        """
+        async with self._uow(user_id) as uow:
+            settings = await uow.settings.lock()
+            if _databases(settings).get("project") != database_id:
+                return None, []  # replaced meanwhile
+            if await uow.outbox.record_of_page("project", page["id"]) is not None:
+                return None, []
+            refs = await self._refs(uow)
+            fields, skipped = readable(page, partial(mapping.parse_project_page, refs=refs))
+            if not fields.name.strip():
+                return None, []  # taken once it has a name
+            created_at = datetime.fromisoformat(page["created_time"])
+            project_id, refused = await create_project_from_page(
+                uow, page["id"], fields, created_at
+            )
+            names = sorted({*skipped, *refused})
+            if project_id is None:
+                return None, names
+            await uow.pending.forget(READ_ALL)
+            await uow.commit()
+        if names:
+            _warn(user_id, "project %s: not applied: %s", project_id, ", ".join(names))
+        return project_id, names
+
+    async def _new_page(
+        self, user_id: int, entity_type: str, page: pages.Page
+    ) -> pages.Page | None:
+        """The page read by itself; None if it is the bot's own or in the trash."""
+        if await self._made_by_bot(user_id, entity_type, page):
+            return None  # its answer was lost: the queue will find it
+        fresh = await pages.read_page(self._client, page["id"])
+        if fresh.get("in_trash"):
+            return None
+        _check_properties(entity_type, fresh)
+        return fresh
+
+    async def _made_by_bot(self, user_id: int, entity_type: str, page: pages.Page) -> bool:
         author = (page.get("created_by") or {}).get("id")
         if author is not None:
             return await self.is_bot(author)
+        if entity_type == "project":
+            # Nothing else tells whose page it is, so it waits for the bot to find its own.
+            async with self._uow(user_id) as uow:
+                return await uow.outbox.project_page_may_exist()
         # Without the author: only the bot fills in «Создана», with the time of its task.
         shown = pages.shown_creation(page)
         if shown is None or shown.tzinfo is None:

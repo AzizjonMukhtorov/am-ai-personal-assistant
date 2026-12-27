@@ -198,6 +198,22 @@ class OutboxRepository:
         self._add(log.entity_type, [log.entity_id], "upsert", log.created_at)
         await self._session.flush()
 
+    async def project_page_may_exist(self) -> bool:
+        """Whether a page was asked for a project of the user and the project has none yet."""
+        found = await self._session.scalar(
+            select(NotionOutbox.id)
+            .join(Project, Project.id == NotionOutbox.entity_id)
+            .where(
+                NotionOutbox.user_id == self._user_id,
+                NotionOutbox.entity_type == "project",
+                NotionOutbox.attempts > 0,
+                Project.user_id == self._user_id,
+                Project.notion_page_id.is_(None),
+            )
+            .limit(1)
+        )
+        return found is not None
+
     async def project_pages(self) -> dict[int, str]:
         """Project ID -> page ID of every project of the user that has a page."""
         rows = await self._session.execute(
