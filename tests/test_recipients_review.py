@@ -101,7 +101,7 @@ async def test_forwarded_voice_tells_about_the_recipient_last(
 
     await harness.voice(origin=person())
 
-    heard, card, notice = harness.sent()
+    heard, card, _question, notice = harness.sent()
     assert HEARD in heard.text
     assert card in harness.cards()
     assert [notice.text] == notices(harness)
