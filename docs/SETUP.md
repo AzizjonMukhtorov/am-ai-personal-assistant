@@ -180,69 +180,95 @@ docker compose logs --tail 100 app
 
 На сервере, от `deploy`. Миграции применяются сами при старте.
 
+Первый раз, пока на сервере нет `~/assistant/scripts/backup.sh`, — сначала [переход на скрипты из репозитория](#переход-со-своего-backupsh).
+
 ```bash
-~/backup.sh
+~/assistant/scripts/backup.sh
+cp ~/backups/assistant-$(date +%F).dump.gpg ~/backups/before-update.dump.gpg
 cd ~/assistant && git pull && docker compose up -d --build
 ```
+
+Вторая строка нужна потому, что копия за день одна: вечерний запуск по cron заменит утреннюю своей. Файл с другим именем скрипт не трогает и не удаляет; следующее обновление перезапишет его.
 
 Регулярно обновляйте систему (`apt upgrade`) и базовые образы Docker.
 
 ## Бэкапы и восстановление
 
-Ежедневный зашифрованный бэкап по cron, хранение 14 дней. Пока скрипт живёт на сервере, вне репозитория; скрипт с тестами — F-58. Команды — от `deploy`.
+Ежедневный зашифрованный бэкап по cron, хранение 14 дней: `scripts/backup.sh` и `scripts/restore.sh`. Команды — от `deploy`.
 
-Пароль шифрования. Сохраните его в менеджере паролей: без него копии не открыть.
-
-```bash
-mkdir -p ~/backups && (umask 077; openssl rand -hex 32 > ~/.backup-pass)
-```
-
-`~/backup.sh` (права `700`):
+Пароль шифрования. Сохраните его в менеджере паролей: без него копии не открыть. Выполняется один раз; там, где `~/.backup-pass` уже есть, не запускайте — новый пароль не откроет старые копии.
 
 ```bash
-#!/bin/bash
-set -euo pipefail
-umask 077
-cd ~/assistant
-out=~/backups/assistant-$(date +%F).dump.gpg
-docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' </dev/null \
-  | gpg --batch --yes --pinentry-mode loopback --passphrase-file ~/.backup-pass \
-        --symmetric --cipher-algo AES256 -o "$out.tmp"
-mv "$out.tmp" "$out"
-find ~/backups -name '*.dump.gpg' -mtime +14 -delete
-echo "$(date -Is) ok $out"
+mkdir -m 700 -p ~/backups
+[ -e ~/.backup-pass ] || (umask 077; openssl rand -hex 32 > ~/.backup-pass)
 ```
 
 Строка в `crontab -e` (время сервера — UTC, 22:00 = 03:00 в Душанбе):
 
 ```
-0 22 * * * $HOME/backup.sh >> $HOME/backup.log 2>&1
+0 22 * * * $HOME/assistant/scripts/backup.sh >> $HOME/backup.log 2>&1
 ```
 
-Копию вне сервера пока забирают вручную, с ПК:
+### Что делает `backup.sh`
+
+- Дамп делает `pg_dump` внутри контейнера `db` и передаёт прямо в `gpg` (AES256): незашифрованной копии на диске нет.
+- Новая копия читается обратно: расшифровывается, проходит `pg_restore --list` и читается целиком. Только после этого она получает имя `~/backups/assistant-ГГГГ-ММ-ДД.dump.gpg` (права `600`). Дата — по часам сервера.
+- Повторный запуск в тот же день заменяет копию этого дня — тоже только проверенной.
+- Затем удаляются свои копии старше 14 дней по дате в имени (копия, которой ровно 14 дней, остаётся). Другие файлы, папки и ссылки не трогаются.
+- При любой ошибке — код не 0, строка `FAILED: …` в `~/backup.log`, старые копии не удаляются. Сообщений в Telegram об этом нет: заглядывайте в журнал (`tail ~/backup.log`).
+- База без таблиц бота (пустая или не та) считается ошибкой, чтобы такие копии не вытеснили настоящие.
+
+Настройки — переменные окружения, по умолчанию как выше: `BACKUP_DIR`, `BACKUP_PASS_FILE`, `BACKUP_KEEP_DAYS`, `ASSISTANT_DIR` (папка с `docker-compose.yml`, по умолчанию репозиторий скрипта).
+
+### Переход со своего `~/backup.sh`
+
+Если на сервере ещё работает самодельный `~/backup.sh` из прежней версии этой инструкции: имена, папка, пароль и шифрование те же, старые копии подходят. Бота останавливать и пересобирать не нужно.
+
+```bash
+cd ~/assistant && git pull
+scripts/backup.sh && scripts/restore.sh --check ~/backups/assistant-$(date +%F).dump.gpg
+```
+
+Если обе команды закончились строкой `ok`, замените в `crontab -e` строку с `$HOME/backup.sh` на строку выше. Файл `~/backup.sh` удалите (`rm ~/backup.sh`), когда в `~/backup.log` появится `ok` от запуска по cron. Отличие от прежнего скрипта: удаляются только файлы `assistant-ГГГГ-ММ-ДД.dump.gpg`, а не все `*.dump.gpg`, и возраст считается по дате в имени.
+
+### Копия вне сервера
+
+Пока забирается вручную, с ПК:
 
 ```bash
 rsync -av deploy@<IP сервера>:backups/ ~/assistant-backups/
 ```
 
-Восстановление (заменяет текущие данные):
+### Восстановление
+
+Проверить копию, ничего не меняя (делайте это хотя бы раз в месяц; бот может работать):
 
 ```bash
 cd ~/assistant
+scripts/restore.sh --check ~/backups/assistant-YYYY-MM-DD.dump.gpg
+```
+
+Копия восстанавливается во временную базу, скрипт печатает версию схемы и число задач и проектов и удаляет временную базу.
+
+Заменить данные работающего бота (откат):
+
+```bash
 docker compose stop app
-gpg --batch --pinentry-mode loopback --passphrase-file ~/.backup-pass -d ~/backups/assistant-YYYY-MM-DD.dump.gpg \
-  | docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --exit-on-error'
+scripts/restore.sh --replace ~/backups/assistant-YYYY-MM-DD.dump.gpg
 docker compose up -d
 ```
 
-Проверяйте восстановление хотя бы раз в месяц — в отдельную базу, не трогая рабочую:
+Копия сначала целиком восстанавливается в новую базу; только после этого базы меняются именами. При ошибке на любом шаге рабочие данные остаются как были. Прежние данные сохраняются в базе `assistant_before_<дата и время>`; скрипт печатает команду, которой её удалить, когда она не нужна.
+
+Новый сервер или пустая база (без ключей скрипт восстанавливает только в пустую):
 
 ```bash
-docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" restore_check'
-gpg --batch --pinentry-mode loopback --passphrase-file ~/.backup-pass -d ~/backups/assistant-YYYY-MM-DD.dump.gpg \
-  | docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d restore_check --exit-on-error'
-docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d restore_check -Atc "select count(*) from tasks"; dropdb -U "$POSTGRES_USER" restore_check'
+docker compose up -d --wait db      # app ещё не запускать
+scripts/restore.sh ~/backups/assistant-YYYY-MM-DD.dump.gpg
+docker compose up -d --build
 ```
+
+Неверный пароль и повреждённый файл обнаруживаются до изменений, восстановление идёт одной транзакцией.
 
 ## Если секрет утёк
 
