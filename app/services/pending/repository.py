@@ -1,8 +1,9 @@
 """Pending action queries, always limited to one user."""
 
+from collections.abc import Sequence
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PendingAction
@@ -54,6 +55,14 @@ class PendingRepository:
         """Remove every action of this kind."""
         for row in await self.of_tool(tool_name):
             await self.delete(row)
+
+    async def remove(self, ids: Sequence[UUID]) -> None:
+        """Remove these actions at once."""
+        await self._session.execute(
+            delete(PendingAction).where(
+                PendingAction.user_id == self._user_id, PendingAction.id.in_(ids)
+            )
+        )
 
     async def delete(self, row: PendingAction) -> None:
         await self._session.delete(row)

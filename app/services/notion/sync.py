@@ -57,6 +57,7 @@ from app.services.notion.schema import (
     break_to_tell,
     check_schema,
     is_paused,
+    note_sent,
 )
 from app.services.notion.schema import mark_told as mark_break_told
 from app.services.results import (
@@ -718,6 +719,9 @@ class NotionSync:
                 return  # replaced meanwhile: the record is queued anew for the new database
             if job.page_is_new and job.page_id is not None:
                 await uow.outbox.set_page(job.entity_type, job.entity_id, job.page_id)
+            sent = job.accepted - {queued.TRASH}
+            if sent:
+                await note_sent(uow, job.entity_type, job.entity_id, job.database_id, sent)
             if job.trashed and job.deletion_id is not None:
                 await uow.outbox.note_trashed(job.deletion_id)
             for row in job.rows:

@@ -7,11 +7,18 @@ wrong now (`problems`) and the fields that had another type or target (`retyped`
 of the problems the owner was told of (`told`).
 
 A field that was made anew, or had another type, may be empty on every page. Its values are
-queued to be written again, and until they are, its emptiness is no edit of the owner.
+queued to be written again, and until they are, its emptiness is no edit of the owner. A
+field that was there before and is back holds the values of that time: they are written over
+too, and only what the owner writes in it now counts.
+
+What is sent goes by the names of the fields, so between two looks it may reach another field
+of the bot, and Notion takes it. Until a look finds the fields right, what was sent is kept in
+rows of `pending_actions` (`SENT_TOOL`), and if two fields had each other's names, both are
+written again on those pages (F-54).
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import asdict
 from datetime import timedelta
 from functools import partial
@@ -25,10 +32,12 @@ from app.notion import mapping, pages, schema
 from app.notion.client import NotionClient, NotionError
 from app.notion.connect import PROJECTS_TITLE, TASKS_TITLE, projects_schema, tasks_schema
 from app.services.clock import Clock
+from app.services.notion.repository import NEVER
 from app.services.results import NotionField, NotionSchemaBreak
 from app.services.uow import UnitOfWork
 
 SCHEMA_TOOL = "notion_schema"
+SENT_TOOL = "notion_sent"
 TITLES = {"task": TASKS_TITLE, "project": PROJECTS_TITLE}
 
 SourceOf = Callable[[str, str], Awaitable[str]]
@@ -120,6 +129,7 @@ async def _note(
 ) -> bool:
     """Store what the check found; queue the values of the fields that may be empty."""
     user_id = uow.user_id
+    await _write_misplaced(uow, databases, found)
     row = await _row(uow)
     known = _bases(row)
     was_paused = bool(_problems(row, databases))
@@ -148,8 +158,16 @@ async def _note(
             for name, mark in marks.items()
             if name in retyped or _made_anew(fields.get(name), mark)
         )
+        # One that was right before and is back: what it holds is as old as that.
+        old = [
+            name
+            for name in emptied
+            if name in fields and fields[name][0] != marks[name][0] and marks[name][0] in ids
+        ]
         if emptied:
-            await uow.outbox.refill(entity_type, emptied)
+            await uow.outbox.refill(entity_type, [name for name in emptied if name not in old])
+            last_sync = (await uow.settings.row()).notion_last_sync_at
+            await uow.outbox.refill(entity_type, old, stale_since=last_sync or uow.clock.now())
             _log(user_id, "%s: written again: %s", entity_type, ", ".join(emptied))
         retyped |= {each.field for each in wrong if each.problem in (schema.TYPE, schema.TARGET)}
         ids |= {mark[0]: name for name, mark in marks.items() if mark[0]}
@@ -191,6 +209,51 @@ async def _note(
         await uow.outbox.hurry(now + timedelta(seconds=NOTION_FIND_AFTER_S))
         _log(user_id, "goes on")
     return paused
+
+
+async def note_sent(
+    uow: UnitOfWork, entity_type: str, entity_id: int, database_id: str, names: Collection[str]
+) -> None:
+    """Keep what Notion has taken until the next look says which fields it went to."""
+    now = uow.clock.now()
+    uow.pending.add(
+        PendingAction(
+            user_id=uow.user_id,
+            tool_name=SENT_TOOL,
+            arguments={
+                "database": database_id,
+                "entity": entity_type,
+                "id": entity_id,
+                "fields": sorted(names),
+            },
+            expires_at=now,
+            resolved_at=now,  # a note, not a question
+        )
+    )
+    await uow.session.flush()
+
+
+async def _write_misplaced(uow: UnitOfWork, databases: dict[str, str], found: Found) -> None:
+    """Queue again what was sent since the last look to a field under the name of another.
+
+    The one it was meant for has an old value then, and the other one a foreign value.
+    """
+    settled = []
+    misplaced: dict[tuple[str, str], set[int]] = {}  # type of record and field -> records
+    for row in await uow.pending.of_tool(SENT_TOOL):
+        sent = row.arguments
+        if sent["database"] not in found:
+            if sent["database"] not in databases.values():  # replaced since
+                settled.append(row.id)
+            continue
+        settled.append(row.id)
+        for each in found[sent["database"]][0]:
+            if each.problem == schema.OTHER and each.was and each.field in sent["fields"]:
+                for name in (each.field, each.was):
+                    misplaced.setdefault((sent["entity"], name), set()).add(sent["id"])
+    for (entity_type, name), ids in misplaced.items():
+        await uow.outbox.refill(entity_type, [name], only=ids, stale_since=NEVER)
+    await uow.pending.remove(settled)
 
 
 async def is_paused(uow: UnitOfWork) -> bool:

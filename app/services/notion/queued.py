@@ -5,10 +5,11 @@ still to be sent (F-51).
 """
 
 from collections.abc import Mapping
+from datetime import datetime
 
 from app.db.models import ActionLog, NotionOutbox
 from app.notion import mapping
-from app.services.notion.repository import REFILL, RELINK, TRASHED, UNSENT
+from app.services.notion.repository import REFILL, RELINK, STALE, TRASHED, UNSENT
 
 # In place of a property: the page is moved to the trash or back (F-52). The owner reads it
 # when Notion refuses the return.
@@ -101,7 +102,16 @@ def refilled(row: NotionOutbox) -> str | None:
     """The property of a row that only writes it again (F-53)."""
     if not row.operation.startswith(REFILL):
         return None
-    return row.operation.removeprefix(REFILL)
+    return row.operation.removeprefix(REFILL).partition(STALE)[0]
+
+
+def stale_since(row: NotionOutbox) -> datetime | None:
+    """Of a row that writes a property again: up to when what the field holds is no edit.
+
+    None if the field is new and only its emptiness says nothing.
+    """
+    moment = row.operation.partition(STALE)[2]
+    return datetime.fromisoformat(moment) if moment else None
 
 
 def _logs_of(

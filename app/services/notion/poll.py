@@ -26,7 +26,7 @@ from app.notion.connect import projects_schema, tasks_schema
 from app.services.clock import Clock
 from app.services.dates import user_timezone
 from app.services.notion import deletions, queued
-from app.services.notion.conflicts import owner_wins, projects_had
+from app.services.notion.conflicts import edited_since, owner_wins, projects_had, written_anew
 from app.services.notion.incoming import (
     Changes,
     apply_changes,
@@ -700,13 +700,26 @@ class NotionReader:
         logged = await uow.outbox.logged(entity_type, entity.id) if rows else []
         edited = page.get("last_edited_time")
         edited_at = datetime.fromisoformat(edited) if edited else None
-        refilling = {queued.refilled(row) for row in rows}
+        refilling = {queued.refilled(row): queued.stale_since(row) for row in rows}
+        # What is not understood stays on the page, unless it is an old value.
+        old = {
+            name
+            for name, stale in refilling.items()
+            if stale is not None and not edited_since(stale, edited_at)
+        }
+        skipped = [name for name in skipped if name not in old]
         for name in {name for row in rows for name in queued.unsent(row, rows, logged, self._left)}:
             if name not in changes:
                 continue
-            # A field that may have been made anew: only what is written in it counts.
+            # A field that may have been made anew: only what is written in it counts, and if
+            # it holds old values, only what is written in it now.
+            stale = refilling.get(name)
             if name in refilling and _empty(name, changes[name], links):
                 taken = False
+            elif stale is not None:
+                taken = written_anew(
+                    name, changes[name], edited_at, stale, rows, logged, self._left, linkable
+                )
             elif name in refilling and not queued.behind(name, rows, logged, self._left):
                 taken = True
             else:

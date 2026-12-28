@@ -3,11 +3,11 @@
 `due_entities` and `connected_users` alone look across users: the worker starts there.
 """
 
-from collections.abc import Iterable, Sequence
-from datetime import datetime
+from collections.abc import Collection, Iterable, Sequence
+from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ActionLog, NotionOutbox, Project, Task, TaskProject, UserSettings
@@ -17,8 +17,11 @@ ENTITIES: dict[str, type[Task] | type[Project]] = {"task": Task, "project": Proj
 # `operation` of a row that stands for no edit: the links of the task are to be written anew.
 RELINK = "relink"
 # `operation` of a row that stands for no edit either: the property after the colon is to be
-# written again, its field in Notion may be empty (F-53).
+# written again, its field in Notion may be empty (F-53). With a moment after `STALE` the
+# field may hold old or foreign values: only what was edited after the moment counts.
 REFILL = "refill:"
+STALE = "|"
+NEVER = datetime.max.replace(tzinfo=UTC)  # as the moment: nothing the page shows counts
 # Key of a logged `after` of a deletion: Notion has said that the page is in its trash.
 TRASHED = "trashed"
 # Key of a logged `after`: property -> IDs of the logged changes of it that were still to be
@@ -300,28 +303,42 @@ class OutboxRepository:
         )
         self._add("task", linked, RELINK)
 
-    async def refill(self, entity_type: str, names: Sequence[str]) -> None:
-        """Queue the values of these properties of every record that has a page.
+    async def refill(
+        self,
+        entity_type: str,
+        names: Iterable[str],
+        *,
+        only: Collection[int] | None = None,
+        stale_since: datetime | None = None,
+    ) -> None:
+        """Queue the values of these properties of every record that has a page, or of `only`.
 
-        Of a deleted task too: its page is as empty when the task returns.
+        Of a deleted task too: its page is as empty when the task returns. With `stale_since`
+        the fields are not empty but hold values that are not the owner's edits.
         """
         model = ENTITIES[entity_type]
-        ids = list(
-            await self._session.scalars(
-                select(model.id)
-                .where(model.user_id == self._user_id, model.notion_page_id.is_not(None))
-                .order_by(model.id)
-            )
+        wanted = select(model.id).where(
+            model.user_id == self._user_id, model.notion_page_id.is_not(None)
         )
-        await self._session.execute(  # those of the field that was there before
-            delete(NotionOutbox).where(
+        if only is not None:
+            wanted = wanted.where(model.id.in_(only))
+        ids = list(await self._session.scalars(wanted.order_by(model.id)))
+        for name in names:
+            operation = REFILL + name
+            before = delete(NotionOutbox).where(  # those of the field that was there before
                 NotionOutbox.user_id == self._user_id,
                 NotionOutbox.entity_type == entity_type,
-                NotionOutbox.operation.in_([REFILL + name for name in names]),
+                or_(
+                    NotionOutbox.operation == operation,
+                    NotionOutbox.operation.startswith(operation + STALE, autoescape=True),
+                ),
             )
-        )
-        for name in names:
-            self._add(entity_type, ids, REFILL + name)
+            if only is not None:
+                before = before.where(NotionOutbox.entity_id.in_(only))
+            await self._session.execute(before)
+            if stale_since is not None:
+                operation += STALE + stale_since.isoformat()
+            self._add(entity_type, ids, operation)
         await self._session.flush()
 
     def _add(

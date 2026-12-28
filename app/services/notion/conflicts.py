@@ -32,11 +32,37 @@ def owner_wins(
     `linkable` are the projects whose links the page can show.
     """
     logs = queued.behind(name, rows, logged, left)
-    if not logs or edited_at is None:
-        return False
-    if edited_at <= max(log.created_at for log in logs).replace(second=0, microsecond=0):
+    if not logs or not edited_since(max(log.created_at for log in logs), edited_at):
         return False
     return not any(_shows(values, snapshot, linkable) for snapshot in _had(logs[0], logged, values))
+
+
+def edited_since(moment: datetime, edited_at: datetime | None) -> bool:
+    """Whether the page was edited in a later minute."""
+    return edited_at is not None and edited_at > moment.replace(second=0, microsecond=0)
+
+
+def written_anew(
+    name: str,
+    values: Mapping[str, Any],
+    edited_at: datetime | None,
+    stale_since: datetime,
+    rows: list[NotionOutbox],
+    logged: list[ActionLog],
+    left: Mapping[int, set[str]],
+    linkable: Collection[int] = (),
+) -> bool:
+    """Whether the owner wrote the value in a field that came back with old values (F-54).
+
+    The page has to be edited after `stale_since` and after the changes the bot has yet to
+    send. That edit may be of another property, so a value the record has ever had is an old
+    one.
+    """
+    behind = [log.created_at for log in queued.behind(name, rows, logged, left)]
+    if not edited_since(max([stale_since, *behind]), edited_at):
+        return False
+    had = [snapshot for log in logged for snapshot in (log.before, log.after) if snapshot]
+    return not any(_shows(values, snapshot, linkable) for snapshot in had)
 
 
 def projects_had(
