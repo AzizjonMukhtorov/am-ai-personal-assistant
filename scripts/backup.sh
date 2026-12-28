@@ -1,0 +1,93 @@
+#!/usr/bin/env bash
+# Encrypted backup of the bot's database (F-58). Cron and restore: docs/SETUP.md.
+#
+# Settings, from the environment; the defaults are those of the server:
+#   BACKUP_DIR        folder of the copies     ~/backups
+#   BACKUP_PASS_FILE  encryption passphrase    ~/.backup-pass
+#   BACKUP_KEEP_DAYS  days a copy is kept      14
+#   ASSISTANT_DIR     docker-compose.yml       the repository of this script
+#
+# The dump goes from the database container straight into gpg: it is never on disk
+# unencrypted. Old copies are removed only after the new one has been read back.
+set -euo pipefail
+shopt -s nullglob
+umask 077
+# cron has a short PATH.
+export PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
+
+say() { printf '%s %s\n' "$(date -Is)" "$*"; }
+fail() {
+    say "FAILED: $*" >&2
+    exit 1
+}
+
+backup_dir=${BACKUP_DIR:-$HOME/backups}
+pass_file=${BACKUP_PASS_FILE:-$HOME/.backup-pass}
+keep_days=${BACKUP_KEEP_DAYS:-14}
+script=$(readlink -f -- "${BASH_SOURCE[0]}")
+assistant_dir=${ASSISTANT_DIR:-$(dirname -- "$(dirname -- "$script")")}
+
+[[ $keep_days =~ ^[1-9][0-9]{0,4}$ ]] || fail "BACKUP_KEEP_DAYS must be a number of days, from 1"
+for tool in docker gpg flock; do
+    command -v "$tool" >/dev/null || fail "$tool is not installed"
+done
+[[ -d $backup_dir ]] || fail "no folder $backup_dir; create it: mkdir -m 700 -p $backup_dir"
+[[ -f $pass_file && -r $pass_file ]] || fail "no readable passphrase file $pass_file"
+# gpg takes the first line. It is not read into a variable, so no trace can print it.
+head -n 1 -- "$pass_file" | grep -q '[^[:space:]]' || fail "the first line of $pass_file is empty"
+
+backup_dir=$(readlink -f -- "$backup_dir")
+pass_file=$(readlink -f -- "$pass_file")
+cd -- "$assistant_dir" || fail "no folder $assistant_dir"
+
+# One backup at a time; the lock is on the folder itself and ends with the process.
+exec 9<"$backup_dir"
+flock -n 9 || fail "another backup into $backup_dir is running"
+
+gpg_run() {
+    gpg --batch --no-tty --quiet --pinentry-mode loopback --no-symkey-cache \
+        --passphrase-file "$pass_file" "$@"
+}
+# A command inside the database container: the database name and user are known
+# there, and its pg_dump is of the same version as the server.
+db() { docker compose exec -T db sh -c "$@"; }
+
+today=$(date +%F)
+oldest=$(date -d "$keep_days days ago" +%F)
+out=$backup_dir/assistant-$today.dump.gpg
+tmp=$(mktemp "$out.XXXXXX.tmp") || fail "cannot write into $backup_dir"
+trap 'rm -f -- "$tmp"' EXIT
+
+db 'exec pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' </dev/null |
+    gpg_run --yes --symmetric --cipher-algo AES256 -o "$tmp" ||
+    fail "the copy was not made: see the message above (database, gpg or disk space)"
+
+# Read the new copy back: its list of contents, then all of its data.
+listing=$(gpg_run --decrypt "$tmp" |
+    db 'pg_restore --list; status=$?; cat >/dev/null; exit $status') ||
+    fail "the new copy cannot be read back"
+grep -q ' TABLE DATA public alembic_version ' <<<"$listing" ||
+    fail "the database has no tables of the bot (empty or a wrong one)"
+gpg_run --decrypt "$tmp" |
+    db 'pg_restore -f /dev/null; status=$?; cat >/dev/null; exit $status' ||
+    fail "the data of the new copy cannot be read back"
+
+mv -fT -- "$tmp" "$out" || fail "cannot save $out"
+
+# Only files this script names, by the date in the name. A later time of the file
+# (a manual copy, a restore of the folder) changes nothing.
+for copy in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump.gpg; do
+    [[ -f $copy && ! -L $copy ]] || continue
+    day=${copy##*/assistant-}
+    day=${day%.dump.gpg}
+    if [[ $day < $oldest ]]; then
+        rm -f -- "$copy" || fail "cannot remove $copy; the new copy $out is saved"
+        say "removed $copy"
+    fi
+done
+# Unfinished files of runs that were killed.
+for left in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump.gpg*.tmp; do
+    [[ -f $left && ! -L $left ]] && rm -f -- "$left"
+done
+
+say "ok $out"
