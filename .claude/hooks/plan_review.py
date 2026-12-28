@@ -34,6 +34,8 @@ FINDINGS = re.compile(
     r"\[(критично|важно|мелочь)\]|требования без теста|с замечаниями|не принят", re.IGNORECASE
 )
 FIXED = re.compile(r"исправлени\w* по ревью", re.IGNORECASE)
+# The summary of a compacted conversation comes as a final message too and quotes reports.
+SUMMARY = re.compile(r"\s*<(summary|analysis)>")
 PAUSED = "plan-loop-paused"
 
 Chain = dict[str, Any]
@@ -271,8 +273,9 @@ def main() -> None:
         if event == "PostToolUse":
             output = on_tool(data, root, common, chains)
         elif event in ("Stop", "SubagentStop"):
-            take_report(data, common, chains)
-            take_fixes(data, chains)
+            if not SUMMARY.match(str(data.get("last_assistant_message") or "")):
+                take_report(data, common, chains)
+                take_fixes(data, chains)
             if event == "Stop":
                 output = on_stop(data, root, common, chains)
     except (subprocess.SubprocessError, OSError, ValueError):
