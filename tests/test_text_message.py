@@ -28,7 +28,7 @@ from app.db.session import create_engine, create_session_factory
 from app.main import build, close
 from app.services.assistant import CallOutcome, execute_calls
 from app.services.clock import FixedClock
-from app.services.errors import InvalidInput, NotFound, NotSupported
+from app.services.errors import InvalidInput, NotFound, UnknownRecipient
 from app.services.results import PendingAction, Result
 from app.services.tasks.schemas import CreateTaskData
 from app.services.tasks.service import create_task
@@ -509,12 +509,12 @@ async def test_foreign_task_id_is_not_found(
         call("draft_message", recipient="Алишер", intent="опоздаю"),
     ],
 )
-async def test_tools_of_later_features_are_reported_as_not_supported(
+async def test_a_draft_to_an_unknown_recipient_does_not_stop_the_other_calls(
     session_factory: async_sessionmaker[AsyncSession], unsupported: ToolCall
 ) -> None:
     outcomes = await run_calls(session_factory, unsupported, create("Остаётся"))
 
-    assert isinstance(outcomes[0].error, NotSupported)
+    assert isinstance(outcomes[0].error, UnknownRecipient)
     assert outcomes[1].error is None
     assert [task.title for task in await all_tasks(session_factory)] == ["Остаётся"]
 
