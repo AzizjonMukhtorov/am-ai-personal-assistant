@@ -196,7 +196,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `user_id` | `bigint` NOT NULL | |
 | `kind` | `event_kind` NOT NULL | Сейчас только `delayed_message` |
 | `run_at` | `timestamptz` NOT NULL | Когда прислать владельцу |
-| `payload` | `jsonb` NOT NULL | `{text, recipient_id, name, verbatim, reworded}`; `recipient_id` — `null`, пока не выбран; `text` удаляется после отправки или отмены |
+| `payload` | `jsonb` NOT NULL | `{text, recipient_id, name, verbatim, reworded}`; `recipient_id` — `null`, пока не выбран; `text` удаляется после отправки или отмены. После первой попытки добавляются `tries` (число попыток), `try_at` (раньше этого времени не повторять) и `sent` (сколько частей ушло) |
 | `status` | `text` NOT NULL default `scheduled` | `scheduled`, `done`, `cancelled` (CHECK `scheduled_events_status`) |
 
 Индекс: `(run_at)` где `status = 'scheduled'`.

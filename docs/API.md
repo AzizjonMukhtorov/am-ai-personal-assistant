@@ -257,10 +257,11 @@ class Ambiguous(BaseModel):
 **Отложенные сообщения (F-57).** Тот же модуль, [ADR-037](DECISIONS.md#adr-037-отложенное-сообщение--строка-scheduled_events-и-одно-ежеминутное-задание).
 
 - `Scheduled`: `event_id`, `run_at` (UTC), `timezone`, `recipient`, `username`, `text`, `verbatim`, `reworded`. У `RecipientChoice` отложенного заданы `event_id`, `run_at`, `timezone`.
-- `due_messages(uow) -> list[int]` — кому пора, пропущенные тоже.
-- `take_message(uow, event_id) -> Draft | None` — отметить отправленным и отдать черновик (`due`, `timezone`, `late`, `missing`: `not_chosen` / `gone`); фиксировать после отправки. Задание — `send_delayed_messages(bot, session_factory, *, clock=None)` в `app/scheduler/jobs.py`.
+- `due_messages(uow) -> list[int]` — что пора отправить или повторить, пропущенные тоже.
+- `start_message(uow, event_id) -> bool` — записать попытку и время следующей; фиксировать до отправки. `False` — отправлять не нужно. `put_off_message(uow, event_id, wait)` — Telegram просит подождать.
+- `take_message(uow, event_id) -> tuple[Draft, int] | None` — заблокировать строку и отдать черновик (`due`, `timezone`, `late`, `missing`: `not_chosen` / `gone`) и число уже ушедших частей. `part_sent(uow, event_id, *, last)` — часть ушла, после последней сообщение закрыто; фиксировать после отправки каждой части. Задание — `send_delayed_messages(bot, session_factory, *, clock=None)` в `app/scheduler/jobs.py`.
 - `cancel_message(uow, event_id) -> Result` — кнопка `unsched:`; повтор и уже пришедшее ничего не меняют, чужое — `NotFound`.
-- `move_delayed(uow, old, new)` — вызывается из `keep_local_dates` при смене пояса.
+- `move_delayed(uow, old, new)` — вызывается из `keep_local_dates` при смене пояса; переносит и срок кнопок `to:`.
 
 ### `update_settings`
 
