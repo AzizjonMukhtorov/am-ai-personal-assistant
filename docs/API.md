@@ -242,16 +242,17 @@ class Ambiguous(BaseModel):
 | `recipient` | string | да | Получатель, как его назвал владелец, в именительном падеже |
 | `intent` | string | да | Готовый текст сообщения; при «дословно» — слова владельца |
 | `verbatim` | bool | нет | «дословно» → текст не переформулируется |
-| `send_at` | string (ISO datetime) | нет | Для отложенных (F-57); пока только пометка в ответе |
+| `send_at` | string (ISO datetime) | нет | Для отложенных (F-57); пока только пометка в ответе, неверное значение черновик не отменяет |
 
 Пустые необязательные аргументы считаются непереданными. Из пересланного не вызывается (`ForwardedOnly`). Бот ничего не отправляет сам, только даёт владельцу текст и кнопку-ссылку: `https://t.me/<username>?text=...` при наличии username, иначе `https://t.me/share/url?url=&text=...`.
 
 **Реализация (F-56).** `app/services/messages/draft.py`, [ADR-036](DECISIONS.md#adr-036-черновик--ссылка-кнопка-дословно-берётся-из-сообщения-владельца).
 
-- `draft_message(uow, *, recipient, text, verbatim=False, later=False, said=None, alone=True) -> Draft | RecipientChoice`. `said` — сообщение владельца (`execute_calls(..., said=...)`, для голосового — расшифровка), `alone` — других вызовов в нём нет. Ошибки (все — `InvalidInput`): `UnknownRecipient` (никого не нашлось), `NotVerbatim` (слова владельца не отделить), пустой или длиннее `DRAFT_TEXT_MAX = 4096` текст.
-- `Draft`: `recipient`, `username`, `text`, `url` (`None`, если ссылка длиннее `DRAFT_URL_MAX = 4096`), `chat_url` (чат без текста или ссылка-приглашение), `verbatim`, `later`.
-- `RecipientChoice`: `pending_id`, `query`, `text`, `candidates` (не больше `DRAFT_CHOICES_MAX = 8`).
-- `pick_recipient(uow, pending_id, recipient_id) -> Draft | Result` — кнопка `to:`; повторное нажатие — `Result` «уже выполнено», истёкшее — `PendingExpired`, чужое или не из списка — `NotFound`.
+- `draft_message(uow, *, recipient, text, verbatim=False, later=False, said=None, others=(), only_drafts=True) -> Draft | RecipientChoice`. `said` — сообщение владельца (`execute_calls(..., said=...)`, для голосового — расшифровка), `others` — получатели других черновиков этого сообщения, `only_drafts` — других вызовов, кроме черновиков, нет. Ошибки (все — `InvalidInput`): `UnknownRecipient` (никого не нашлось), `NotVerbatim` (слова владельца не отделить), `DraftTooLong` (длиннее `DRAFT_TEXT_MAX = 4096`), пустой текст.
+- `owners_words(said, proposed, *, names, others=(), only_drafts=True, asked=False) -> Words` в `verbatim.py` — слова владельца для «дословно».
+- `Draft`: `recipient`, `username`, `text`, `url` (`None`, если ссылка длиннее `DRAFT_URL_MAX = 4096`), `chat_url` (чат без текста или ссылка-приглашение), `verbatim`, `later`, `reworded` («дословно» в сообщении есть, но не ясно о чём: текст модели, с предупреждением).
+- `RecipientChoice`: `pending_id`, `query`, `text`, `candidates` (не больше `DRAFT_CHOICES_MAX = 8`), `has_more` — подходят и другие.
+- `pick_recipient(uow, pending_id, recipient_id) -> Draft | Result` — кнопка `to:`; фиксировать транзакцию после отправки черновика, тогда при сбое кнопка работает снова. Повторное нажатие — `Result` «уже выполнено», истёкшее — `PendingExpired`, чужое или не из списка — `NotFound`.
 
 ### `update_settings`
 
