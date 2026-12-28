@@ -1,7 +1,5 @@
 # Запуск и настройка
 
-> Код ещё не написан (см. [PROJECT_STATE.md](PROJECT_STATE.md)). Команды ниже описывают целевой процесс и уточняются по мере реализации этапа M0.
-
 ## Что понадобится
 
 | Что | Где взять |
@@ -11,7 +9,7 @@
 | Ключ Groq | [console.groq.com](https://console.groq.com) |
 | Ключ Gemini | [aistudio.google.com](https://aistudio.google.com) |
 | Токен Notion | [app.notion.com/developers/connections](https://app.notion.com/developers/connections) → внутреннее подключение; пошагово — в разделе [Notion](#4-notion) |
-| Для продакшена | VPS (около $4–6/мес), домен, указывающий на VPS |
+| Для продакшена | VPS (около $4–6/мес). Домен нужен только для webhook |
 
 ## Переменные окружения
 
@@ -23,7 +21,7 @@
 | --- | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | да | Токен бота |
 | `TELEGRAM_WEBHOOK_SECRET` | да | Случайная строка для заголовка `X-Telegram-Bot-Api-Secret-Token`: 16–256 символов `A-Z`, `a-z`, `0-9`, `_`, `-` (проверяется при старте). Рекомендуется `openssl rand -hex 32` — 64 символа |
-| `TELEGRAM_WEBHOOK_URL` | прод | `https://<домен>/telegram/webhook` |
+| `TELEGRAM_WEBHOOK_URL` | для webhook | `https://<домен>/telegram/webhook` |
 | `OWNER_TELEGRAM_ID` | да | Единственный разрешённый пользователь |
 | `GROQ_API_KEY` | да | Whisper и основная LLM. Можно несколько ключей через запятую: отвергнутый ключ заменяется следующим |
 | `GEMINI_API_KEY` | да | Запасная LLM. Можно несколько ключей через запятую |
@@ -51,7 +49,7 @@ openssl rand -hex 32
 cp .env.example .env            # заполнить значения
 docker compose up -d --build    # база + миграции + бот
 docker compose logs -f app      # должно быть «Run polling for bot @…»
-docker compose restart app      # после правки .env
+docker compose up -d            # после правки .env (restart новые значения не подхватит)
 docker compose up -d --build app  # после правки кода
 ```
 
@@ -81,34 +79,74 @@ mypy app
 
 ## Продакшен на VPS
 
+На сервере бот работает через long polling, как и локально: домен, HTTPS и открытые порты, кроме SSH, не нужны. Вебхук — [необязательный вариант](#3-webhook-необязательно).
+
+С одним токеном работает только один бот. Второй запуск (например, `docker compose up` на ПК) даёт ошибку `Conflict: terminated by other getUpdates`. Для разработки заведите отдельного тестового бота.
+
 ### 1. Подготовка сервера
 
-- Создать пользователя с sudo, добавить SSH-ключ.
-- В `/etc/ssh/sshd_config`: `PasswordAuthentication no`, `PermitRootLogin no`.
-- Установить fail2ban.
-- Firewall: открыть только 22 и 443 (и 80 — на время выпуска сертификата, если нужно для ACME).
-- Установить Docker и Docker Compose.
+Проверено на Ubuntu 26.04, 1 ядро, 1,6 ГБ памяти. Команды — от `root`. До последнего шага убедитесь, что вход по SSH-ключу работает, и не закрывайте открытую сессию.
+
+```bash
+apt update && apt upgrade -y
+apt install -y fail2ban ufw git gnupg rsync cron docker.io docker-compose-v2 docker-buildx
+adduser --disabled-password --gecos "" deploy
+usermod -aG docker deploy
+install -d -m 700 -o deploy -g deploy /home/deploy/.ssh
+install -m 600 -o deploy -g deploy /root/.ssh/authorized_keys /home/deploy/.ssh/authorized_keys
+ufw allow 22/tcp && ufw enable
+```
+
+Запретить вход по паролю:
+
+```bash
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/00-hardening.conf
+sshd -t && systemctl reload ssh
+```
+
+`root` входит только по ключу: у `deploy` нет пароля, а значит, и `sudo`. Группа `docker` по правам равна `root`, поэтому ключ `deploy` берегите так же.
 
 ### 2. Развёртывание
 
+Команды — от `deploy`.
+
 ```bash
-git clone <repo> assistant
-cd assistant
+git clone https://github.com/AzizjonMukhtorov/am-ai-personal-assistant.git ~/assistant
+cd ~/assistant
 cp .env.example .env
-chmod 600 .env                  # заполнить значения
-docker compose up -d --build
-docker compose exec app alembic upgrade head
+chmod 600 .env                  # заполнить значения; BOT_MODE=--polling
+docker compose up -d --build    # база + миграции + бот
+docker compose logs -f app      # должно быть «Run polling for bot @…»
 ```
 
-PostgreSQL слушает только внутреннюю сеть Docker — порт наружу не публикуется. HTTPS обеспечивает Caddy или Nginx + Let's Encrypt (выбор — открытый вопрос в [PROJECT_STATE.md](PROJECT_STATE.md)).
+PostgreSQL слушает только внутреннюю сеть Docker — порт наружу не публикуется.
 
-### 3. Webhook
-
-В `.env` на сервере — `BOT_MODE=--webhook` и `TELEGRAM_WEBHOOK_URL`. Приложение регистрирует webhook при старте с `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` и слушает порт 8000 внутри сети Docker (снаружи — через Caddy/Nginx). Без `TELEGRAM_WEBHOOK_URL` запуск в режиме webhook останавливается с понятной ошибкой. Проверить:
+**Перенос существующего бота.** Вместо заполнения `.env` скопируйте его со старой машины вместе с базой: в ней задачи, настройки, расписание и связь с Notion.
 
 ```bash
-curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
+# на старой машине: сначала остановить бота
+docker compose stop app
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > assistant.dump
 ```
+
+```bash
+# на сервере, до первого запуска app
+docker compose up -d --wait db
+docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --exit-on-error' < assistant.dump
+docker compose up -d --build
+```
+
+Файл `assistant.dump` не зашифрован: после проверки удалите его.
+
+### 3. Webhook (необязательно)
+
+Нужны домен, указывающий на сервер, и HTTPS-прокси, например Caddy; в проекте прокси нет, вариант на сервере не проверялся. В `.env` — `BOT_MODE=--webhook` и `TELEGRAM_WEBHOOK_URL`. Приложение регистрирует webhook при старте с `TELEGRAM_WEBHOOK_URL` и `TELEGRAM_WEBHOOK_SECRET` и слушает порт 8000 внутри сети Docker. Без `TELEGRAM_WEBHOOK_URL` запуск в этом режиме останавливается с понятной ошибкой. В файрволе откройте 80 и 443. Проверить:
+
+```bash
+curl -s https://<домен>/health
+```
+
+В режиме polling адреса `/health` нет.
 
 ### 4. Notion
 
@@ -132,39 +170,79 @@ curl -s "https://api.telegram.org/bot$TELEGRAM_BOT_TOKEN/getWebhookInfo"
 ### 5. Проверка
 
 ```bash
-curl -s https://<домен>/health
-docker compose logs -f app
+docker compose ps
+docker compose logs --tail 100 app
 ```
 
 Напишите боту «завтра в 10 проверить бота» — должна прийти карточка задачи.
 
 ## Обновление
 
+На сервере, от `deploy`. Миграции применяются сами при старте.
+
 ```bash
-git pull
-docker compose up -d --build
-docker compose exec app alembic upgrade head
+~/backup.sh
+cd ~/assistant && git pull && docker compose up -d --build
 ```
 
 Регулярно обновляйте систему (`apt upgrade`) и базовые образы Docker.
 
 ## Бэкапы и восстановление
 
-Ежедневный бэкап по cron, хранение 14 дней, шифрование, копия вне сервера (место хранения — открытый вопрос).
+Ежедневный зашифрованный бэкап по cron, хранение 14 дней. Пока скрипт живёт на сервере, вне репозитория; скрипт с тестами — F-58. Команды — от `deploy`.
+
+Пароль шифрования. Сохраните его в менеджере паролей: без него копии не открыть.
 
 ```bash
-# бэкап
-docker compose exec -T db pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB" \
-  | gpg --symmetric --cipher-algo AES256 -o "backup-$(date +%F).dump.gpg"
+mkdir -p ~/backups && (umask 077; openssl rand -hex 32 > ~/.backup-pass)
 ```
+
+`~/backup.sh` (права `700`):
 
 ```bash
-# восстановление
-gpg -d backup-YYYY-MM-DD.dump.gpg \
-  | docker compose exec -T db pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean
+#!/bin/bash
+set -euo pipefail
+umask 077
+cd ~/assistant
+out=~/backups/assistant-$(date +%F).dump.gpg
+docker compose exec -T db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' </dev/null \
+  | gpg --batch --yes --pinentry-mode loopback --passphrase-file ~/.backup-pass \
+        --symmetric --cipher-algo AES256 -o "$out.tmp"
+mv "$out.tmp" "$out"
+find ~/backups -name '*.dump.gpg' -mtime +14 -delete
+echo "$(date -Is) ok $out"
 ```
 
-Проверяйте восстановление хотя бы раз в месяц.
+Строка в `crontab -e` (время сервера — UTC, 22:00 = 03:00 в Душанбе):
+
+```
+0 22 * * * $HOME/backup.sh >> $HOME/backup.log 2>&1
+```
+
+Копию вне сервера пока забирают вручную, с ПК:
+
+```bash
+rsync -av deploy@<IP сервера>:backups/ ~/assistant-backups/
+```
+
+Восстановление (заменяет текущие данные):
+
+```bash
+cd ~/assistant
+docker compose stop app
+gpg --batch --pinentry-mode loopback --passphrase-file ~/.backup-pass -d ~/backups/assistant-YYYY-MM-DD.dump.gpg \
+  | docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d "$POSTGRES_DB" --clean --if-exists --exit-on-error'
+docker compose up -d
+```
+
+Проверяйте восстановление хотя бы раз в месяц — в отдельную базу, не трогая рабочую:
+
+```bash
+docker compose exec -T db sh -c 'createdb -U "$POSTGRES_USER" restore_check'
+gpg --batch --pinentry-mode loopback --passphrase-file ~/.backup-pass -d ~/backups/assistant-YYYY-MM-DD.dump.gpg \
+  | docker compose exec -T db sh -c 'pg_restore -U "$POSTGRES_USER" -d restore_check --exit-on-error'
+docker compose exec -T db sh -c 'psql -U "$POSTGRES_USER" -d restore_check -Atc "select count(*) from tasks"; dropdb -U "$POSTGRES_USER" restore_check'
+```
 
 ## Если секрет утёк
 
