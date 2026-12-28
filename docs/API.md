@@ -242,17 +242,25 @@ class Ambiguous(BaseModel):
 | `recipient` | string | да | Получатель, как его назвал владелец, в именительном падеже |
 | `intent` | string | да | Готовый текст сообщения; при «дословно» — слова владельца |
 | `verbatim` | bool | нет | «дословно» → текст не переформулируется |
-| `send_at` | string (ISO datetime) | нет | Для отложенных (F-57); пока только пометка в ответе, неверное значение черновик не отменяет |
+| `send_at` | string (ISO datetime) | нет | Отложенное сообщение (F-57): `YYYY-MM-DDTHH:MM` в TZ пользователя; неверное или прошедшее значение черновик не отменяет |
 
 Пустые необязательные аргументы считаются непереданными. Из пересланного не вызывается (`ForwardedOnly`). Бот ничего не отправляет сам, только даёт владельцу текст и кнопку-ссылку: `https://t.me/<username>?text=...` при наличии username, иначе `https://t.me/share/url?url=&text=...`.
 
 **Реализация (F-56).** `app/services/messages/draft.py`, [ADR-036](DECISIONS.md#adr-036-черновик--ссылка-кнопка-дословно-берётся-из-сообщения-владельца).
 
-- `draft_message(uow, *, recipient, text, verbatim=False, later=False, said=None, others=(), only_drafts=True) -> Draft | RecipientChoice`. `said` — сообщение владельца (`execute_calls(..., said=...)`, для голосового — расшифровка), `others` — получатели других черновиков этого сообщения, `only_drafts` — других вызовов, кроме черновиков, нет. Ошибки (все — `InvalidInput`): `UnknownRecipient` (никого не нашлось), `NotVerbatim` (слова владельца не отделить), `DraftTooLong` (длиннее `DRAFT_TEXT_MAX = 4096`), пустой текст.
+- `draft_message(uow, *, recipient, text, verbatim=False, send_at="", said=None, others=(), only_drafts=True) -> Draft | RecipientChoice | Scheduled`. `said` — сообщение владельца (`execute_calls(..., said=...)`, для голосового — расшифровка), `others` — получатели других черновиков этого сообщения, `only_drafts` — других вызовов, кроме черновиков, нет. Ошибки (все — `InvalidInput`): `UnknownRecipient` (никого не нашлось), `NotVerbatim` (слова владельца не отделить), `DraftTooLong` (длиннее `DRAFT_TEXT_MAX = 4096`), пустой текст.
 - `owners_words(said, proposed, *, names, others=(), only_drafts=True, asked=False) -> Words` в `verbatim.py` — слова владельца для «дословно».
-- `Draft`: `recipient`, `username`, `text`, `url` (`None`, если ссылка длиннее `DRAFT_URL_MAX = 4096`), `chat_url` (чат без текста или ссылка-приглашение), `verbatim`, `later`, `reworded` («дословно» в сообщении есть, но не ясно о чём: текст модели, с предупреждением).
+- `Draft`: `recipient`, `username`, `text`, `url` (`None`, если ссылка длиннее `DRAFT_URL_MAX = 4096`), `chat_url` (чат без текста или ссылка-приглашение), `verbatim`, `later` (время не разобрано), `past` (время прошло), `reworded` («дословно» в сообщении есть, но не ясно о чём: текст модели, с предупреждением).
 - `RecipientChoice`: `pending_id`, `query`, `text`, `candidates` (не больше `DRAFT_CHOICES_MAX = 8`), `has_more` — подходят и другие.
-- `pick_recipient(uow, pending_id, recipient_id) -> Draft | Result` — кнопка `to:`; фиксировать транзакцию после отправки черновика, тогда при сбое кнопка работает снова. Повторное нажатие — `Result` «уже выполнено», истёкшее — `PendingExpired`, чужое или не из списка — `NotFound`.
+- `pick_recipient(uow, pending_id, recipient_id) -> Draft | Scheduled | Result` — кнопка `to:`; фиксировать транзакцию после отправки ответа, тогда при сбое кнопка работает снова. Для отложенного дописывает получателя и возвращает `Scheduled`; уже пришедшее или отменённое — `Result`. Повторное нажатие — `Result` «уже выполнено», истёкшее — `PendingExpired`, чужое или не из списка — `NotFound`.
+
+**Отложенные сообщения (F-57).** Тот же модуль, [ADR-037](DECISIONS.md#adr-037-отложенное-сообщение--строка-scheduled_events-и-одно-ежеминутное-задание).
+
+- `Scheduled`: `event_id`, `run_at` (UTC), `timezone`, `recipient`, `username`, `text`, `verbatim`, `reworded`. У `RecipientChoice` отложенного заданы `event_id`, `run_at`, `timezone`.
+- `due_messages(uow) -> list[int]` — кому пора, пропущенные тоже.
+- `take_message(uow, event_id) -> Draft | None` — отметить отправленным и отдать черновик (`due`, `timezone`, `late`, `missing`: `not_chosen` / `gone`); фиксировать после отправки. Задание — `send_delayed_messages(bot, session_factory, *, clock=None)` в `app/scheduler/jobs.py`.
+- `cancel_message(uow, event_id) -> Result` — кнопка `unsched:`; повтор и уже пришедшее ничего не меняют, чужое — `NotFound`.
+- `move_delayed(uow, old, new)` — вызывается из `keep_local_dates` при смене пояса.
 
 ### `update_settings`
 
@@ -343,6 +351,7 @@ class Ambiguous(BaseModel):
 | `confirm:<pending_id>` / `reject:<pending_id>` | Подтвердить / отклонить действие |
 | `pick:<pending_id>:<task_id>` | Выбор задачи из нескольких совпадений текстовой ссылки; `pending_id` — 32 hex-цифры, действие `pick_task` |
 | `to:<pending_id>:<recipient_id>` | Кому черновик сообщения (F-56); `pending_id` — 32 hex-цифры, действие `pick_recipient` |
+| `unsched:<event_id>` | Отменить отправку отложенного сообщения (F-57) |
 | `done:<task_id>` | Выполнено |
 | `move:<task_id>:tomorrow` / `move:<task_id>:pick` | Перенести на завтра / выбрать дату |
 | `proj:new:<pending_id>` / `proj:pick:<pending_id>` / `proj:none:<pending_id>` / `proj:set:<pending_id>:<project_id>` | Неизвестный проект: создать / показать список / без проекта / выбрать из списка; `proj:new:` нет, если имя длиннее `PROJECT_NAME_MAX`. `pending_id` — 32 hex-цифры без дефисов, чтобы `proj:set:` уместился в 64 байта |
