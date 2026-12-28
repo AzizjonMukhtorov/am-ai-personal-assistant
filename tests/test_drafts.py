@@ -571,9 +571,9 @@ async def test_a_request_to_send_later_is_not_lost_silently(session_factory: Fac
 
     await chat.say("завтра в 9 напиши Алишеру, что опоздаю")
 
-    assert "Отложенные сообщения пока не умею" in texts_of(chat)
-    [url] = urls(chat)
-    assert carried(url) == "Опоздаю"
+    assert "1 января 2030, 09:00" in texts_of(chat)
+    assert "Опоздаю" in texts_of(chat)
+    assert urls(chat) == []
 
 
 async def test_an_empty_send_at_is_not_given(session_factory: Factory) -> None:  # noqa: F811
