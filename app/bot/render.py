@@ -26,6 +26,8 @@ from app.services.results import (
     NotionRefusal,
     NotionSchemaBreak,
     PeriodReport,
+    RecipientChoice,
+    Scheduled,
     SettingsView,
     TaskBrief,
     TaskList,
@@ -407,17 +409,54 @@ def render_draft(draft: Draft, limit: int) -> list[str]:
     """
     header = texts.DRAFT_HEADER_VERBATIM if draft.verbatim else texts.DRAFT_HEADER
     header = header.format(who=recipient_label(draft.recipient, draft.username))
+    notes = []
+    if draft.due is not None:
+        due = format_due(draft.due, has_time=True, timezone=draft.timezone)
+        note = texts.DELAYED_LATE if draft.late else texts.DELAYED_NOW
+        notes.append(note.format(when=due))
+    if draft.missing is not None:
+        missing = texts.DELAYED_GONE if draft.missing == "gone" else texts.DELAYED_NOT_CHOSEN
+        notes.append(missing)
     if draft.later:
-        header = f"{texts.DRAFT_LATER}\n\n{header}"
+        notes.append(texts.DRAFT_LATER)
+    if draft.past:
+        notes.append(texts.DRAFT_PAST)
     if draft.reworded:
-        header = f"{texts.DRAFT_REWORDED}\n\n{header}"
-    parts = split_text(draft.text, limit)
+        notes.insert(0, texts.DRAFT_REWORDED)
+    header = "\n\n".join([*notes, header])
     if draft.url is None:
-        copied = [f"<pre>{escape(part)}</pre>" for part in parts]
+        copied = [f"<pre>{escape(part)}</pre>" for part in split_text(draft.text, limit)]
         return [escape(f"{header}\n{texts.DRAFT_TOO_LONG}"), *copied]
-    if telegram_length(header) + 2 + telegram_length(draft.text) <= limit:
-        return [f"{escape(header)}\n\n{escape(draft.text)}"]
-    return [escape(header), *(escape(part) for part in parts)]
+    return _with_text(header, draft.text, limit)
+
+
+def render_scheduled(scheduled: Scheduled, limit: int) -> list[str]:
+    """When the draft will come, for whom, and its text."""
+    header = texts.SCHEDULED_VERBATIM if scheduled.verbatim else texts.SCHEDULED
+    header = header.format(
+        when=format_due(scheduled.run_at, has_time=True, timezone=scheduled.timezone),
+        who=recipient_label(scheduled.recipient, scheduled.username),
+    )
+    if scheduled.reworded:
+        header = f"{texts.DRAFT_REWORDED}\n\n{header}"
+    return _with_text(header, scheduled.text, limit)
+
+
+def render_delayed_whom(choice: RecipientChoice, query: str, limit: int) -> list[str]:
+    """Who a delayed message is for; `query` is the name as it is to be shown."""
+    assert choice.run_at is not None
+    header = texts.DELAYED_WHOM.format(
+        when=format_due(choice.run_at, has_time=True, timezone=choice.timezone), query=query
+    )
+    if choice.has_more:
+        header += f"\n{texts.DRAFT_WHOM_MORE}"
+    return _with_text(header, choice.text, limit)
+
+
+def _with_text(header: str, text: str, limit: int) -> list[str]:
+    if telegram_length(header) + 2 + telegram_length(text) <= limit:
+        return [f"{escape(header)}\n\n{escape(text)}"]
+    return [escape(header), *(escape(part) for part in split_text(text, limit))]
 
 
 def telegram_length(text: str) -> int:

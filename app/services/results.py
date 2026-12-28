@@ -4,6 +4,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import StrEnum
+from typing import Literal
 from uuid import UUID
 
 from pydantic import BaseModel
@@ -81,8 +82,27 @@ class Draft(BaseModel):
     url: str | None  # carries the text; None when too long for a button
     chat_url: str | None  # the chat itself: offered without the text when `url` is None
     verbatim: bool
-    later: bool  # asked for later, which the bot cannot do yet (F-57)
+    later: bool  # asked for later, but the time is unclear: it comes at once
     # «дословно» is in the message, but not clearly about this text: the model worded it.
+    reworded: bool = False
+    past: bool = False  # asked for a time that is over: it comes at once
+    # The rest is about a delayed message being delivered (F-57).
+    due: datetime | None = None  # when it was to come, UTC
+    timezone: str = ""
+    late: bool = False
+    missing: Literal["not_chosen", "gone"] | None = None  # why there is no recipient
+
+
+class Scheduled(BaseModel):
+    """A draft that will come at `run_at`; the recipient is known."""
+
+    event_id: int
+    run_at: datetime  # UTC
+    timezone: str
+    recipient: str
+    username: str | None
+    text: str
+    verbatim: bool
     reworded: bool = False
 
 
@@ -100,6 +120,10 @@ class RecipientChoice(BaseModel):
     text: str
     candidates: list[RecipientBrief]
     has_more: bool = False  # more recipients fit than are offered
+    # Set for a delayed message: it comes at `run_at`, chosen or not.
+    event_id: int | None = None
+    run_at: datetime | None = None
+    timezone: str = ""
 
 
 class NotionDeletion(BaseModel):

@@ -51,6 +51,7 @@ from app.ai.prompts import build_messages, claims_action, names_time, retry_mess
 from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
+    cancel_send_keyboard,
     confirm_keyboard,
     draft_keyboard,
     recipient_pick_keyboard,
@@ -62,7 +63,9 @@ from app.bot.keyboards import (
 )
 from app.bot.render import (
     format_due,
+    render_delayed_whom,
     render_draft,
+    render_scheduled,
     render_settings,
     render_task_card,
     render_task_list,
@@ -100,6 +103,7 @@ from app.services.results import (
     PendingAction,
     RecipientChoice,
     Result,
+    Scheduled,
     SenderStatus,
     TaskList,
 )
@@ -378,9 +382,19 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
         parts = render_draft(result, TELEGRAM_TEXT_MAX)
         keyboard = draft_keyboard(result)
         return [(part, None) for part in parts[:-1]] + [(parts[-1], keyboard)]
+    if isinstance(result, Scheduled):
+        parts = render_scheduled(result, TELEGRAM_TEXT_MAX)
+        keyboard = cancel_send_keyboard(result.event_id)
+        return [(part, None) for part in parts[:-1]] + [(parts[-1], keyboard)]
     if isinstance(result, RecipientChoice):
+        keyboard = recipient_pick_keyboard(
+            result.pending_id, result.candidates, event_id=result.event_id
+        )
+        if result.run_at is not None:
+            name = _shorten(result.query, PROJECT_NAME_MAX)
+            parts = render_delayed_whom(result, name, TELEGRAM_TEXT_MAX)
+            return [(part, None) for part in parts[:-1]] + [(parts[-1], keyboard)]
         query = escape(_shorten(result.query, PROJECT_NAME_MAX))
-        keyboard = recipient_pick_keyboard(result.pending_id, result.candidates)
         question = texts.DRAFT_WHOM.format(query=query)
         if result.has_more:
             question += f"\n{texts.DRAFT_WHOM_MORE}"

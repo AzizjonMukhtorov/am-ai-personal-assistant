@@ -11,6 +11,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from app.services.dates import on_day
+from app.services.messages.draft import move_delayed
 from app.services.reminders.conditions import LATE
 from app.services.uow import UnitOfWork
 
@@ -41,6 +42,7 @@ async def keep_local_dates(uow: UnitOfWork, old: ZoneInfo, new: ZoneInfo) -> Non
         log.before = _moved_snapshot(log.before, moved)
         log.after = _moved_snapshot(log.after, moved)
     await _move_evening_reminders(uow, new)
+    await move_delayed(uow, old, new)
     await uow.session.flush()
 
 

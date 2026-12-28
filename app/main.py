@@ -38,6 +38,7 @@ from app.scheduler.jobs import (
     configure,
     reschedule,
     schedule_briefings,
+    schedule_delayed,
     schedule_evening_briefings,
     schedule_monthly_reports,
     schedule_reminders,
@@ -174,6 +175,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     # judged by the limit of this version, not of the one that stored the job.
     components.scheduler.start(paused=True)
     schedule_reminders(components.scheduler)
+    schedule_delayed(components.scheduler)
     # On an empty database the owner is not there yet, and the daily jobs are per user.
     async with components.session_factory() as session:
         await get_or_create_user(session, settings.owner_telegram_id, settings.default_timezone)

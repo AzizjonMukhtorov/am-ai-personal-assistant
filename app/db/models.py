@@ -63,6 +63,21 @@ class RecipientKind(StrEnum):
     GROUP = "group"
 
 
+class EventKind(StrEnum):
+    REMINDER = "reminder"
+    BRIEFING_MORNING = "briefing_morning"
+    BRIEFING_EVENING = "briefing_evening"
+    REPORT_WEEKLY = "report_weekly"
+    REPORT_MONTHLY = "report_monthly"
+    DELAYED_MESSAGE = "delayed_message"
+
+
+class EventStatus(StrEnum):
+    SCHEDULED = "scheduled"
+    DONE = "done"
+    CANCELLED = "cancelled"
+
+
 def pg_enum(enum: type[StrEnum], name: str) -> Enum:
     """Native PostgreSQL enum stored by value; the type is created by migrations."""
     return Enum(
@@ -345,3 +360,23 @@ class NotionOutbox(Base):
     )
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ScheduledEvent(Base):
+    """One thing to be done at a moment: so far only a delayed message (F-57)."""
+
+    __tablename__ = "scheduled_events"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('scheduled', 'done', 'cancelled')", name="scheduled_events_status"
+        ),
+        Index("ix_scheduled_events_due", "run_at", postgresql_where=text("status = 'scheduled'")),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    kind: Mapped[EventKind] = mapped_column(pg_enum(EventKind, "event_kind"))
+    run_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # Any: shape depends on kind. The text of a message is dropped once it is sent.
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    status: Mapped[str] = mapped_column(Text, server_default=EventStatus.SCHEDULED.value)

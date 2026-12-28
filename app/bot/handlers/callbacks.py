@@ -1,4 +1,4 @@
-"""Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:, to:.
+"""Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:, to:, unsched:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
 the result. Buttons of a task card (edit:, card:, `move:<id>:pick`) are in `card`.
@@ -24,7 +24,7 @@ from app.db.models import Project, User
 from app.services.assistant import CallOutcome, pick_task
 from app.services.dialog.service import remember_results
 from app.services.errors import NotFound, PendingExpired, ProjectArchived, ServiceError
-from app.services.messages.draft import pick_recipient
+from app.services.messages.draft import cancel_message, pick_recipient
 from app.services.pending.service import confirm_pending, reject_pending
 from app.services.projects.service import (
     choose_project,
@@ -52,6 +52,7 @@ def create_router() -> Router:
     router.callback_query.register(on_project_button, F.data.startswith("proj:"))
     router.callback_query.register(on_pick_button, F.data.startswith("pick:"))
     router.callback_query.register(on_recipient_button, F.data.startswith("to:"))
+    router.callback_query.register(on_cancel_send_button, F.data.startswith("unsched:"))
     router.include_router(card.create_router())
     return router
 
@@ -263,6 +264,29 @@ async def on_recipient_button(
         return
 
     await answer_button(callback, _toast(drafted.message) if isinstance(drafted, Result) else None)
+    await _remove_buttons(callback)
+
+
+async def on_cancel_send_button(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """unsched:<event_id>: do not send a delayed message."""
+    try:
+        event_id = _parse_id((callback.data or "").removeprefix("unsched:"))
+    except ValueError:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            result = await cancel_message(uow, event_id)
+            await uow.commit()
+    except NotFound:
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
+        return
+
+    await answer_button(callback, _toast(result.message))
     await _remove_buttons(callback)
 
 

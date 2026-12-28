@@ -16,6 +16,7 @@ from app.db.models import ActionLog, NotionOutbox, Project, Task
 from app.services.categories.repository import CategoryRepository
 from app.services.clock import Clock, SystemClock
 from app.services.dialog.repository import DialogRepository
+from app.services.messages.events import ScheduledEventRepository
 from app.services.messages.repository import RecipientRepository
 from app.services.notion import queued
 from app.services.notion.repository import OutboxRepository
@@ -59,6 +60,7 @@ class UnitOfWork:
         self.pending = PendingRepository(self.session, self.user_id)
         self.action_log = ActionLogRepository(self.session, self.user_id)
         self.recipients = RecipientRepository(self.session, self.user_id)
+        self.events = ScheduledEventRepository(self.session, self.user_id)
         self.dialog = DialogRepository(self.session, self.user_id)
         self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)

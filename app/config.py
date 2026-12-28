@@ -49,6 +49,8 @@ PENDING_TTL_MINUTES = 15
 DRAFT_TEXT_MAX = 4096
 DRAFT_URL_MAX = 4096
 DRAFT_CHOICES_MAX = 8
+# A delayed message that comes this much after its time says that it is late.
+DELAYED_LATE_MINUTES = 5
 
 # Most projects listed under «Выбрать из существующих».
 PROJECT_PICK_LIMIT = 20

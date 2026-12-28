@@ -8,7 +8,8 @@ that left the window or the last DIALOG_HISTORY_LIMIT.
 """
 
 from collections.abc import Sequence
-from datetime import timedelta
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
 from app.db.models import DialogMessage
@@ -19,6 +20,7 @@ from app.services.results import (
     PendingAction,
     RecipientChoice,
     Result,
+    Scheduled,
     TaskList,
 )
 from app.services.uow import UnitOfWork
@@ -65,6 +67,15 @@ async def _save(uow: UnitOfWork, messages: Sequence[DialogMessage]) -> None:
     await uow.dialog.prune(uow.clock.now() - window, DIALOG_HISTORY_LIMIT)
 
 
+def _delayed(run_at: datetime, timezone: str) -> str:
+    """When a delayed message comes, and that no function can take it back."""
+    local = run_at.astimezone(ZoneInfo(timezone))
+    return (
+        f"придёт владельцу {local:%Y-%m-%d %H:%M}, отменить можно только кнопкой "
+        "«Отменить отправку»"
+    )
+
+
 async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
     result = outcome.result
     if outcome.error is not None or result is None:
@@ -77,9 +88,18 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
         )
     if isinstance(result, RecipientChoice):
         names = ", ".join(candidate.name for candidate in result.candidates)
+        when = ""
+        if result.run_at is not None:
+            when = f"отложенное {_delayed(result.run_at, result.timezone)}; "
         return (
-            f"{outcome.tool}: ждёт выбора получателя кнопкой ({names}); "
+            f"{outcome.tool}: {when}ждёт выбора получателя кнопкой ({names}); "
             f"текст: {' '.join(result.text.split())}"
+        )
+    if isinstance(result, Scheduled):
+        how = " дословно" if result.verbatim else ""
+        return (
+            f"{outcome.tool}: отложенное сообщение{how} для {result.recipient} "
+            f"{_delayed(result.run_at, result.timezone)}; текст: {' '.join(result.text.split())}"
         )
     if isinstance(result, Ambiguous):
         tasks = ", ".join(_task(c.id, c.title) for c in result.candidates)

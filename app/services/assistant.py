@@ -49,6 +49,7 @@ from app.services.results import (
     PendingAction,
     RecipientChoice,
     Result,
+    Scheduled,
     TaskBrief,
     TaskList,
 )
@@ -109,7 +110,9 @@ class SavedCall:
 @dataclass(frozen=True)
 class CallOutcome:
     tool: str
-    result: Result | PendingAction | Ambiguous | TaskList | Draft | RecipientChoice | None = None
+    result: (
+        Result | PendingAction | Ambiguous | TaskList | Draft | RecipientChoice | Scheduled | None
+    ) = None
     error: ServiceError | None = None
     # Project names the model gave that match no active project (buttons: F-26).
     unknown_projects: tuple[str, ...] = ()
@@ -221,9 +224,9 @@ async def _execute(
 ) -> CallOutcome:
     if forwarded is not None and call.name != "create_task":
         raise ForwardedOnly(call.name[:40])
-    arguments, later = call.arguments, False
+    arguments, send_at = call.arguments, ""
     if call.name == DRAFT_TOOL:
-        arguments, later = _without_send_at(arguments)
+        arguments, send_at = _split_send_at(arguments)
     parsed = parse_call(call.name, arguments)
     await check_call(uow, parsed)
     args = parsed.args
@@ -252,7 +255,7 @@ async def _execute(
             recipient=args.recipient,
             text=args.intent,
             verbatim=args.verbatim,
-            later=later,
+            send_at=send_at,
             said=said,
             others=[
                 str(other.arguments.get("recipient") or "")
@@ -280,13 +283,13 @@ async def _execute(
     return _outcome(parsed, await delete_task(uow, task_id))
 
 
-def _without_send_at(arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """The arguments of a draft with no time to send it, and whether there was one.
+def _split_send_at(arguments: dict[str, Any]) -> tuple[dict[str, Any], str]:
+    """The arguments of a draft apart from the time to send it, as the model wrote it.
 
-    Until F-57 the time only adds a note, so a wrong one must not cost the owner the text.
+    The service judges the time: a wrong one must not cost the owner the text.
     """
     given = str(arguments.get("send_at") or "").strip()
-    return {key: value for key, value in arguments.items() if key != "send_at"}, bool(given)
+    return {key: value for key, value in arguments.items() if key != "send_at"}, given
 
 
 def _settings_data(args: UpdateSettingsArgs) -> UpdateSettingsData:

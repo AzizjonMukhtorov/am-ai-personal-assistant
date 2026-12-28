@@ -7,16 +7,30 @@ owner's own message (`verbatim`), so the model cannot change a character of it (
 
 A draft waiting for a button keeps its text in `pending_actions` until it is shown or
 expires; then the text is dropped.
+
+With a time to send it (F-57) the draft is kept in `scheduled_events` instead and comes to
+the owner at that moment; an unclear or past time gives the draft at once. A recipient not
+chosen by then does not lose the text: the owner picks the chat in Telegram. The row keeps
+the text only until it is sent or cancelled (ADR-037).
 """
 
 import unicodedata
 from collections.abc import Sequence
-from typing import Any
+from datetime import UTC, datetime, timedelta
+from typing import Any, Literal
 from urllib.parse import quote
 from uuid import UUID
+from zoneinfo import ZoneInfo
 
-from app.config import DRAFT_CHOICES_MAX, DRAFT_TEXT_MAX, DRAFT_URL_MAX
-from app.db.models import Recipient
+from app.config import (
+    DELAYED_LATE_MINUTES,
+    DRAFT_CHOICES_MAX,
+    DRAFT_TEXT_MAX,
+    DRAFT_URL_MAX,
+    DUE_MAX_FUTURE_DAYS,
+)
+from app.db.models import EventKind, EventStatus, Recipient, ScheduledEvent
+from app.services.dates import parse_iso_moment, user_timezone
 from app.services.errors import (
     DraftTooLong,
     InvalidInput,
@@ -27,7 +41,7 @@ from app.services.errors import (
 from app.services.messages.service import find_recipients
 from app.services.messages.verbatim import owners_words
 from app.services.pending.service import create_pending, register_tool
-from app.services.results import Draft, RecipientBrief, RecipientChoice, Result
+from app.services.results import Draft, RecipientBrief, RecipientChoice, Result, Scheduled
 from app.services.uow import UnitOfWork
 
 PICK_RECIPIENT_TOOL = "pick_recipient"
@@ -39,15 +53,16 @@ async def draft_message(
     recipient: str,
     text: str,
     verbatim: bool = False,
-    later: bool = False,
+    send_at: str = "",
     said: str | None = None,
     others: Sequence[str] = (),
     only_drafts: bool = True,
-) -> Draft | RecipientChoice:
+) -> Draft | RecipientChoice | Scheduled:
     """The draft for `recipient`, or the question who it is.
 
     `said` is the owner's message, `others` are the recipients of its other drafts,
-    `only_drafts` says that it asks for nothing else.
+    `only_drafts` says that it asks for nothing else. `send_at` is the model's time to send
+    it: a clear one ahead delays the draft, any other one gives it now.
     UnknownRecipient, NotVerbatim, DraftTooLong, InvalidInput (empty text).
     """
     matches = await find_recipients(uow, recipient)
@@ -68,12 +83,47 @@ async def draft_message(
         raise InvalidInput("an empty draft")
     if len(text) > DRAFT_TEXT_MAX:
         raise DraftTooLong("a draft over one message")
+    run_at, problem = await _send_time(uow, send_at)
+    later, past = problem == "unclear", problem == "past"
     if matches.certain is not None:
-        return _draft(matches.certain, text, verbatim=verbatim, later=later, reworded=reworded)
+        if run_at is None:
+            return _draft_to(
+                matches.certain,
+                text,
+                verbatim=verbatim,
+                later=later,
+                past=past,
+                reworded=reworded,
+            )
+        found = matches.certain
+        event = await _delay(uow, run_at, text, found.id, found.name, verbatim, reworded)
+        return await _scheduled(uow, event, found)
     candidates = [
         RecipientBrief(id=found.id, name=found.name, username=found.username)
         for found in matches.recipients[:DRAFT_CHOICES_MAX]
     ]
+    summary = f"Кому: «{recipient}»?"
+    ids = [c.id for c in candidates]
+    has_more = len(matches) > len(candidates)
+    if run_at is not None:
+        event = await _delay(uow, run_at, text, None, recipient, verbatim, reworded)
+        pending = await create_pending(
+            uow, PICK_RECIPIENT_TOOL, {"event": event.id, "candidates": ids}, summary=summary
+        )
+        row = await uow.pending.get(pending.id)
+        assert row is not None  # just created
+        row.expires_at = max(row.expires_at, run_at)  # the choice is open until it comes
+        await uow.session.flush()
+        return RecipientChoice(
+            pending_id=pending.id,
+            query=recipient,
+            text=text,
+            candidates=candidates,
+            has_more=has_more,
+            event_id=event.id,
+            run_at=run_at,
+            timezone=(await user_timezone(uow)).key,
+        )
     pending = await create_pending(
         uow,
         PICK_RECIPIENT_TOOL,
@@ -81,22 +131,27 @@ async def draft_message(
             "text": text,
             "verbatim": verbatim,
             "later": later,
+            "past": past,
             "reworded": reworded,
-            "candidates": [c.id for c in candidates],
+            "candidates": ids,
         },
-        summary=f"Кому: «{recipient}»?",
+        summary=summary,
     )
     return RecipientChoice(
         pending_id=pending.id,
         query=recipient,
         text=text,
         candidates=candidates,
-        has_more=len(matches) > len(candidates),
+        has_more=has_more,
     )
 
 
-async def pick_recipient(uow: UnitOfWork, pending_id: UUID, recipient_id: int) -> Draft | Result:
+async def pick_recipient(
+    uow: UnitOfWork, pending_id: UUID, recipient_id: int
+) -> Draft | Scheduled | Result:
     """The saved draft for the chosen recipient, as it is in the directory now.
+
+    A delayed one only gets its recipient and still comes at its time.
 
     The row stays locked until the entry point commits, and it commits only once the draft
     is shown: a failure leaves the button working, a second press meanwhile waits.
@@ -115,16 +170,86 @@ async def pick_recipient(uow: UnitOfWork, pending_id: UUID, recipient_id: int) -
     found = await uow.recipients.get(recipient_id)
     if found is None:
         raise NotFound(f"recipient {recipient_id}")
+    if "event" in saved:
+        event = await uow.events.lock(saved["event"])
+        if event is None:
+            raise NotFound(f"delayed message {saved['event']}")
+        row.resolved_at = now
+        if event.status != EventStatus.SCHEDULED:
+            await uow.session.flush()
+            return _closed(event)
+        event.payload = {**event.payload, "recipient_id": found.id, "name": found.name}
+        await uow.session.flush()
+        return await _scheduled(uow, event, found)
     row.resolved_at = now
     row.arguments = {key: value for key, value in saved.items() if key != "text"}
     await uow.session.flush()
-    return _draft(
+    return _draft_to(
         found,
         saved["text"],
         verbatim=saved["verbatim"],
         later=saved["later"],
+        past=saved.get("past", False),
         reworded=saved.get("reworded", False),
     )
+
+
+async def due_messages(uow: UnitOfWork) -> list[int]:
+    """IDs of delayed messages to send now, the missed ones too."""
+    return await uow.events.due_ids(uow.clock.now())
+
+
+async def take_message(uow: UnitOfWork, event_id: int) -> Draft | None:
+    """Mark the message sent and return its draft; None if it is not to be sent any more.
+
+    The recipient is read now. The caller sends the draft before the commit, so a failed
+    one is tried again.
+    """
+    now = uow.clock.now()
+    event = await uow.events.lock_due(event_id, now)
+    if event is None:
+        return None
+    saved = event.payload
+    chosen = saved["recipient_id"]
+    found = None if chosen is None else await uow.recipients.get(chosen)
+    missing: Literal["not_chosen", "gone"] | None = None
+    if found is None:
+        missing = "not_chosen" if chosen is None else "gone"
+    draft = _draft(
+        saved["name"] if found is None else found.name,
+        None if found is None else found.username,
+        None if found is None else found.link,
+        saved["text"],
+        verbatim=saved["verbatim"],
+        reworded=saved["reworded"],
+    )
+    draft.due = event.run_at
+    draft.timezone = (await user_timezone(uow)).key
+    draft.late = now - event.run_at > timedelta(minutes=DELAYED_LATE_MINUTES)
+    draft.missing = missing
+    _close(event, EventStatus.DONE)
+    await uow.session.flush()
+    return draft
+
+
+async def cancel_message(uow: UnitOfWork, event_id: int) -> Result:
+    """Do not send a delayed message; NotFound if it is not the user's."""
+    event = await uow.events.lock(event_id)
+    if event is None:
+        raise NotFound(f"delayed message {event_id}")
+    if event.status != EventStatus.SCHEDULED:
+        return _closed(event)
+    _close(event, EventStatus.CANCELLED)
+    await uow.session.flush()
+    return Result(ok=True, message="Отправка отменена")
+
+
+async def move_delayed(uow: UnitOfWork, old: ZoneInfo, new: ZoneInfo) -> None:
+    """Keep the local date and time of the messages still ahead in the new time zone."""
+    for event in await uow.events.lock_ahead(uow.clock.now()):
+        local = event.run_at.astimezone(old).replace(tzinfo=new)
+        event.run_at = local.astimezone(UTC)
+    await uow.session.flush()
 
 
 async def forget_expired_texts(uow: UnitOfWork) -> None:
@@ -140,26 +265,123 @@ async def _refuse_confirm(uow: UnitOfWork, arguments: dict[str, Any]) -> Result:
 register_tool(PICK_RECIPIENT_TOOL, _refuse_confirm)
 
 
+async def _send_time(
+    uow: UnitOfWork, value: str
+) -> tuple[datetime | None, Literal["past", "unclear"] | None]:
+    """The moment to delay a draft to, or why it cannot wait; neither means now."""
+    value = value.strip()
+    if not value:
+        return None, None
+    now = uow.clock.now()
+    try:
+        at = parse_iso_moment(value, await user_timezone(uow))
+    except (ValueError, OverflowError):  # OverflowError: the first or the last year
+        return None, "unclear"
+    if at > now + timedelta(days=DUE_MAX_FUTURE_DAYS):
+        return None, "unclear"
+    if at < now.replace(second=0, microsecond=0):
+        return None, "past"
+    return (at if at > now else None), None
+
+
+async def _delay(
+    uow: UnitOfWork,
+    run_at: datetime,
+    text: str,
+    recipient_id: int | None,
+    name: str,
+    verbatim: bool,
+    reworded: bool,
+) -> ScheduledEvent:
+    event = ScheduledEvent(
+        user_id=uow.user_id,
+        kind=EventKind.DELAYED_MESSAGE,
+        run_at=run_at,
+        payload={
+            "text": text,
+            "recipient_id": recipient_id,
+            "name": name,
+            "verbatim": verbatim,
+            "reworded": reworded,
+        },
+        status=EventStatus.SCHEDULED.value,
+    )
+    uow.events.add(event)
+    await uow.session.flush()
+    return event
+
+
+async def _scheduled(uow: UnitOfWork, event: ScheduledEvent, recipient: Recipient) -> Scheduled:
+    return Scheduled(
+        event_id=event.id,
+        run_at=event.run_at,
+        timezone=(await user_timezone(uow)).key,
+        recipient=recipient.name,
+        username=recipient.username,
+        text=event.payload["text"],
+        verbatim=event.payload["verbatim"],
+        reworded=event.payload["reworded"],
+    )
+
+
+def _close(event: ScheduledEvent, status: EventStatus) -> None:
+    """The text is not kept once the message is sent or cancelled."""
+    event.status = status.value
+    event.payload = {key: value for key, value in event.payload.items() if key != "text"}
+
+
+def _closed(event: ScheduledEvent) -> Result:
+    done = "отменено" if event.status == EventStatus.CANCELLED else "пришло"
+    return Result(ok=True, message=f"Это сообщение уже {done}")
+
+
+def _draft_to(
+    recipient: Recipient,
+    text: str,
+    *,
+    verbatim: bool,
+    later: bool,
+    past: bool,
+    reworded: bool,
+) -> Draft:
+    draft = _draft(
+        recipient.name,
+        recipient.username,
+        recipient.link,
+        text,
+        verbatim=verbatim,
+        reworded=reworded,
+    )
+    draft.later, draft.past = later, past
+    return draft
+
+
 def _draft(
-    recipient: Recipient, text: str, *, verbatim: bool, later: bool, reworded: bool
+    name: str,
+    username: str | None,
+    link: str | None,
+    text: str,
+    *,
+    verbatim: bool,
+    reworded: bool,
 ) -> Draft:
     """A @username opens its chat with the text, anyone else the chat chooser."""
     encoded = quote(text, safe="")
-    if recipient.username:
-        chat: str | None = f"https://t.me/{recipient.username}"
+    if username:
+        chat: str | None = f"https://t.me/{username}"
         url = f"{chat}?text={encoded}"
     else:
-        chat = recipient.link
+        chat = link
         url = f"https://t.me/share/url?url=&text={encoded}"
     fits = len(url) <= DRAFT_URL_MAX
     return Draft(
-        recipient=recipient.name,
-        username=recipient.username,
+        recipient=name,
+        username=username,
         text=text,
         url=url if fits else None,
         chat_url=chat,
         verbatim=verbatim,
-        later=later,
+        later=False,
         reworded=reworded,
     )
 

@@ -448,17 +448,30 @@ def draft_keyboard(draft: Draft) -> InlineKeyboardMarkup | None:
 
 
 def recipient_pick_keyboard(
-    pending_id: UUID, candidates: Sequence[RecipientBrief]
+    pending_id: UUID, candidates: Sequence[RecipientBrief], *, event_id: int | None = None
 ) -> InlineKeyboardMarkup:
-    """One button per recipient: `to:<pending>:<recipient>`."""
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text=recipient_label(candidate.name, candidate.username),
-                    callback_data=f"to:{pending_id.hex}:{candidate.id}",
-                )
-            ]
-            for candidate in candidates
+    """One button per recipient: `to:<pending>:<recipient>`.
+
+    A delayed message (`event_id`) may also be cancelled here.
+    """
+    rows = [
+        [
+            InlineKeyboardButton(
+                text=recipient_label(candidate.name, candidate.username),
+                callback_data=f"to:{pending_id.hex}:{candidate.id}",
+            )
         ]
-    )
+        for candidate in candidates
+    ]
+    if event_id is not None:
+        rows.append([_cancel_send(event_id)])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def cancel_send_keyboard(event_id: int) -> InlineKeyboardMarkup:
+    """`unsched:<event>` under a delayed message."""
+    return InlineKeyboardMarkup(inline_keyboard=[[_cancel_send(event_id)]])
+
+
+def _cancel_send(event_id: int) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=texts.BUTTON_CANCEL_SEND, callback_data=f"unsched:{event_id}")

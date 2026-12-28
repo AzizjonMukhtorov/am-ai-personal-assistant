@@ -24,6 +24,7 @@ from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import (
     TelegramAPIError,
+    TelegramBadRequest,
     TelegramNetworkError,
     TelegramRetryAfter,
     TelegramServerError,
@@ -36,10 +37,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
 from app.bot import texts
-from app.bot.keyboards import evening_keyboard, task_card_keyboard, task_list_keyboard
+from app.bot.keyboards import (
+    draft_keyboard,
+    evening_keyboard,
+    task_card_keyboard,
+    task_list_keyboard,
+)
 from app.bot.render import (
     render_day_plan,
     render_day_review,
+    render_draft,
     render_monthly_report,
     render_task_card,
     render_task_list,
@@ -56,6 +63,7 @@ from app.services.assistant import task_view
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, day_review, deadlines_after
+from app.services.messages.draft import due_messages, take_message
 from app.services.notion import reports as notion_reports
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.reports.service import conclusion, monthly_report, weekly_report
@@ -64,11 +72,13 @@ from app.services.uow import UnitOfWork
 from app.services.users import get_user, list_users
 
 REMINDERS_JOB_ID = "reminders"
+DELAYED_JOB_ID = "delayed_messages"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
 MORNING_JOB_PREFIX = "morning_briefing:"
 EVENING_JOB_PREFIX = "evening_briefing:"
 WEEKLY_JOB_PREFIX = "weekly_report:"
 MONTHLY_JOB_PREFIX = "monthly_report:"
+TELEGRAM_TEXT_MAX = 4096
 # A scheduled message Telegram could not take is tried again this often, for this long.
 RETRY_EVERY = timedelta(minutes=1)
 RETRY_FOR = timedelta(hours=1)
@@ -105,6 +115,10 @@ def schedule_reminders(scheduler: AsyncIOScheduler) -> None:
     scheduler.add_job(
         reminders_job, CronTrigger(second=0), id=REMINDERS_JOB_ID, replace_existing=True
     )
+
+
+def schedule_delayed(scheduler: AsyncIOScheduler) -> None:
+    scheduler.add_job(delayed_job, CronTrigger(second=0), id=DELAYED_JOB_ID, replace_existing=True)
 
 
 async def schedule_user_jobs(
@@ -843,3 +857,59 @@ async def _send(bot: Bot, uow: UnitOfWork, user: User, reminder_id: int) -> None
     )
     await uow.commit()
     logger.info("reminder sent", extra={"user_id": user.id, "action": "reminder"})
+
+
+async def delayed_job() -> None:
+    assert _context is not None  # set before the scheduler starts
+    await send_delayed_messages(_context.bot, _context.session_factory)
+
+
+async def send_delayed_messages(
+    bot: Bot, session_factory: async_sessionmaker[AsyncSession], *, clock: Clock | None = None
+) -> None:
+    """Send every delayed message whose time has come, however long ago (F-57).
+
+    A failed one waits for the next run.
+    """
+    async with session_factory() as session:
+        users = await list_users(session)
+    for user in users:
+        async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
+            event_ids = await due_messages(uow)
+        for event_id in event_ids:
+            async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
+                try:
+                    await _send_delayed(bot, uow, user, event_id)
+                except TelegramAPIError as exc:  # leaving without a commit keeps it unsent
+                    logger.warning(
+                        "delayed message not sent: %s",
+                        type(exc).__name__,
+                        extra={"user_id": user.id, "action": "delayed_message"},
+                    )
+
+
+async def _send_delayed(bot: Bot, uow: UnitOfWork, user: User, event_id: int) -> None:
+    draft = await take_message(uow, event_id)
+    if draft is None:
+        return
+    parts = render_draft(draft, TELEGRAM_TEXT_MAX)
+    for part in parts[:-1]:
+        await bot.send_message(chat_id=user.telegram_id, text=part, parse_mode=ParseMode.HTML)
+    keyboard = draft_keyboard(draft)
+    try:
+        await bot.send_message(
+            chat_id=user.telegram_id,
+            text=parts[-1],
+            reply_markup=keyboard,
+            parse_mode=ParseMode.HTML,
+        )
+    except TelegramBadRequest:  # the text survives a link Telegram does not take
+        if keyboard is None:
+            raise
+        logger.warning("link button refused", extra={"action": "draft_link"})
+        await bot.send_message(chat_id=user.telegram_id, text=parts[-1], parse_mode=ParseMode.HTML)
+        await bot.send_message(
+            chat_id=user.telegram_id, text=texts.DRAFT_BUTTON_REFUSED, parse_mode=None
+        )
+    await uow.commit()
+    logger.info("delayed message sent", extra={"user_id": user.id, "action": "delayed_message"})
