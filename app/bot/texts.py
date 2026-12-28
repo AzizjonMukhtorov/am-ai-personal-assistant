@@ -122,6 +122,7 @@ TOOL_LABELS = {
     "delete_task": "удалить задачу",
     "search_tasks": "найти задачи",
     "create_project": "создать проект",
+    "add_recipient": "добавить получателя",
     "draft_message": "подготовить сообщение",
     "update_settings": "изменить настройки",
 }
@@ -131,12 +132,24 @@ REASON_UNKNOWN_TOOL = "неизвестное действие"
 REASON_NOT_SUPPORTED = "пока не умею"
 REASON_FORWARDED_ONLY = "из пересланного сообщения можно только создать задачу"
 REASON_NO_MATCH = "не нашёл такую задачу"
+REASON_BAD_USERNAME = "неверный @username: латинские буквы, цифры и «_», от 4 до 32 знаков"
+REASON_RECIPIENT_EXISTS = "такое имя или псевдоним уже у другого получателя"
 REASON_PROJECT_EXISTS = "проект с таким названием или псевдонимом уже есть"
 REASON_PROJECT_ARCHIVED = "такой проект уже есть в архиве"
 REASON_UNKNOWN_PROJECT = "не знаю такой проект"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"
 REASON_OTHER = "ошибка"
+
+# About the author of a forwarded message.
+RECIPIENT_ADDED = "👤 Добавил в получатели: {who}."
+RECIPIENT_NO_USERNAME = "{name} (без @username)"
+RECIPIENT_NAME_TAKEN = (
+    "👤 В получателях уже есть «{name}» {known}. Пересылка его не меняет. Если это тот же "
+    "человек, напишите: «добавь {name}, @{username}». Другого добавьте под другим именем."
+)
+RECIPIENT_KNOWN_AS = "с ником @{username}"
+RECIPIENT_WITHOUT_USERNAME = "без @username"
 
 SETTINGS_TITLE = "⚙️ <b>Настройки</b>"
 SETTINGS_SAVED = "Настройки сохранены."

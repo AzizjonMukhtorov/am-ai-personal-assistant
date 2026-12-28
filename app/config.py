@@ -48,6 +48,10 @@ PENDING_TTL_MINUTES = 15
 # Most projects listed under «Выбрать из существующих».
 PROJECT_PICK_LIMIT = 20
 
+# Longest name or alias of a recipient, and most aliases of one.
+RECIPIENT_NAME_MAX = 100
+RECIPIENT_ALIASES_MAX = 10
+
 # Longest name of a project the bot offers to create, in characters.
 PROJECT_NAME_MAX = 100
 

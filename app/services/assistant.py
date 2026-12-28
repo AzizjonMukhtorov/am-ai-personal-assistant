@@ -39,6 +39,7 @@ from app.services.errors import (
     PendingExpired,
     ServiceError,
 )
+from app.services.messages.service import add_recipient
 from app.services.pending.service import create_pending, register_tool
 from app.services.projects.service import match_projects, propose_project
 from app.services.results import Ambiguous, PendingAction, Result, TaskBrief, TaskList
@@ -47,6 +48,7 @@ from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
 from app.services.tools import (
+    AddRecipientArgs,
     CompleteTaskArgs,
     CreateProjectArgs,
     CreateTaskArgs,
@@ -215,6 +217,11 @@ async def _execute(
             description=args.description,
         )
         return _outcome(parsed, proposal)
+    if isinstance(args, AddRecipientArgs):
+        added = await add_recipient(
+            uow, name=args.name, username=args.username, aliases=args.aliases, kind=args.kind
+        )
+        return _outcome(parsed, added)
     if isinstance(args, UpdateSettingsArgs):
         return _outcome(parsed, await update_settings(uow, _settings_data(args)))
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):

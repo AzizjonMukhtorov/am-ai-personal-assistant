@@ -129,6 +129,29 @@ class UnitOfWork:
         await self.session.flush()
         return log.id
 
+    async def log(
+        self,
+        action: str,
+        entity_type: str,
+        entity_id: int,
+        before: dict[str, Any] | None,
+        after: dict[str, Any],
+    ) -> None:
+        """Log a change of a record that does not go to Notion and cannot be undone."""
+        self.session.add(
+            ActionLog(
+                user_id=self.user_id,
+                action=action,
+                entity_type=entity_type,
+                entity_id=entity_id,
+                before=before,
+                after=after,
+                origin=self.origin,
+                created_at=self.clock.now(),
+            )
+        )
+        await self.session.flush()
+
     async def snapshot(self, entity: Task | Project) -> dict[str, Any]:
         """The entity as stored, for action_log; a task also carries its project IDs.
 

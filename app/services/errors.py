@@ -33,6 +33,14 @@ class UnknownProject(InvalidInput):
     """A search names a project that matches none of the user's active ones."""
 
 
+class BadUsername(InvalidInput):
+    """Not a Telegram @username or t.me address."""
+
+
+class RecipientExists(InvalidInput):
+    """A name, alias or @username already belongs to another recipient."""
+
+
 class ForwardedOnly(ServiceError):
     """A forwarded text may only create tasks; any other call it proposes is refused."""
 

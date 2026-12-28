@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from app.db.models import TaskKind, TaskPriority, TaskStatus
+from app.db.models import RecipientKind, TaskKind, TaskPriority, TaskStatus
 from app.services.dates import DATE_ONLY, DATE_TIME
 from app.services.errors import InvalidInput, NotFound
 from app.services.uow import UnitOfWork
@@ -235,6 +235,23 @@ class CreateProjectArgs(_Args):
     description: OptionalText | None = Field(default=None, description="Описание проекта")
 
 
+class AddRecipientArgs(_Args):
+    """Add a person or a group to the recipients of messages, or complete one of them.
+
+    Only when the user asks to remember a recipient, not to make a task.
+    """
+
+    name: Text = Field(description="Имя получателя или группы в именительном падеже: «Анвар»")
+    username: Text | None = Field(
+        default=None,
+        description="@username или ссылка t.me, только если названы в сообщении; не выдумывай",
+    )
+    aliases: list[Text] = Field(
+        default=[], description="Как ещё называют получателя: «жена», «команда»"
+    )
+    kind: RecipientKind | None = Field(default=None, description="person — человек, group — группа")
+
+
 class DraftMessageArgs(_Args):
     """Draft a message for the owner to send; the bot never sends it itself."""
 
@@ -303,6 +320,7 @@ TOOLS: dict[str, type[_Args]] = {
     "delete_task": DeleteTaskArgs,
     "search_tasks": SearchTasksArgs,
     "create_project": CreateProjectArgs,
+    "add_recipient": AddRecipientArgs,
     "draft_message": DraftMessageArgs,
     "update_settings": UpdateSettingsArgs,
 }

@@ -32,6 +32,23 @@ REFUSED_PAGE = "page"
 MISSING_PAGE = "missing"
 
 
+class SenderStatus(StrEnum):
+    """What became of the author of a forwarded message."""
+
+    ADDED = "added"
+    KNOWN = "known"
+    NAME_TAKEN = "name_taken"  # another or no username under this name: left to the owner
+
+
+class ForwardedSender(BaseModel):
+    """The author of a forwarded message and the directory of recipients."""
+
+    status: SenderStatus
+    name: str
+    username: str | None = None  # as forwarded
+    known_username: str | None = None  # of the recipient that has the name
+
+
 class NotionDeletion(BaseModel):
     """Many tasks whose pages are in the trash of Notion: are they to be deleted?"""
 

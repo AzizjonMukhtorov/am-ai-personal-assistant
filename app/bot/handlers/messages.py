@@ -14,13 +14,16 @@ is asked once more, then the owner is told that nothing was saved. It is also as
 more when the message names a time or a reminder but no tool was called.
 
 A forwarded text goes to the model as data with `create_task` as the only tool,
-and the services refuse any other call it proposes.
+and the services refuse any other call it proposes. The person a message is
+forwarded from is added to the recipients before the model is asked, and the owner
+is told after the answers.
 
 A voice message is transcribed first; a failed transcript is answered with its
 error. Otherwise the owner sees what was heard and the transcript takes the
 text's path, forwarded or not, and the services mark created tasks as voice.
 """
 
+import logging
 from html import escape
 from pathlib import Path
 from typing import Protocol
@@ -35,6 +38,7 @@ from aiogram.types import (
     MessageOriginHiddenUser,
     MessageOriginUser,
 )
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
@@ -58,6 +62,7 @@ from app.services.context import build_ai_context
 from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
 from app.services.errors import (
+    BadUsername,
     ForwardedOnly,
     NightEveningTime,
     NoMatch,
@@ -65,11 +70,20 @@ from app.services.errors import (
     NotSupported,
     ProjectArchived,
     ProjectExists,
+    RecipientExists,
     ServiceError,
     UnknownProject,
 )
+from app.services.messages.service import add_forwarded_sender
 from app.services.projects.service import can_create, offer_project
-from app.services.results import Ambiguous, PendingAction, Result, TaskList
+from app.services.results import (
+    Ambiguous,
+    ForwardedSender,
+    PendingAction,
+    Result,
+    SenderStatus,
+    TaskList,
+)
 from app.services.settings.service import settings_view
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tools import UnknownTool, tool_definitions
@@ -83,6 +97,11 @@ TELEGRAM_TEXT_MAX = 4096
 
 # Longest reference to the origin of a forwarded text.
 SOURCE_REF_MAX = 300
+
+# Telegram's own account: login codes and service notices come from it.
+TELEGRAM_SERVICE_ID = 777000
+
+logger = logging.getLogger(__name__)
 
 Answer = tuple[str, InlineKeyboardMarkup | None]
 
@@ -121,7 +140,10 @@ async def on_forwarded(
     ai: AIClient,
 ) -> None:
     forwarded = Forwarded(source_ref=_source_ref(message))
+    notice = await _remember_sender(message, user, session_factory)
     await _handle(message, user, session_factory, ai, forwarded, message.text or "")
+    if notice:
+        await message.answer(notice, parse_mode=None)
 
 
 async def on_voice(
@@ -139,6 +161,9 @@ async def on_voice(
     async def download(path: Path) -> None:
         await bot.download(voice, destination=path)
 
+    notice = await _remember_sender(message, user, session_factory)
+    if notice:
+        await message.answer(notice, parse_mode=None)
     transcript = await stt.transcribe(voice.duration, download)
     if not transcript.ok or not transcript.text:
         await message.answer(transcript.error or texts.NOTHING_TO_DO, parse_mode=None)
@@ -157,6 +182,70 @@ async def on_voice(
         heard,
         transcript=heard,
         reschedule=reschedule,
+    )
+
+
+async def _remember_sender(
+    message: Message, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> str | None:
+    """Add the person the message was forwarded from to the recipients; what to tell.
+
+    Its own transaction, and a failure here does not stop the task being made.
+    """
+    sender = _sender(message)
+    if sender is None:
+        return None
+    name, username = sender
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            found = await add_forwarded_sender(uow, name=name, username=username)
+            await uow.commit()
+    except (SQLAlchemyError, OSError) as exc:
+        # Only the type: the text of a database error holds the name.
+        logger.error(
+            "recipient not saved: %s",
+            type(exc).__name__,
+            extra={"user_id": user.id, "action": "recipient_failed"},
+        )
+        return None
+    return _sender_notice(found)
+
+
+def _sender(message: Message) -> tuple[str, str | None] | None:
+    """Name and username of the person a message was forwarded from.
+
+    None for the owner, a bot, Telegram itself, a group or a channel. A hidden account
+    has only a name.
+    """
+    origin, owner = message.forward_origin, message.from_user
+    assert owner is not None  # the owner middleware lets only the owner through
+    if isinstance(origin, MessageOriginUser):
+        sender = origin.sender_user
+        if sender.is_bot or sender.id in (owner.id, TELEGRAM_SERVICE_ID):
+            return None
+        return sender.full_name, sender.username
+    if isinstance(origin, MessageOriginHiddenUser) and origin.sender_user_name != owner.full_name:
+        return origin.sender_user_name, None
+    return None
+
+
+def _sender_notice(sender: ForwardedSender | None) -> str | None:
+    if sender is None or sender.status == SenderStatus.KNOWN:
+        return None
+    if sender.status == SenderStatus.ADDED:
+        who = (
+            f"{sender.name} (@{sender.username})"
+            if sender.username
+            else texts.RECIPIENT_NO_USERNAME.format(name=sender.name)
+        )
+        return texts.RECIPIENT_ADDED.format(who=who)
+    known = (
+        texts.RECIPIENT_KNOWN_AS.format(username=sender.known_username)
+        if sender.known_username
+        else texts.RECIPIENT_WITHOUT_USERNAME
+    )
+    return texts.RECIPIENT_NAME_TAKEN.format(
+        name=sender.name, known=known, username=sender.username
     )
 
 
@@ -316,6 +405,11 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_NOT_SUPPORTED
     if isinstance(error, ForwardedOnly):
         return texts.REASON_FORWARDED_ONLY
+    # The recipient errors are InvalidInput, so they are checked first.
+    if isinstance(error, BadUsername):
+        return texts.REASON_BAD_USERNAME
+    if isinstance(error, RecipientExists):
+        return texts.REASON_RECIPIENT_EXISTS
     # NoMatch is a NotFound, so it is checked first.
     if isinstance(error, NoMatch):
         return texts.REASON_NO_MATCH
