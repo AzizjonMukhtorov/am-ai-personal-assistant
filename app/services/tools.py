@@ -101,6 +101,32 @@ class _Args(BaseModel):
         return self
 
 
+class _NewArgs(_Args):
+    """Arguments for something new: an empty optional one is one not given.
+
+    Models fill the arguments they have nothing for with "" or null. Not for changes, where
+    an empty value could wipe what is stored.
+    """
+
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_is_not_given(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        optional = {name for name, field in cls.model_fields.items() if not field.is_required()}
+        given = {key: v for key, v in data.items() if key not in optional or not _empty(v)}
+        return {
+            key: [item for item in v if not _empty(item)]
+            if key in optional and isinstance(v, list)
+            else v
+            for key, v in given.items()
+        }
+
+
+def _empty(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 class TaskRef(_Args):
     """A task by ID or by a text query; exactly one of them."""
 
@@ -128,7 +154,7 @@ CATEGORY_HELP = "Название одной из категорий польз�
 TASK_REF_HELP = "Какая задача: ровно одно из id или query"
 
 
-class CreateTaskArgs(_Args):
+class CreateTaskArgs(_NewArgs):
     """Create a task or a meeting."""
 
     title: Text = Field(description="Короткое название задачи на русском")
@@ -224,7 +250,7 @@ class SearchTasksArgs(_Args):
     )
 
 
-class CreateProjectArgs(_Args):
+class CreateProjectArgs(_NewArgs):
     """Create a project; always asks for confirmation."""
 
     name: Text = Field(description="Название проекта")
@@ -235,7 +261,7 @@ class CreateProjectArgs(_Args):
     description: OptionalText | None = Field(default=None, description="Описание проекта")
 
 
-class AddRecipientArgs(_Args):
+class AddRecipientArgs(_NewArgs):
     """Add a person or a group to the recipients of messages, or complete one of them.
 
     Only when the user asks to remember a recipient, not to make a task.
@@ -250,23 +276,6 @@ class AddRecipientArgs(_Args):
         default=[], description="Как ещё называют получателя: «жена», «команда»"
     )
     kind: RecipientKind | None = Field(default=None, description="person — человек, group — группа")
-
-    @model_validator(mode="before")
-    @classmethod
-    def _empty_is_not_given(cls, data: Any) -> Any:
-        """Models fill the arguments they have nothing for with "" or null."""
-        if not isinstance(data, dict):
-            return data
-        optional = {"username", "aliases", "kind"}
-        given = {key: v for key, v in data.items() if key not in optional or not _empty(v)}
-        aliases = given.get("aliases")
-        if isinstance(aliases, list):
-            given["aliases"] = [alias for alias in aliases if not _empty(alias)]
-        return given
-
-
-def _empty(value: Any) -> bool:
-    return value is None or (isinstance(value, str) and not value.strip())
 
 
 class DraftMessageArgs(_Args):
