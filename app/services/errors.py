@@ -41,6 +41,10 @@ class RecipientExists(InvalidInput):
     """A name, alias or @username already belongs to another recipient."""
 
 
+class DraftTooLong(InvalidInput):
+    """The text of a draft does not fit one Telegram message."""
+
+
 class UnknownRecipient(InvalidInput):
     """No recipient has the name a message is drafted for."""
 

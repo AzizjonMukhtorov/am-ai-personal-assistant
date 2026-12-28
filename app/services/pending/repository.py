@@ -1,9 +1,10 @@
 """Pending action queries, always limited to one user."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from uuid import UUID
 
-from sqlalchemy import delete, select
+from sqlalchemy import Text, cast, delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import PendingAction
@@ -50,6 +51,20 @@ class PendingRepository:
             .limit(1)
         )
         return found is not None
+
+    async def drop_expired(self, tool_name: str, argument: str, now: datetime) -> None:
+        """Remove one argument from the expired actions of this kind; the rows stay."""
+        await self._session.execute(
+            update(PendingAction)
+            .where(
+                PendingAction.user_id == self._user_id,
+                PendingAction.tool_name == tool_name,
+                PendingAction.expires_at <= now,
+                PendingAction.arguments.has_key(argument),
+            )
+            .values(arguments=PendingAction.arguments.op("-")(cast(argument, Text)))
+            .execution_options(synchronize_session=False)
+        )
 
     async def forget(self, tool_name: str) -> None:
         """Remove every action of this kind."""

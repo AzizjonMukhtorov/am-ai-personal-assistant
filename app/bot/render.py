@@ -1,5 +1,6 @@
 """Rendering of tasks as Telegram messages (HTML parse mode)."""
 
+import unicodedata
 from collections.abc import Sequence
 from datetime import datetime
 from html import escape
@@ -400,14 +401,55 @@ def recipient_label(name: str, username: str | None) -> str:
 def render_draft(draft: Draft, limit: int) -> list[str]:
     """One message with the draft, or a header and the text apart: nothing is cut.
 
+    `limit` is Telegram's, which counts an emoji as two; a longer text takes more messages.
+
     A text without its link is preformatted, so that a tap copies it.
     """
     header = texts.DRAFT_HEADER_VERBATIM if draft.verbatim else texts.DRAFT_HEADER
     header = header.format(who=recipient_label(draft.recipient, draft.username))
     if draft.later:
         header = f"{texts.DRAFT_LATER}\n\n{header}"
+    if draft.reworded:
+        header = f"{texts.DRAFT_REWORDED}\n\n{header}"
+    parts = split_text(draft.text, limit)
     if draft.url is None:
-        return [escape(f"{header}\n{texts.DRAFT_TOO_LONG}"), f"<pre>{escape(draft.text)}</pre>"]
-    if len(header) + 2 + len(draft.text) <= limit:
+        copied = [f"<pre>{escape(part)}</pre>" for part in parts]
+        return [escape(f"{header}\n{texts.DRAFT_TOO_LONG}"), *copied]
+    if telegram_length(header) + 2 + telegram_length(draft.text) <= limit:
         return [f"{escape(header)}\n\n{escape(draft.text)}"]
-    return [escape(header), escape(draft.text)]
+    return [escape(header), *(escape(part) for part in parts)]
+
+
+def telegram_length(text: str) -> int:
+    """The length as Telegram counts it, in UTF-16 units: most emoji are two."""
+    return len(text) + sum(char > "\uffff" for char in text)
+
+
+def split_text(text: str, limit: int) -> list[str]:
+    """Parts of at most `limit` as Telegram counts; joined, they are the text.
+
+    Cut after a line, else after a word, else between characters. A part with nothing to
+    see is dropped: Telegram takes no such message.
+    """
+    parts = []
+    while telegram_length(text) > limit:
+        end = size = 0
+        while size + telegram_length(text[end]) <= limit:
+            size += telegram_length(text[end])
+            end += 1
+        half = end // 2
+        cut = max(text.rfind("\n", half, end), 0) or max(text.rfind(" ", half, end), 0)
+        end = cut + 1 if cut else _between_characters(text, end)
+        parts.append(text[:end])
+        text = text[end:]
+    return [part for part in [*parts, text] if part.strip()]
+
+
+def _between_characters(text: str, end: int) -> int:
+    """`end`, or a little before it so as not to break an emoji made of several signs."""
+    for at in range(end, max(end - 20, 1), -1):
+        joined = text[at - 1] == "\u200d" or text[at] == "\u200d"
+        skin = "\U0001f3fb" <= text[at] <= "\U0001f3ff"
+        if not joined and not skin and not unicodedata.category(text[at]).startswith("M"):
+            return at
+    return end

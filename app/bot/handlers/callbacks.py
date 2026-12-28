@@ -10,8 +10,8 @@ from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, Message
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
@@ -227,21 +227,25 @@ async def on_recipient_button(
     user: User,
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
-    """to:<pending>:<recipient_id>: the draft for the chosen recipient."""
+    """to:<pending>:<recipient_id>: the draft for the chosen recipient.
+
+    Sent before the commit, unlike other answers: if Telegram does not take it, the choice
+    is not made and the same button works again. Until then a second press waits.
+    """
     parsed = _parse_pick_data(callback.data or "", "to")
     if parsed is None:
         await answer_button(callback, texts.BUTTON_BAD_DATA)
         return
     pending_id, recipient_id = parsed
-    answers: list[Answer] = []
 
     try:
         async with UnitOfWork(session_factory, user.id) as uow:
             drafted = await pick_recipient(uow, pending_id, recipient_id)
             if not isinstance(drafted, Result):
                 outcome = CallOutcome(tool="draft_message", result=drafted)
-                answers = await outcome_answers(uow, outcome)
                 await remember_results(uow, [outcome])
+                for text, markup in await outcome_answers(uow, outcome):
+                    await _send_draft(callback, text, markup)
             await uow.commit()
     except NotFound:
         await answer_button(callback, texts.BUTTON_NOT_FOUND)
@@ -253,18 +257,27 @@ async def on_recipient_button(
         _log_failure("to", exc)
         await answer_button(callback, texts.BUTTON_FAILED)
         return
+    except TelegramAPIError as exc:
+        logger.warning("draft not shown: %s", type(exc).__name__, extra={"action": "draft_failed"})
+        await answer_button(callback, texts.DRAFT_NOT_SHOWN)
+        return
 
     await answer_button(callback, _toast(drafted.message) if isinstance(drafted, Result) else None)
     await _remove_buttons(callback)
-    for text, markup in answers:
-        try:
-            await send_to_chat(callback, text, markup, ParseMode.HTML)
-        except TelegramBadRequest:
-            if not has_link(markup):
-                raise
-            logger.warning("link button refused", extra={"action": "draft_link"})
-            await send_to_chat(callback, text, parse_mode=ParseMode.HTML)
-            await send_to_chat(callback, texts.DRAFT_BUTTON_REFUSED)
+
+
+async def _send_draft(
+    callback: CallbackQuery, text: str, markup: InlineKeyboardMarkup | None
+) -> None:
+    """The text of a draft survives a link Telegram does not take."""
+    try:
+        await send_to_chat(callback, text, markup, ParseMode.HTML)
+    except TelegramBadRequest:
+        if not has_link(markup):
+            raise
+        logger.warning("link button refused", extra={"action": "draft_link"})
+        await send_to_chat(callback, text, parse_mode=ParseMode.HTML)
+        await send_to_chat(callback, texts.DRAFT_BUTTON_REFUSED)
 
 
 def _parse_pick_data(data: str, prefix: str = "pick") -> tuple[UUID, int] | None:

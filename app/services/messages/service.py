@@ -216,6 +216,16 @@ def _same_word(name: str, query: str) -> bool:
     )
 
 
+def is_called(word: str, names: Iterable[str]) -> bool:
+    """Whether `word` may be a case form of a word of one of the names."""
+    wanted = _key(word)
+    return any(_same_word(own, wanted) for name in names for own in WORD.findall(_key(name)))
+
+
+def same_name(one: str, other: str) -> bool:
+    return _key(one.strip()) == _key(other.strip())
+
+
 def _stems(word: str) -> set[str]:
     """The word and what is left of it without one ending."""
     return {word} | {

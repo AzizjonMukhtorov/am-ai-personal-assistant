@@ -227,6 +227,11 @@ _CLAIM = re.compile(
     r"|сохран[её]н|перенес[её]н|отмечен|запланирован|отправлен|подготовлен)[аоы]?)\b",
     re.IGNORECASE,
 )
+# Words of a message told to someone. The model also needs them to ask a question («Что вы
+# хотите, чтобы я написал?»), so they count only in a sentence that says it was done.
+_TOLD = re.compile(r"(?<!не )\b(?:написал|сообщил|ответил|сказал|предупредил)а?\b", re.IGNORECASE)
+_NOT_TOLD = re.compile(r"\?$|\b(?:чтобы|если|бы|ты|вы|кто|что именно)\b", re.IGNORECASE)
+_SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _QUOTED = re.compile(r"«[^»]*»|\"[^\"]*\"")
 # A clock time, a reminder or a change of mind in the owner's message: it is almost surely
 # about a task. A day alone is not enough, it is often small talk or half of an answer.
@@ -244,7 +249,11 @@ RETRY_NOTE = (
 
 def claims_action(text: str) -> bool:
     """Whether a reply says something was done; without a tool call that is never true."""
-    return _CLAIM.search(_QUOTED.sub(" ", text)) is not None
+    text = _QUOTED.sub(" ", text)
+    return _CLAIM.search(text) is not None or any(
+        _TOLD.search(sentence) and not _NOT_TOLD.search(sentence)
+        for sentence in _SENTENCE.findall(text)
+    )
 
 
 def names_time(text: str) -> bool:

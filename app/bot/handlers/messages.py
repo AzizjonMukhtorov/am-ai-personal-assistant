@@ -66,6 +66,7 @@ from app.bot.render import (
     render_settings,
     render_task_card,
     render_task_list,
+    split_text,
 )
 from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PROJECT_NAME_MAX, TITLE_SHOWN_MAX
@@ -76,6 +77,7 @@ from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
 from app.services.errors import (
     BadUsername,
+    DraftTooLong,
     ForwardedOnly,
     NightEveningTime,
     NoMatch,
@@ -202,9 +204,9 @@ async def on_voice(
 
 async def _show_heard(message: Message, heard: str) -> None:
     """Show the transcript; a refusal is only logged, so that the task is still made."""
-    text = _shorten(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX)
     try:
-        await message.answer(text, parse_mode=None)
+        for part in split_text(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX):
+            await message.answer(part, parse_mode=None)
     except TelegramAPIError as exc:
         logger.warning(
             "transcript not shown: %s", type(exc).__name__, extra={"action": "voice_heard"}
@@ -379,7 +381,10 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     if isinstance(result, RecipientChoice):
         query = escape(_shorten(result.query, PROJECT_NAME_MAX))
         keyboard = recipient_pick_keyboard(result.pending_id, result.candidates)
-        return [(texts.DRAFT_WHOM.format(query=query), keyboard)]
+        question = texts.DRAFT_WHOM.format(query=query)
+        if result.has_more:
+            question += f"\n{texts.DRAFT_WHOM_MORE}"
+        return [(question, keyboard)]
     if isinstance(result, Ambiguous):
         text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
@@ -464,6 +469,8 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_RECIPIENT_EXISTS
     if isinstance(error, UnknownRecipient):
         return texts.REASON_UNKNOWN_RECIPIENT
+    if isinstance(error, DraftTooLong):
+        return texts.REASON_DRAFT_TOO_LONG
     if isinstance(error, NotVerbatim):
         return texts.REASON_NOT_VERBATIM
     # NoMatch is a NotFound, so it is checked first.

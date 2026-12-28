@@ -82,6 +82,8 @@ class Draft(BaseModel):
     chat_url: str | None  # the chat itself: offered without the text when `url` is None
     verbatim: bool
     later: bool  # asked for later, which the bot cannot do yet (F-57)
+    # «дословно» is in the message, but not clearly about this text: the model worded it.
+    reworded: bool = False
 
 
 class RecipientBrief(BaseModel):
@@ -97,6 +99,7 @@ class RecipientChoice(BaseModel):
     query: str  # the name the model gave
     text: str
     candidates: list[RecipientBrief]
+    has_more: bool = False  # more recipients fit than are offered
 
 
 class NotionDeletion(BaseModel):

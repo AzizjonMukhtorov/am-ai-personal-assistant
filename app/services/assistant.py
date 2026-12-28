@@ -39,7 +39,7 @@ from app.services.errors import (
     PendingExpired,
     ServiceError,
 )
-from app.services.messages.draft import draft_message
+from app.services.messages.draft import draft_message, forget_expired_texts
 from app.services.messages.service import add_recipient
 from app.services.pending.service import create_pending, register_tool
 from app.services.projects.service import match_projects, propose_project
@@ -76,6 +76,7 @@ from app.services.uow import UnitOfWork
 logger = logging.getLogger(__name__)
 
 PICK_TOOL = "pick_task"
+DRAFT_TOOL = "draft_message"
 OPEN_STATUSES = frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS})
 TRANSCRIPT_LABEL = "Расшифровка голосового: "
 
@@ -139,11 +140,12 @@ async def execute_calls(
     """
     outcomes = []
     said = transcript or said
-    alone = len(calls) == 1
-    for call in calls:
+    await forget_expired_texts(uow)
+    for index, call in enumerate(calls):
+        siblings = [*calls[:index], *calls[index + 1 :]]
         savepoint = await uow.session.begin_nested()
         try:
-            outcome = await _execute(uow, call, forwarded, transcript, said=said, alone=alone)
+            outcome = await _execute(uow, call, forwarded, transcript, said, siblings)
         except ServiceError as exc:
             await savepoint.rollback()
             logger.info(
@@ -214,13 +216,15 @@ async def _execute(
     call: ProposedCall,
     forwarded: Forwarded | None = None,
     transcript: str | None = None,
-    *,
     said: str | None = None,
-    alone: bool = True,
+    siblings: Sequence[ProposedCall] = (),
 ) -> CallOutcome:
     if forwarded is not None and call.name != "create_task":
         raise ForwardedOnly(call.name[:40])
-    parsed = parse_call(call.name, call.arguments)
+    arguments, later = call.arguments, False
+    if call.name == DRAFT_TOOL:
+        arguments, later = _without_send_at(arguments)
+    parsed = parse_call(call.name, arguments)
     await check_call(uow, parsed)
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
@@ -248,9 +252,14 @@ async def _execute(
             recipient=args.recipient,
             text=args.intent,
             verbatim=args.verbatim,
-            later=args.send_at is not None,
+            later=later,
             said=said,
-            alone=alone,
+            others=[
+                str(other.arguments.get("recipient") or "")
+                for other in siblings
+                if other.name == DRAFT_TOOL
+            ],
+            only_drafts=all(other.name == DRAFT_TOOL for other in siblings),
         )
         return CallOutcome(tool=parsed.name, result=drafted)
     if isinstance(args, UpdateSettingsArgs):
@@ -269,6 +278,15 @@ async def _execute(
     if isinstance(args, CompleteTaskArgs):
         return _outcome(parsed, await complete_task(uow, task_id))
     return _outcome(parsed, await delete_task(uow, task_id))
+
+
+def _without_send_at(arguments: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """The arguments of a draft with no time to send it, and whether there was one.
+
+    Until F-57 the time only adds a note, so a wrong one must not cost the owner the text.
+    """
+    given = str(arguments.get("send_at") or "").strip()
+    return {key: value for key, value in arguments.items() if key != "send_at"}, bool(given)
 
 
 def _settings_data(args: UpdateSettingsArgs) -> UpdateSettingsData:
