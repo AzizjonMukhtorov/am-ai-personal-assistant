@@ -235,6 +235,11 @@ _CLAIM = re.compile(
 # хотите, чтобы я написал?»), so they count only in a sentence that says it was done.
 _TOLD = re.compile(r"(?<!не )\b(?:написал|сообщил|ответил|сказал|предупредил)а?\b", re.IGNORECASE)
 _NOT_TOLD = re.compile(r"\?$|\b(?:чтобы|если|бы|ты|вы|кто|что именно)\b", re.IGNORECASE)
+# How to cancel with the button: «Нажмите …, и отправка будет отменена» promises nothing.
+_PRESS = re.compile(r"\b(?:нажмите|нажми|нажать|кнопк\w+)\b", re.IGNORECASE)
+_WILL_CANCEL = re.compile(
+    r"\b(?:буд(?:ет|ут)|чтобы\b[^,]*\bбыл[аои]?)\s+(?:\w+\s+)?отмен[её]н[аоы]?\b", re.IGNORECASE
+)
 _SENTENCE = re.compile(r"[^.!?\n]+[.!?]?")
 _QUOTED = re.compile(r"«[^»]*»|\"[^\"]*\"")
 # A clock time, a reminder or a change of mind in the owner's message: it is almost surely
@@ -253,11 +258,15 @@ RETRY_NOTE = (
 
 def claims_action(text: str) -> bool:
     """Whether a reply says something was done; without a tool call that is never true."""
-    text = _QUOTED.sub(" ", text)
+    text = _SENTENCE.sub(_without_advice, _QUOTED.sub(" ", text))
     return _CLAIM.search(text) is not None or any(
         _TOLD.search(sentence) and not _NOT_TOLD.search(sentence)
         for sentence in _SENTENCE.findall(text)
     )
+
+
+def _without_advice(sentence: re.Match[str]) -> str:
+    return _WILL_CANCEL.sub(" ", sentence[0]) if _PRESS.search(sentence[0]) else sentence[0]
 
 
 def names_time(text: str) -> bool:

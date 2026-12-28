@@ -24,10 +24,10 @@ class ScheduledEventRepository:
         result = await self._session.scalars(query.execution_options(populate_existing=True))
         return result.first()
 
-    async def due_ids(self, now: datetime) -> list[int]:
-        """Messages to send now, soonest first."""
+    async def due(self, now: datetime) -> list[ScheduledEvent]:
+        """Messages whose time has come, soonest first."""
         query = self._due(now).order_by(ScheduledEvent.run_at, ScheduledEvent.id)
-        return [event.id for event in await self._session.scalars(query)]
+        return list(await self._session.scalars(query))
 
     async def lock_due(self, event_id: int, now: datetime) -> ScheduledEvent | None:
         """The message if it is still to be sent now and no one else is sending it."""

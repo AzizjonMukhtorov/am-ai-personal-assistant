@@ -400,10 +400,11 @@ def recipient_label(name: str, username: str | None) -> str:
     return f"{name} (@{username})" if username else name
 
 
-def render_draft(draft: Draft, limit: int) -> list[str]:
+def render_draft(draft: Draft, limit: int, *, apart: bool = False) -> list[str]:
     """One message with the draft, or a header and the text apart: nothing is cut.
 
     `limit` is Telegram's, which counts an emoji as two; a longer text takes more messages.
+    `apart` keeps the header by itself even if there is room.
 
     A text without its link is preformatted, so that a tap copies it.
     """
@@ -427,7 +428,7 @@ def render_draft(draft: Draft, limit: int) -> list[str]:
     if draft.url is None:
         copied = [f"<pre>{escape(part)}</pre>" for part in split_text(draft.text, limit)]
         return [escape(f"{header}\n{texts.DRAFT_TOO_LONG}"), *copied]
-    return _with_text(header, draft.text, limit)
+    return _with_text(header, draft.text, limit, apart=apart)
 
 
 def render_scheduled(scheduled: Scheduled, limit: int) -> list[str]:
@@ -453,8 +454,8 @@ def render_delayed_whom(choice: RecipientChoice, query: str, limit: int) -> list
     return _with_text(header, choice.text, limit)
 
 
-def _with_text(header: str, text: str, limit: int) -> list[str]:
-    if telegram_length(header) + 2 + telegram_length(text) <= limit:
+def _with_text(header: str, text: str, limit: int, *, apart: bool = False) -> list[str]:
+    if not apart and telegram_length(header) + 2 + telegram_length(text) <= limit:
         return [f"{escape(header)}\n\n{escape(text)}"]
     return [escape(header), *(escape(part) for part in split_text(text, limit))]
 

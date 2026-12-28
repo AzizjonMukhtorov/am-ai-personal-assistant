@@ -24,6 +24,8 @@ from zoneinfo import ZoneInfo
 
 from app.config import (
     DELAYED_LATE_MINUTES,
+    DELAYED_OFTEN_TRIES,
+    DELAYED_RARE_MINUTES,
     DRAFT_CHOICES_MAX,
     DRAFT_TEXT_MAX,
     DRAFT_URL_MAX,
@@ -196,14 +198,42 @@ async def pick_recipient(
 
 async def due_messages(uow: UnitOfWork) -> list[int]:
     """IDs of delayed messages to send now, the missed ones too."""
-    return await uow.events.due_ids(uow.clock.now())
+    now = uow.clock.now()
+    return [event.id for event in await uow.events.due(now) if _may_try(event, now)]
 
 
-async def take_message(uow: UnitOfWork, event_id: int) -> Draft | None:
-    """Mark the message sent and return its draft; None if it is not to be sent any more.
+async def start_message(uow: UnitOfWork, event_id: int) -> bool:
+    """Note one more attempt to send the message; False if it is not to be sent now.
 
-    The recipient is read now. The caller sends the draft before the commit, so a failed
-    one is tried again.
+    The caller commits before it sends: a database that cannot keep the note gets no
+    message sent again and again.
+    """
+    now = uow.clock.now()
+    event = await uow.events.lock_due(event_id, now)
+    if event is None or not _may_try(event, now):
+        return False
+    tries = event.payload.get("tries", 0) + 1
+    minutes = 1 if tries < DELAYED_OFTEN_TRIES else DELAYED_RARE_MINUTES
+    event.payload = {**event.payload, "tries": tries}
+    _try_again(event, now.replace(second=0, microsecond=0) + timedelta(minutes=minutes))
+    await uow.session.flush()
+    return True
+
+
+async def put_off_message(uow: UnitOfWork, event_id: int, wait: timedelta) -> None:
+    """Try the message again no sooner than Telegram asks."""
+    now = uow.clock.now()
+    event = await uow.events.lock_due(event_id, now)
+    if event is not None and _try_at(event) < now + wait:
+        _try_again(event, now + wait)
+        await uow.session.flush()
+
+
+async def take_message(uow: UnitOfWork, event_id: int) -> tuple[Draft, int] | None:
+    """The draft and how many of its parts have been sent; None if there is nothing to send.
+
+    The recipient is read now. The row stays locked: the caller sends one part, notes it
+    with `part_sent` and commits, so a failure costs only that part.
     """
     now = uow.clock.now()
     event = await uow.events.lock_due(event_id, now)
@@ -227,9 +257,19 @@ async def take_message(uow: UnitOfWork, event_id: int) -> Draft | None:
     draft.timezone = (await user_timezone(uow)).key
     draft.late = now - event.run_at > timedelta(minutes=DELAYED_LATE_MINUTES)
     draft.missing = missing
-    _close(event, EventStatus.DONE)
+    return draft, saved.get("sent", 0)
+
+
+async def part_sent(uow: UnitOfWork, event_id: int, *, last: bool) -> None:
+    """Note that a part of the message has been sent; after the last one it is done."""
+    event = await uow.events.lock(event_id)
+    if event is None:
+        raise NotFound(f"delayed message {event_id}")
+    if last:
+        _close(event, EventStatus.DONE)
+    else:
+        event.payload = {**event.payload, "sent": event.payload.get("sent", 0) + 1}
     await uow.session.flush()
-    return draft
 
 
 async def cancel_message(uow: UnitOfWork, event_id: int) -> Result:
@@ -245,10 +285,23 @@ async def cancel_message(uow: UnitOfWork, event_id: int) -> Result:
 
 
 async def move_delayed(uow: UnitOfWork, old: ZoneInfo, new: ZoneInfo) -> None:
-    """Keep the local date and time of the messages still ahead in the new time zone."""
-    for event in await uow.events.lock_ahead(uow.clock.now()):
+    """Keep the local date and time of the messages still ahead in the new time zone.
+
+    One whose time is already over there comes at once. The buttons to choose a recipient
+    stay open until the new time.
+    """
+    now = uow.clock.now()
+    # Before the messages, as `pick_recipient` locks them.
+    picks = {
+        row.arguments["event"]: row
+        for row in await uow.pending.of_tool(PICK_RECIPIENT_TOOL)
+        if "event" in row.arguments
+    }
+    for event in await uow.events.lock_ahead(now):
         local = event.run_at.astimezone(old).replace(tzinfo=new)
-        event.run_at = local.astimezone(UTC)
+        event.run_at = max(local.astimezone(UTC), now)
+        if pick := picks.get(event.id):
+            pick.expires_at = max(pick.expires_at, event.run_at)
     await uow.session.flush()
 
 
@@ -322,6 +375,20 @@ async def _scheduled(uow: UnitOfWork, event: ScheduledEvent, recipient: Recipien
         verbatim=event.payload["verbatim"],
         reworded=event.payload["reworded"],
     )
+
+
+def _try_at(event: ScheduledEvent) -> datetime:
+    """The moment before which the message is not tried again."""
+    saved = event.payload.get("try_at")
+    return event.run_at if saved is None else datetime.fromisoformat(saved)
+
+
+def _try_again(event: ScheduledEvent, at: datetime) -> None:
+    event.payload = {**event.payload, "try_at": at.isoformat()}
+
+
+def _may_try(event: ScheduledEvent, now: datetime) -> bool:
+    return _try_at(event) <= now
 
 
 def _close(event: ScheduledEvent, status: EventStatus) -> None:

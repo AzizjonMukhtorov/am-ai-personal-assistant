@@ -18,11 +18,13 @@ from asyncio import sleep
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
+from functools import partial
 from typing import Any
 
 from aiogram import Bot
 from aiogram.enums import ParseMode
 from aiogram.exceptions import (
+    ClientDecodeError,
     TelegramAPIError,
     TelegramBadRequest,
     TelegramNetworkError,
@@ -63,7 +65,13 @@ from app.services.assistant import task_view
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, day_review, deadlines_after
-from app.services.messages.draft import due_messages, take_message
+from app.services.messages.draft import (
+    due_messages,
+    part_sent,
+    put_off_message,
+    start_message,
+    take_message,
+)
 from app.services.notion import reports as notion_reports
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.reports.service import conclusion, monthly_report, weekly_report
@@ -86,6 +94,8 @@ RETRY_FOR = timedelta(hours=1)
 # after the first hour it is tried this often.
 MONTHLY_LATE = timedelta(days=1)
 RETRY_LATER_EVERY = timedelta(minutes=15)
+# Telegram did not take the message, or answered with something else, as an error page.
+UNSENT = (TelegramAPIError, ClientDecodeError)
 # Longer than the time between two runs of any job here.
 LONGEST_PERIOD = timedelta(days=32)
 
@@ -693,7 +703,7 @@ async def _send_daily(
             try:
                 await send()
                 return True
-            except TelegramAPIError as exc:
+            except UNSENT as exc:
                 logger.warning(
                     "daily message not sent: %s",
                     type(exc).__name__,
@@ -724,11 +734,11 @@ async def _switched_on(
     return True
 
 
-def _retry_pause(error: TelegramAPIError, usual: timedelta) -> timedelta | None:
+def _retry_pause(error: TelegramAPIError | ClientDecodeError, usual: timedelta) -> timedelta | None:
     """How long to wait before the next attempt; None if it would fail the same way."""
     if isinstance(error, TelegramRetryAfter):
         return max(usual, timedelta(seconds=error.retry_after))
-    if isinstance(error, TelegramNetworkError | TelegramServerError):
+    if isinstance(error, TelegramNetworkError | TelegramServerError | ClientDecodeError):
         return usual
     return None
 
@@ -831,7 +841,7 @@ async def send_due_reminders(
             async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
                 try:
                     await _send(bot, uow, user, reminder_id)
-                except TelegramAPIError as exc:  # leaving without a commit keeps it unsent
+                except UNSENT as exc:  # leaving without a commit keeps it unsent
                     logger.warning(
                         "reminder not sent: %s",
                         type(exc).__name__,
@@ -869,47 +879,70 @@ async def send_delayed_messages(
 ) -> None:
     """Send every delayed message whose time has come, however long ago (F-57).
 
-    A failed one waits for the next run.
+    A failed one is tried again, less often after some time, and never given up.
     """
     async with session_factory() as session:
         users = await list_users(session)
     for user in users:
-        async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
+        unit = partial(UnitOfWork, session_factory, user.id, origin="scheduler", clock=clock)
+        async with unit() as uow:
             event_ids = await due_messages(uow)
         for event_id in event_ids:
-            async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
-                try:
-                    await _send_delayed(bot, uow, user, event_id)
-                except TelegramAPIError as exc:  # leaving without a commit keeps it unsent
-                    logger.warning(
-                        "delayed message not sent: %s",
-                        type(exc).__name__,
-                        extra={"user_id": user.id, "action": "delayed_message"},
-                    )
+            try:
+                await _send_delayed(bot, unit, user, event_id)
+            except UNSENT as exc:
+                logger.warning(
+                    "delayed message not sent: %s",
+                    type(exc).__name__,
+                    extra={"user_id": user.id, "action": "delayed_message"},
+                )
+                if isinstance(exc, TelegramRetryAfter):
+                    async with unit() as uow:
+                        await put_off_message(uow, event_id, timedelta(seconds=exc.retry_after))
+                        await uow.commit()
 
 
-async def _send_delayed(bot: Bot, uow: UnitOfWork, user: User, event_id: int) -> None:
-    draft = await take_message(uow, event_id)
-    if draft is None:
-        return
-    parts = render_draft(draft, TELEGRAM_TEXT_MAX)
-    for part in parts[:-1]:
-        await bot.send_message(chat_id=user.telegram_id, text=part, parse_mode=ParseMode.HTML)
-    keyboard = draft_keyboard(draft)
-    try:
-        await bot.send_message(
-            chat_id=user.telegram_id,
-            text=parts[-1],
-            reply_markup=keyboard,
-            parse_mode=ParseMode.HTML,
-        )
-    except TelegramBadRequest:  # the text survives a link Telegram does not take
-        if keyboard is None:
-            raise
-        logger.warning("link button refused", extra={"action": "draft_link"})
-        await bot.send_message(chat_id=user.telegram_id, text=parts[-1], parse_mode=ParseMode.HTML)
+async def _send_delayed(
+    bot: Bot, unit: Callable[[], UnitOfWork], user: User, event_id: int
+) -> None:
+    """Send the parts that have not been sent yet, each in a transaction of its own."""
+    async with unit() as uow:
+        if not await start_message(uow, event_id):
+            return
+        await uow.commit()
+    last = refused = False
+    while not last:
+        async with unit() as uow:
+            taken = await take_message(uow, event_id)
+            if taken is None:  # cancelled meanwhile, or another run is sending it
+                return
+            draft, sent = taken
+            # The first part may have been the header alone: it is not to be joined again.
+            parts = render_draft(draft, TELEGRAM_TEXT_MAX, apart=sent > 0)
+            last = sent == len(parts) - 1
+            keyboard = draft_keyboard(draft) if last else None
+            refused = await _send_part(bot, user, parts[sent], keyboard)
+            await part_sent(uow, event_id, last=last)
+            await uow.commit()
+    logger.info("delayed message sent", extra={"user_id": user.id, "action": "delayed_message"})
+    if refused:  # after the commit: the text is there and must not come again for this note
         await bot.send_message(
             chat_id=user.telegram_id, text=texts.DRAFT_BUTTON_REFUSED, parse_mode=None
         )
-    await uow.commit()
-    logger.info("delayed message sent", extra={"user_id": user.id, "action": "delayed_message"})
+
+
+async def _send_part(
+    bot: Bot, user: User, text: str, keyboard: InlineKeyboardMarkup | None
+) -> bool:
+    """Whether Telegram refused the button, so that the text went without it."""
+    try:
+        await bot.send_message(
+            chat_id=user.telegram_id, text=text, reply_markup=keyboard, parse_mode=ParseMode.HTML
+        )
+        return False
+    except TelegramBadRequest:  # the text survives a link Telegram does not take
+        if keyboard is None:
+            raise
+    logger.warning("link button refused", extra={"action": "draft_link"})
+    await bot.send_message(chat_id=user.telegram_id, text=text, parse_mode=ParseMode.HTML)
+    return True
