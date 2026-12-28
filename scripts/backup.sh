@@ -5,7 +5,11 @@
 #   BACKUP_DIR        folder of the copies     ~/backups
 #   BACKUP_PASS_FILE  encryption passphrase    ~/.backup-pass
 #   BACKUP_KEEP_DAYS  days a copy is kept      14
-#   ASSISTANT_DIR     docker-compose.yml       the repository of this script
+#   ASSISTANT_DIR     docker-compose.yml       the repository of this script,
+#                                              else ~/assistant
+#
+# Cron runs a copy of this file outside the repository (~/backup.sh): a rollback of
+# the bot to an older commit does not stop the backups.
 #
 # The dump goes from the database container straight into gpg: it is never on disk
 # unencrypted. Old copies are removed only after the new one has been read back.
@@ -25,7 +29,9 @@ backup_dir=${BACKUP_DIR:-$HOME/backups}
 pass_file=${BACKUP_PASS_FILE:-$HOME/.backup-pass}
 keep_days=${BACKUP_KEEP_DAYS:-14}
 script=$(readlink -f -- "${BASH_SOURCE[0]}")
-assistant_dir=${ASSISTANT_DIR:-$(dirname -- "$(dirname -- "$script")")}
+repository=$(dirname -- "$(dirname -- "$script")")
+[[ -f $repository/docker-compose.yml ]] || repository=$HOME/assistant
+assistant_dir=${ASSISTANT_DIR:-$repository}
 
 [[ $keep_days =~ ^[1-9][0-9]{0,4}$ ]] || fail "BACKUP_KEEP_DAYS must be a number of days, from 1"
 for tool in docker gpg flock; do
@@ -54,6 +60,7 @@ db() { docker compose exec -T db sh -c "$@"; }
 
 today=$(date +%F)
 oldest=$(date -d "$keep_days days ago" +%F)
+week_ago=$(date -d "7 days ago" +%F)
 out=$backup_dir/assistant-$today.dump.gpg
 tmp=$(mktemp "$out.XXXXXX.tmp") || fail "cannot write into $backup_dir"
 trap 'rm -f -- "$tmp"' EXIT
@@ -76,15 +83,32 @@ mv -fT -- "$tmp" "$out" || fail "cannot save $out"
 
 # Only files this script names, by the date in the name. A later time of the file
 # (a manual copy, a restore of the folder) changes nothing.
+#
+# Old copies go only while a newer one of at least a week is kept. After a break in
+# the backups or a jump of the clock all copies are old at once: they stay until the
+# new ones cover a week, so there is time to notice that the new ones are no good.
+# Who keeps copies for less than a week has asked for less: only the age counts.
+expired=()
+covered=
+((keep_days >= 7)) || covered=yes
 for copy in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump.gpg; do
     [[ -f $copy && ! -L $copy ]] || continue
     day=${copy##*/assistant-}
     day=${day%.dump.gpg}
     if [[ $day < $oldest ]]; then
-        rm -f -- "$copy" || fail "cannot remove $copy; the new copy $out is saved"
-        say "removed $copy"
+        expired+=("$copy")
+    elif [[ ! $day > $week_ago ]]; then
+        covered=yes
     fi
 done
+if [[ -n $covered ]]; then
+    for copy in "${expired[@]}"; do
+        rm -f -- "$copy" || fail "cannot remove $copy; the new copy $out is saved"
+        say "removed $copy"
+    done
+elif ((${#expired[@]})); then
+    say "kept ${#expired[@]} copies older than $keep_days days: the newer ones do not cover a week yet"
+fi
 # Unfinished files of runs that were killed.
 for left in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump.gpg*.tmp; do
     [[ -f $left && ! -L $left ]] && rm -f -- "$left"

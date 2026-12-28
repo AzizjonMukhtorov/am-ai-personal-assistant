@@ -20,12 +20,20 @@ from app.services.messages.service import is_called, same_name
 
 # The words that ask for the owner's own text; «не дословно» does not.
 MARKER = r"(?<!не )(?<!\w)(?:дословно|слово в слово)(?!\w)"
+AS_IS = r"без (?:изменений|правок|исправлений)"
+# «(дословно)», «дословно (без изменений)»: one marker with its brackets.
+MARKED = rf"(?:\({MARKER}(?:,? {AS_IS})?\)|{MARKER}(?:\s*\({AS_IS}\))?)"
+MONTHS = r"января|февраля|марта|апреля|мая|июня|июля|августа|сентября|октября|ноября|декабря"
+DATE = r"\d{1,2}\.\d\d(?:\.(?:\d{4}|\d\d))?"
 VERB = r"(?:напиши|передай|отправь|скажи|сообщи|ответь|пошли|подготовь|составь)(?:те)?"
 # What a command may have besides the verb, the recipient and the marker.
 FILLER = (
     r"пожалуйста|нет|сообщени[ея]м?|текст|черновик|мо[ийюяе]|мое|моё|моей|моему|моим|слова"
     r"|в|во|на|к|и|а|для|через|минут\w*|полчаса|также|ещё|еще|потом|затем|группу|группе|чат|телеграм\w*"
-    r"|сегодня|завтра|послезавтра|утром|днём|днем|вечером|утра|вечера|час\w*|\d{1,2}(?:[:.]\d\d)?"
+    r"|сегодня|завтра|послезавтра|утром|днём|днем|вечером|утра|вечера|час\w*|\d{1,2}(?::\d\d)?"
+    rf"|{DATE}|{MONTHS}|\d{{4}}|года?|числа|день|дня|дней|недел[юяиь]|неделе|месяц\w*"
+    r"|после|до|обеда?|обеду|ночью|ночи|полдень|полночь|полудня|полудню|конце|начале|выходные"
+    r"|следующей|следующую|следующем"
     r"|следующее|следующий|это|вот|так|такое|такой"
     r"|понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье"
 )
@@ -36,8 +44,8 @@ SHORT = frozenset({"это", "вот", "так", "такое", "такой"})
 PRONOUN = r"ему|ей|им"
 QUOTES = {"«": "»", "“": "”", "„": "“", '"': '"'}
 TOKEN = re.compile(
-    rf"(?P<marker>\({MARKER}\)|{MARKER})"
-    r"|(?P<word>\d{1,2}:\d\d(?!\d)|\w+)"
+    rf"(?P<marker>{MARKED})"
+    rf"|(?P<word>\d{{1,2}}:\d\d(?!\d)|{DATE}(?![\w.]\w|\w)|\w+)"
     r"|(?P<sign>(?<=\s):['-]?[)(|/\\*DdPp3](?!\w))"  # a smile, not a colon
     r"|(?P<soft>[ \t,@—–-]+)|(?P<colon>:)|(?P<quote>[«“„\"])|(?P<stop>[.!?;…\n])|(?P<other>.)",
     re.IGNORECASE | re.DOTALL,
@@ -46,17 +54,15 @@ TOKEN = re.compile(
 GAP = re.compile(r"(?:[ \t]*[,.](?=\s))?\s*")
 DASH = re.compile(r"[—–-][ \t]+")
 CLOCK = r"\d{1,2}(?:[:.]\d\d)?(?:\s+(?:час(?:а|ов)?|утра|дня|вечера|ночи))*"
-MONTH = r"(?:янв|фев|мар|апр|мая|июн|июл|авг|сен|окт|ноя|дек)\w*"
 TIME = (
-    r"(?:(?:на\s+)?(?:сегодня|завтра|послезавтра)|утром|дн[её]м|вечером|ночью|в\s+(?:полдень|полночь|час\s+дня)"
+    r"(?:(?:на\s+)?(?:сегодня|завтра|послезавтра)|утром|дн[её]м|вечером|ночью"
+    r"|в\s+(?:полдень|полночь|час\s+дня|обед)|после\s+обеда|на\s+следующей\s+неделе"
     r"|во?\s+(?:понедельник|вторник|среду|четверг|пятницу|субботу|воскресенье)"
-    r"|через\s+(?:\d+\s+)?(?:полчаса|минут\w*|час\w*|день|дня|дней|недел\w+)"
-    rf"|\d{{1,2}}\s+{MONTH}|в\s+{CLOCK}|\d{{1,2}}:\d\d)"
+    r"|через\s+(?:\d+\s+)?(?:полчаса|минут\w*|час\w*|день|дня|дней|недел\w+|месяц\w*)"
+    rf"|(?:\d{{1,2}}\s+(?:{MONTHS})|{DATE})(?:\s+\d{{4}}(?:\s+года)?)?|в\s+{CLOCK}|\d{{1,2}}:\d\d)"
 )
 # After a quotation: when to send it and other words of the command, not of the text.
-AFTER = re.compile(
-    rf"(?:[\s,.—–-]*(?:{TIME}|\({MARKER}\)|{MARKER}|пожалуйста)(?!\w))*", re.IGNORECASE
-)
+AFTER = re.compile(rf"(?:[\s,.—–-]*(?:{TIME}|{MARKED}|пожалуйста)(?!\w))*", re.IGNORECASE)
 # Between two names of one command.
 LINKED = re.compile(r"\s*,?\s*(?:(?:и|а|также|ещё|еще)\s+)*", re.IGNORECASE)
 # After a quotation: a new clause, maybe about the next thing the owner asks for.
@@ -72,7 +78,7 @@ DEED = re.compile(
 )
 # «…: где ты, дословно»: the last word is set off from the text, so it is a request.
 LAST = re.compile(
-    rf"(?P<text>.*(?:[,.!?…;)»”\"\n]|\s[—–-]))\s*{MARKER}[\s.!]*", re.IGNORECASE | re.DOTALL
+    rf"(?P<text>.*(?:[,.!?…;)»”\"\n]|\s[—–-]))\s*{MARKED}[\s.!]*", re.IGNORECASE | re.DOTALL
 )
 # Ignored when the model's version is compared with a fragment of the message.
 EDGES = " .,!?;:—–-…"
@@ -347,7 +353,11 @@ class _Search:
         if opener.kind == "quote" and not between:
             return opener.start
         intro = all(re.fullmatch(INTRO, token.text, re.IGNORECASE) for token in between)
-        if len(between) == 1 and between[0].text.casefold() in SHORT:
+        short = [token.text.casefold() in SHORT for token in between]
+        if short == [True]:
+            return None
+        # «дословно следующее это: кабинет 3»; in «вот это: …» both words are the command's.
+        if short[-2:] == [False, True] and between[-1].text.casefold() == "это":
             return None
         return opener.end if opener.kind == "colon" and intro else None
 

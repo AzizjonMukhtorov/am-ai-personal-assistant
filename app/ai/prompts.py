@@ -236,7 +236,14 @@ _CLAIM = re.compile(
 _TOLD = re.compile(r"(?<!не )\b(?:написал|сообщил|ответил|сказал|предупредил)а?\b", re.IGNORECASE)
 _NOT_TOLD = re.compile(r"\?$|\b(?:чтобы|если|бы|ты|вы|кто|что именно)\b", re.IGNORECASE)
 # How to cancel with the button: «Нажмите …, и отправка будет отменена» promises nothing.
-_PRESS = re.compile(r"\b(?:нажмите|нажми|нажать|кнопк\w+)\b", re.IGNORECASE)
+# The button named without asking to press it («кнопку нажимать не нужно») is no advice.
+_PRESS = re.compile(
+    r"\b(?:нажмите|нажми|нажм[её]те|нажать|нажав|нажатием|(?:после|при) нажати[ияю]"
+    r"|воспользуйтесь|используйте)\b",
+    re.IGNORECASE,
+)
+_NO_NEED = re.compile(r"\b(?:не|без|нельзя|незачем|необязательно)\b", re.IGNORECASE)
+_CLAUSE = re.compile(r"[^,;:—–]+")
 _WILL_CANCEL = re.compile(
     r"\b(?:буд(?:ет|ут)|чтобы\b[^,]*\bбыл[аои]?)\s+(?:\w+\s+)?отмен[её]н[аоы]?\b", re.IGNORECASE
 )
@@ -266,7 +273,11 @@ def claims_action(text: str) -> bool:
 
 
 def _without_advice(sentence: re.Match[str]) -> str:
-    return _WILL_CANCEL.sub(" ", sentence[0]) if _PRESS.search(sentence[0]) else sentence[0]
+    advised = any(
+        _PRESS.search(clause) and not _NO_NEED.search(clause)
+        for clause in _CLAUSE.findall(sentence[0])
+    )
+    return _WILL_CANCEL.sub(" ", sentence[0]) if advised else sentence[0]
 
 
 def names_time(text: str) -> bool:

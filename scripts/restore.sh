@@ -7,7 +7,8 @@
 #
 # Settings, from the environment:
 #   BACKUP_PASS_FILE  encryption passphrase    ~/.backup-pass
-#   ASSISTANT_DIR     docker-compose.yml       the repository of this script
+#   ASSISTANT_DIR     docker-compose.yml       the repository of this script,
+#                                              else ~/assistant
 set -euo pipefail
 umask 077
 export PATH="$PATH:/usr/local/bin:/usr/bin:/bin"
@@ -30,7 +31,9 @@ esac
 
 pass_file=${BACKUP_PASS_FILE:-$HOME/.backup-pass}
 script=$(readlink -f -- "${BASH_SOURCE[0]}")
-assistant_dir=${ASSISTANT_DIR:-$(dirname -- "$(dirname -- "$script")")}
+repository=$(dirname -- "$(dirname -- "$script")")
+[[ -f $repository/docker-compose.yml ]] || repository=$HOME/assistant
+assistant_dir=${ASSISTANT_DIR:-$repository}
 
 for tool in docker gpg; do
     command -v "$tool" >/dev/null || fail "$tool is not installed"
@@ -93,9 +96,13 @@ drop_new() {
     db 'exec dropdb -U "$POSTGRES_USER" --if-exists --force "$1"' sh "$new" </dev/null ||
         say "the temporary database $new is left; remove it with dropdb" >&2
 }
+# A stop right here waits for createdb: a database that is still being created cannot
+# be dropped, and nobody would drop it later.
+trap drop_new EXIT
+trap 'exit 1' HUP INT TERM
 db 'exec createdb -U "$POSTGRES_USER" "$1"' sh "$new" </dev/null ||
     fail "cannot create a temporary database"
-trap drop_new EXIT
+trap - HUP INT TERM
 load "$new" || fail "the restore did not finish; the data of the bot is not changed"
 
 if [[ $mode == check ]]; then
