@@ -41,6 +41,14 @@ class RecipientExists(InvalidInput):
     """A name, alias or @username already belongs to another recipient."""
 
 
+class UnknownRecipient(InvalidInput):
+    """No recipient has the name a message is drafted for."""
+
+
+class NotVerbatim(InvalidInput):
+    """The text the owner asked to keep word for word cannot be told apart in the message."""
+
+
 class ForwardedOnly(ServiceError):
     """A forwarded text may only create tasks; any other call it proposes is refused."""
 

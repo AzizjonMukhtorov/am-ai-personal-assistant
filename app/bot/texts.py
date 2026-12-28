@@ -9,6 +9,7 @@ HELP = """Пишите обычными словами, текстом или г
 • купил хлеб, готово
 • перенеси отчёт на понедельник
 • что по проекту Школа до пятницы?
+• напиши Алишеру, что опоздаю на час
 
 Команды:
 {commands}"""
@@ -130,6 +131,13 @@ TOOL_UNKNOWN_LABEL = "действие"
 
 REASON_UNKNOWN_TOOL = "неизвестное действие"
 REASON_NOT_SUPPORTED = "пока не умею"
+REASON_UNKNOWN_RECIPIENT = (
+    "такого получателя нет. Перешлите мне его сообщение или напишите: «добавь Анвара, @anvar»"
+)
+REASON_NOT_VERBATIM = (
+    "не смог отделить ваши слова, чтобы не изменить их. Напишите одним сообщением: "
+    "«напиши Анвару дословно: ваш текст»"
+)
 REASON_FORWARDED_ONLY = "из пересланного сообщения можно только создать задачу"
 REASON_NO_MATCH = "не нашёл такую задачу"
 REASON_BAD_USERNAME = "неверный @username: латинские буквы, цифры и «_», от 4 до 32 знаков"
@@ -140,6 +148,20 @@ REASON_UNKNOWN_PROJECT = "не знаю такой проект"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"
 REASON_OTHER = "ошибка"
+
+# A draft of a message (F-56): the owner sends it, the bot never does.
+DRAFT_HEADER = "✉️ Черновик для {who} — отправьте сами:"
+DRAFT_HEADER_VERBATIM = "✉️ Черновик для {who}, дословно — отправьте сами:"
+DRAFT_LATER = (
+    "⏳ Отложенные сообщения пока не умею: в назначенное время я не напомню. "
+    "Отправьте, когда будет нужно."
+)
+DRAFT_TOO_LONG = "Текст слишком длинный для кнопки: скопируйте его из следующего сообщения."
+DRAFT_BUTTON_REFUSED = "Telegram не принял кнопку со ссылкой: скопируйте текст."
+DRAFT_WHOM = "Кому написать: «{query}»? Выберите получателя."
+BUTTON_SEND_TO_CHAT = "✉️ Открыть чат с текстом"
+BUTTON_SEND_CHOOSE = "✉️ Выбрать чат"
+BUTTON_OPEN_CHAT = "Открыть чат"
 
 # About the author of a forwarded message.
 RECIPIENT_ADDED = "👤 Добавил в получатели: {who}."

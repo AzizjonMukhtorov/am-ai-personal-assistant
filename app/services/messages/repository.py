@@ -27,6 +27,13 @@ class RecipientRepository:
         key = func.hashtextextended(f"recipients:{self._user_id}", 0)
         await self._session.execute(select(func.pg_advisory_xact_lock(key)))
 
+    async def get(self, recipient_id: int) -> Recipient | None:
+        return await self._session.scalar(
+            select(Recipient).where(
+                Recipient.id == recipient_id, Recipient.user_id == self._user_id
+            )
+        )
+
     async def list_all(self) -> list[Recipient]:
         """The user's recipients, in no particular order."""
         result = await self._session.scalars(

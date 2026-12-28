@@ -44,6 +44,11 @@ BULK_CONFIRM_THRESHOLD = 5
 
 # How long a pending action waits for the confirm button.
 PENDING_TTL_MINUTES = 15
+# Drafts of messages: the longest text (one Telegram message), the longest link of a
+# button (Telegram names no limit) and the most recipients offered to choose from.
+DRAFT_TEXT_MAX = 4096
+DRAFT_URL_MAX = 4096
+DRAFT_CHOICES_MAX = 8
 
 # Most projects listed under «Выбрать из существующих».
 PROJECT_PICK_LIMIT = 20

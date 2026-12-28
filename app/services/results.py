@@ -72,6 +72,33 @@ class RecipientMatches:
         return len(self.recipients)
 
 
+class Draft(BaseModel):
+    """A message for the owner to send; the bot sends nothing to the recipient."""
+
+    recipient: str
+    username: str | None
+    text: str
+    url: str | None  # carries the text; None when too long for a button
+    chat_url: str | None  # the chat itself: offered without the text when `url` is None
+    verbatim: bool
+    later: bool  # asked for later, which the bot cannot do yet (F-57)
+
+
+class RecipientBrief(BaseModel):
+    id: int
+    name: str
+    username: str | None = None
+
+
+class RecipientChoice(BaseModel):
+    """A draft waiting for the owner to say who it is for."""
+
+    pending_id: UUID
+    query: str  # the name the model gave
+    text: str
+    candidates: list[RecipientBrief]
+
+
 class NotionDeletion(BaseModel):
     """Many tasks whose pages are in the trash of Notion: are they to be deleted?"""
 

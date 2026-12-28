@@ -3,8 +3,8 @@
 Each call is parsed and checked (`app.services.tools`), its names and dates are
 resolved to IDs and UTC, then the task service runs it. Every call has its own
 savepoint: a bad call is rolled back and reported, the others still run in the
-caller's transaction, which the entry point commits. The tool of a later feature
-(messages) is reported as `NotSupported`.
+caller's transaction, which the entry point commits. A `draft_message` call changes
+nothing: it gives the text and the link of a button (`app.services.messages.draft`).
 
 A task named in words (`task_ref.query`) is looked up with the full-text search:
 one match runs the call, none is `NoMatch`, several save the call as a pending
@@ -39,10 +39,19 @@ from app.services.errors import (
     PendingExpired,
     ServiceError,
 )
+from app.services.messages.draft import draft_message
 from app.services.messages.service import add_recipient
 from app.services.pending.service import create_pending, register_tool
 from app.services.projects.service import match_projects, propose_project
-from app.services.results import Ambiguous, PendingAction, Result, TaskBrief, TaskList
+from app.services.results import (
+    Ambiguous,
+    Draft,
+    PendingAction,
+    RecipientChoice,
+    Result,
+    TaskBrief,
+    TaskList,
+)
 from app.services.search.service import search_tasks, search_text
 from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
@@ -53,6 +62,7 @@ from app.services.tools import (
     CreateProjectArgs,
     CreateTaskArgs,
     DeleteTaskArgs,
+    DraftMessageArgs,
     ParsedCall,
     SearchTasksArgs,
     TaskRef,
@@ -98,7 +108,7 @@ class SavedCall:
 @dataclass(frozen=True)
 class CallOutcome:
     tool: str
-    result: Result | PendingAction | Ambiguous | TaskList | None = None
+    result: Result | PendingAction | Ambiguous | TaskList | Draft | RecipientChoice | None = None
     error: ServiceError | None = None
     # Project names the model gave that match no active project (buttons: F-26).
     unknown_projects: tuple[str, ...] = ()
@@ -120,13 +130,20 @@ async def execute_calls(
     *,
     forwarded: Forwarded | None = None,
     transcript: str | None = None,
+    said: str | None = None,
 ) -> list[CallOutcome]:
-    """Run the calls in order; one outcome per call, failures included."""
+    """Run the calls in order; one outcome per call, failures included.
+
+    `said` is the owner's typed message (a voice one is `transcript`): the words of a
+    «дословно» draft are taken from it.
+    """
     outcomes = []
+    said = transcript or said
+    alone = len(calls) == 1
     for call in calls:
         savepoint = await uow.session.begin_nested()
         try:
-            outcome = await _execute(uow, call, forwarded, transcript)
+            outcome = await _execute(uow, call, forwarded, transcript, said=said, alone=alone)
         except ServiceError as exc:
             await savepoint.rollback()
             logger.info(
@@ -197,6 +214,9 @@ async def _execute(
     call: ProposedCall,
     forwarded: Forwarded | None = None,
     transcript: str | None = None,
+    *,
+    said: str | None = None,
+    alone: bool = True,
 ) -> CallOutcome:
     if forwarded is not None and call.name != "create_task":
         raise ForwardedOnly(call.name[:40])
@@ -222,6 +242,17 @@ async def _execute(
             uow, name=args.name, username=args.username, aliases=args.aliases, kind=args.kind
         )
         return _outcome(parsed, added)
+    if isinstance(args, DraftMessageArgs):
+        drafted = await draft_message(
+            uow,
+            recipient=args.recipient,
+            text=args.intent,
+            verbatim=args.verbatim,
+            later=args.send_at is not None,
+            said=said,
+            alone=alone,
+        )
+        return CallOutcome(tool=parsed.name, result=drafted)
     if isinstance(args, UpdateSettingsArgs):
         return _outcome(parsed, await update_settings(uow, _settings_data(args)))
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):

@@ -13,7 +13,14 @@ from datetime import timedelta
 from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
 from app.db.models import DialogMessage
 from app.services.assistant import CallOutcome
-from app.services.results import Ambiguous, PendingAction, Result, TaskList
+from app.services.results import (
+    Ambiguous,
+    Draft,
+    PendingAction,
+    RecipientChoice,
+    Result,
+    TaskList,
+)
 from app.services.uow import UnitOfWork
 
 # Longest task title written into a result line.
@@ -62,6 +69,18 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
     result = outcome.result
     if outcome.error is not None or result is None:
         return f"{outcome.tool}: не выполнено"
+    if isinstance(result, Draft):
+        how = " дословно" if result.verbatim else ""
+        return (
+            f"{outcome.tool}: черновик{how} для {result.recipient} показан владельцу, "
+            f"отправляет он сам; текст: {' '.join(result.text.split())}"
+        )
+    if isinstance(result, RecipientChoice):
+        names = ", ".join(candidate.name for candidate in result.candidates)
+        return (
+            f"{outcome.tool}: ждёт выбора получателя кнопкой ({names}); "
+            f"текст: {' '.join(result.text.split())}"
+        )
     if isinstance(result, Ambiguous):
         tasks = ", ".join(_task(c.id, c.title) for c in result.candidates)
         return f"{outcome.tool}: подходят несколько задач ({tasks}), ждёт выбора кнопкой"

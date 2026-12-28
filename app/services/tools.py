@@ -278,14 +278,25 @@ class AddRecipientArgs(_NewArgs):
     kind: RecipientKind | None = Field(default=None, description="person — человек, group — группа")
 
 
-class DraftMessageArgs(_Args):
+class DraftMessageArgs(_NewArgs):
     """Draft a message for the owner to send; the bot never sends it itself."""
 
-    recipient: Text = Field(description="Имя или псевдоним получателя из справочника")
-    intent: Text = Field(description="Что нужно сообщить")
-    verbatim: bool = Field(default=False, description="true — текст не переформулировать")
+    recipient: Text = Field(
+        description="Получатель так, как его назвал владелец, в именительном падеже. "  # noqa: RUF001
+        "Не заменяй на похожее имя из списка получателей"  # noqa: RUF001
+    )
+    intent: Text = Field(
+        description="Готовый текст сообщения от лица владельца: вежливый, деловой, без "
+        "выдуманных подробностей. При verbatim=true — слова владельца без изменений"
+    )
+    verbatim: bool = Field(
+        default=False,
+        description="true — владелец просит передать его слова дословно",  # noqa: RUF001
+    )
     send_at: IsoDateTime | None = Field(
-        default=None, description="Когда отправить: YYYY-MM-DDTHH:MM в часовом поясе пользователя"
+        default=None,
+        description="Только если просят отправить позже: YYYY-MM-DDTHH:MM в часовом поясе "
+        "пользователя",
     )
 
 

@@ -16,6 +16,7 @@ from app.services.results import (
     REFUSED_PAGE,
     DayPlan,
     DayReview,
+    Draft,
     GroupCount,
     MessageSchedule,
     MonthlyReport,
@@ -390,3 +391,23 @@ def render_refusals(refusals: Sequence[NotionRefusal]) -> str:
         lines.append(texts.NOTION_REFUSED_MORE.format(count=len(refusals) - REFUSALS_SHOWN))
     lines.append(f"\n{texts.NOTION_REFUSED_HINT}")
     return "\n".join(lines)
+
+
+def recipient_label(name: str, username: str | None) -> str:
+    return f"{name} (@{username})" if username else name
+
+
+def render_draft(draft: Draft, limit: int) -> list[str]:
+    """One message with the draft, or a header and the text apart: nothing is cut.
+
+    A text without its link is preformatted, so that a tap copies it.
+    """
+    header = texts.DRAFT_HEADER_VERBATIM if draft.verbatim else texts.DRAFT_HEADER
+    header = header.format(who=recipient_label(draft.recipient, draft.username))
+    if draft.later:
+        header = f"{texts.DRAFT_LATER}\n\n{header}"
+    if draft.url is None:
+        return [escape(f"{header}\n{texts.DRAFT_TOO_LONG}"), f"<pre>{escape(draft.text)}</pre>"]
+    if len(header) + 2 + len(draft.text) <= limit:
+        return [f"{escape(header)}\n\n{escape(draft.text)}"]
+    return [escape(header), escape(draft.text)]

@@ -1,4 +1,4 @@
-"""Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:.
+"""Callback buttons: undo:, confirm:, reject:, done:, move:, proj:, pick:, to:.
 
 The handler only parses the data, calls a service in one Unit of Work and shows
 the result. Buttons of a task card (edit:, card:, `move:<id>:pick`) are in `card`.
@@ -10,6 +10,7 @@ from uuid import UUID
 
 from aiogram import F, Router
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.types import CallbackQuery, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -17,12 +18,13 @@ from app.bot import texts
 from app.bot.handlers import card
 from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import View, card_after_undo, redraw
-from app.bot.handlers.messages import Answer, outcome_answers
+from app.bot.handlers.messages import Answer, has_link, outcome_answers
 from app.bot.keyboards import after_press, project_choice_keyboard
 from app.db.models import Project, User
-from app.services.assistant import pick_task
+from app.services.assistant import CallOutcome, pick_task
 from app.services.dialog.service import remember_results
 from app.services.errors import NotFound, PendingExpired, ProjectArchived, ServiceError
+from app.services.messages.draft import pick_recipient
 from app.services.pending.service import confirm_pending, reject_pending
 from app.services.projects.service import (
     choose_project,
@@ -49,6 +51,7 @@ def create_router() -> Router:
     )
     router.callback_query.register(on_project_button, F.data.startswith("proj:"))
     router.callback_query.register(on_pick_button, F.data.startswith("pick:"))
+    router.callback_query.register(on_recipient_button, F.data.startswith("to:"))
     router.include_router(card.create_router())
     return router
 
@@ -219,9 +222,54 @@ async def on_pick_button(
         await send_to_chat(callback, text, markup, ParseMode.HTML)
 
 
-def _parse_pick_data(data: str) -> tuple[UUID, int] | None:
+async def on_recipient_button(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> None:
+    """to:<pending>:<recipient_id>: the draft for the chosen recipient."""
+    parsed = _parse_pick_data(callback.data or "", "to")
+    if parsed is None:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    pending_id, recipient_id = parsed
+    answers: list[Answer] = []
+
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            drafted = await pick_recipient(uow, pending_id, recipient_id)
+            if not isinstance(drafted, Result):
+                outcome = CallOutcome(tool="draft_message", result=drafted)
+                answers = await outcome_answers(uow, outcome)
+                await remember_results(uow, [outcome])
+            await uow.commit()
+    except NotFound:
+        await answer_button(callback, texts.BUTTON_NOT_FOUND)
+        return
+    except PendingExpired:
+        await answer_button(callback, texts.BUTTON_EXPIRED)
+        return
+    except ServiceError as exc:
+        _log_failure("to", exc)
+        await answer_button(callback, texts.BUTTON_FAILED)
+        return
+
+    await answer_button(callback, _toast(drafted.message) if isinstance(drafted, Result) else None)
+    await _remove_buttons(callback)
+    for text, markup in answers:
+        try:
+            await send_to_chat(callback, text, markup, ParseMode.HTML)
+        except TelegramBadRequest:
+            if not has_link(markup):
+                raise
+            logger.warning("link button refused", extra={"action": "draft_link"})
+            await send_to_chat(callback, text, parse_mode=ParseMode.HTML)
+            await send_to_chat(callback, texts.DRAFT_BUTTON_REFUSED)
+
+
+def _parse_pick_data(data: str, prefix: str = "pick") -> tuple[UUID, int] | None:
     parts = data.split(":")
-    if len(parts) != 3 or parts[0] != "pick":
+    if len(parts) != 3 or parts[0] != prefix:
         return None
     try:
         return UUID(hex=parts[1]), _parse_id(parts[2])

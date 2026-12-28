@@ -18,6 +18,9 @@ and the services refuse any other call it proposes. The person a message is
 forwarded from is added to the recipients before the model is asked, and the owner
 is told after the answers.
 
+A drafted message is shown with a link button: the owner sends it, the bot writes to
+nobody else. The words of a «дословно» draft are taken from the owner's message.
+
 A voice message is transcribed first; a failed transcript is answered with its
 error. Otherwise the owner sees what was heard and the transcript takes the
 text's path, forwarded or not, and the services mark created tasks as voice.
@@ -31,7 +34,7 @@ from typing import Protocol
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
@@ -49,13 +52,21 @@ from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
     confirm_keyboard,
+    draft_keyboard,
+    recipient_pick_keyboard,
     settings_keyboard,
     task_card_keyboard,
     task_list_keyboard,
     task_pick_keyboard,
     unknown_project_keyboard,
 )
-from app.bot.render import format_due, render_settings, render_task_card, render_task_list
+from app.bot.render import (
+    format_due,
+    render_draft,
+    render_settings,
+    render_task_card,
+    render_task_list,
+)
 from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PROJECT_NAME_MAX, TITLE_SHOWN_MAX
 from app.db.models import User
@@ -70,18 +81,22 @@ from app.services.errors import (
     NoMatch,
     NotFound,
     NotSupported,
+    NotVerbatim,
     ProjectArchived,
     ProjectExists,
     RecipientExists,
     ServiceError,
     UnknownProject,
+    UnknownRecipient,
 )
 from app.services.messages.service import add_forwarded_sender
 from app.services.projects.service import can_create, offer_project
 from app.services.results import (
     Ambiguous,
+    Draft,
     ForwardedSender,
     PendingAction,
+    RecipientChoice,
     Result,
     SenderStatus,
     TaskList,
@@ -300,7 +315,7 @@ async def _handle(
 
     async with UnitOfWork(session_factory, user.id) as uow:
         outcomes = await execute_calls(
-            uow, reply.tool_calls, forwarded=forwarded, transcript=transcript
+            uow, reply.tool_calls, forwarded=forwarded, transcript=transcript, said=text
         )
         answers = []
         for outcome in outcomes:
@@ -319,7 +334,7 @@ async def _handle(
     applied = not changed or await apply_schedule(reschedule)
 
     for answer_text, markup in answers:
-        await message.answer(answer_text, reply_markup=markup, parse_mode=ParseMode.HTML)
+        await _send_answer(message, answer_text, markup)
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
@@ -332,6 +347,24 @@ async def _handle(
         )
 
 
+async def _send_answer(message: Message, text: str, markup: InlineKeyboardMarkup | None) -> None:
+    """Send one answer; the text of a draft survives a link Telegram does not take."""
+    try:
+        await message.answer(text, reply_markup=markup, parse_mode=ParseMode.HTML)
+    except TelegramBadRequest:
+        if not has_link(markup):
+            raise
+        logger.warning("link button refused", extra={"action": "draft_link"})
+        await message.answer(text, parse_mode=ParseMode.HTML)
+        await message.answer(texts.DRAFT_BUTTON_REFUSED, parse_mode=None)
+
+
+def has_link(markup: InlineKeyboardMarkup | None) -> bool:
+    return markup is not None and any(
+        button.url for row in markup.inline_keyboard for button in row
+    )
+
+
 async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]:
     """The call's answer, then an offer per unknown project of a created task."""
     result = outcome.result
@@ -339,6 +372,14 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
         return [(escape(result.summary), confirm_keyboard(result.id))]
     if isinstance(result, TaskList):
         return [(render_task_list(result), task_list_keyboard(result.tasks))]
+    if isinstance(result, Draft):
+        parts = render_draft(result, TELEGRAM_TEXT_MAX)
+        keyboard = draft_keyboard(result)
+        return [(part, None) for part in parts[:-1]] + [(parts[-1], keyboard)]
+    if isinstance(result, RecipientChoice):
+        query = escape(_shorten(result.query, PROJECT_NAME_MAX))
+        keyboard = recipient_pick_keyboard(result.pending_id, result.candidates)
+        return [(texts.DRAFT_WHOM.format(query=query), keyboard)]
     if isinstance(result, Ambiguous):
         text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
@@ -421,6 +462,10 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_BAD_USERNAME
     if isinstance(error, RecipientExists):
         return texts.REASON_RECIPIENT_EXISTS
+    if isinstance(error, UnknownRecipient):
+        return texts.REASON_UNKNOWN_RECIPIENT
+    if isinstance(error, NotVerbatim):
+        return texts.REASON_NOT_VERBATIM
     # NoMatch is a NotFound, so it is checked first.
     if isinstance(error, NoMatch):
         return texts.REASON_NO_MATCH

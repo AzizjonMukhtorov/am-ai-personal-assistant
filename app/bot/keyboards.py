@@ -14,9 +14,15 @@ from aiogram.types import (
 )
 
 from app.bot import texts
-from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT
+from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT, recipient_label
 from app.db.models import Category, Project, TaskPriority, TaskStatus
-from app.services.results import MessageSchedule, SettingsView, TaskBrief
+from app.services.results import (
+    Draft,
+    MessageSchedule,
+    RecipientBrief,
+    SettingsView,
+    TaskBrief,
+)
 from app.text import MONTH_NAMES
 
 # Key in the callback data -> prefix of the setting fields.
@@ -427,3 +433,32 @@ def settings_zones_keyboard(current: str) -> InlineKeyboardMarkup:
     rows = _pairs(buttons)
     rows.append([InlineKeyboardButton(text=texts.BUTTON_BACK, callback_data="set:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def draft_keyboard(draft: Draft) -> InlineKeyboardMarkup | None:
+    """The link that carries the text, or else the chat of the recipient if there is one."""
+    if draft.url is not None:
+        label = texts.BUTTON_SEND_TO_CHAT if draft.username else texts.BUTTON_SEND_CHOOSE
+        url = draft.url
+    elif draft.chat_url is not None:
+        label, url = texts.BUTTON_OPEN_CHAT, draft.chat_url
+    else:
+        return None
+    return InlineKeyboardMarkup(inline_keyboard=[[InlineKeyboardButton(text=label, url=url)]])
+
+
+def recipient_pick_keyboard(
+    pending_id: UUID, candidates: Sequence[RecipientBrief]
+) -> InlineKeyboardMarkup:
+    """One button per recipient: `to:<pending>:<recipient>`."""
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text=recipient_label(candidate.name, candidate.username),
+                    callback_data=f"to:{pending_id.hex}:{candidate.id}",
+                )
+            ]
+            for candidate in candidates
+        ]
+    )
