@@ -1,6 +1,6 @@
 """action_log queries, always limited to one user."""
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ActionLog
@@ -19,6 +19,17 @@ class ActionLogRepository:
             .with_for_update()
         )
         return result.scalar_one_or_none()
+
+    async def only_forwarded(self) -> set[int]:
+        """IDs of the recipients added by a forward that the owner has not changed since."""
+        forwarded = ActionLog.after["forwarded"].astext == "true"
+        result = await self._session.scalars(
+            select(ActionLog.entity_id)
+            .where(ActionLog.user_id == self._user_id, ActionLog.entity_type == "recipient")
+            .group_by(ActionLog.entity_id)
+            .having(func.bool_and(func.coalesce(forwarded, False)))
+        )
+        return {entity_id for entity_id in result if entity_id is not None}
 
     async def with_days(self) -> list[ActionLog]:
         """Task entries that can still be undone and name a due date without a time; locked."""

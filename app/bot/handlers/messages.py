@@ -21,6 +21,7 @@ is told after the answers.
 A voice message is transcribed first; a failed transcript is answered with its
 error. Otherwise the owner sees what was heard and the transcript takes the
 text's path, forwarded or not, and the services mark created tasks as voice.
+Nothing the bot says before that path may stop it: the update does not come again.
 """
 
 import logging
@@ -30,6 +31,7 @@ from typing import Protocol
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     InlineKeyboardMarkup,
     Message,
@@ -162,27 +164,36 @@ async def on_voice(
         await bot.download(voice, destination=path)
 
     notice = await _remember_sender(message, user, session_factory)
+    transcript = await stt.transcribe(voice.duration, download)
+    if transcript.ok and transcript.text:
+        heard = transcript.text
+        await _show_heard(message, heard)
+        forwarded = Forwarded(source_ref=_source_ref(message)) if message.forward_origin else None
+        await _handle(
+            message,
+            user,
+            session_factory,
+            ai,
+            forwarded,
+            heard,
+            transcript=heard,
+            reschedule=reschedule,
+        )
+    else:
+        await message.answer(transcript.error or texts.NOTHING_TO_DO, parse_mode=None)
     if notice:
         await message.answer(notice, parse_mode=None)
-    transcript = await stt.transcribe(voice.duration, download)
-    if not transcript.ok or not transcript.text:
-        await message.answer(transcript.error or texts.NOTHING_TO_DO, parse_mode=None)
-        return
-    heard = transcript.text
-    await message.answer(
-        _shorten(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX), parse_mode=None
-    )
-    forwarded = Forwarded(source_ref=_source_ref(message)) if message.forward_origin else None
-    await _handle(
-        message,
-        user,
-        session_factory,
-        ai,
-        forwarded,
-        heard,
-        transcript=heard,
-        reschedule=reschedule,
-    )
+
+
+async def _show_heard(message: Message, heard: str) -> None:
+    """Show the transcript; a refusal is only logged, so that the task is still made."""
+    text = _shorten(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX)
+    try:
+        await message.answer(text, parse_mode=None)
+    except TelegramAPIError as exc:
+        logger.warning(
+            "transcript not shown: %s", type(exc).__name__, extra={"action": "voice_heard"}
+        )
 
 
 async def _remember_sender(

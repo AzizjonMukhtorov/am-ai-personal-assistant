@@ -10,18 +10,19 @@ makes a second entry under a taken name. There is no Telegram ID in the director
 (SPECIFICATION 7), so a person is recognised by the @username, or else by the name.
 
 `find_recipients` looks a recipient up by name, alias or @username; an exact name wins,
-then the endings of Russian cases are tried («Анвару» is «Анвар»).
+then the endings of Russian cases are tried («Анвару» is «Анвар»). The latter is a guess
+(«Азиз» finds «Азиза»), and the result says so: a message needs the owner's word first.
 """
 
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from typing import Any
 
 from app.config import RECIPIENT_ALIASES_MAX, RECIPIENT_NAME_MAX
-from app.db.models import Recipient, RecipientKind
+from app.db.models import PendingAction, Recipient, RecipientKind
 from app.services.errors import BadUsername, InvalidInput, RecipientExists
-from app.services.results import ForwardedSender, Result, SenderStatus
+from app.services.results import ForwardedSender, RecipientMatches, Result, SenderStatus
 from app.services.uow import UnitOfWork
 
 USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
@@ -36,7 +37,26 @@ ENDINGS = (
     *("а", "я", "у", "ю", "е", "и", "ы", "ь", "й"),  # noqa: RUF001
 )
 STEM_MIN = 2
+# Endings that names have too («Карим», «Адам»), so a pair counts only as a whole: the form in
+# the directory and the form in the query, with the same stem.
+FORMS = tuple(
+    (re.compile(name), re.compile(query))
+    for name, query in (
+        # «Каримов», «Каримовы»: «Каримовым»
+        (r"(.+(?:ов|ев|ин|ын))ы?", r"(.+(?:ов|ев|ин|ын))ыми?"),
+        # «Толстой», «Близкие»: «Толстому», «близким»
+        (r"(.{3,})(?:ый|ий|ой|ые|ие)", r"(.{3,})(?:ого|его|ому|ему|ыми?|ими?)"),  # noqa: RUF001
+        # «Толстая»: «Толстой», «Толстую»
+        (r"(.{3,})(?:ая|яя)", r"(.{3,})(?:ой|ей|ую|юю)"),
+        # «Коллеги», «Друзья», «Ребята»: «коллегам», «друзьям», «ребятам»
+        (r"(.{4,})[иы]|(.{3,}ь)я|(.{3,}ят)а", r"(.{4,})[ая]ми?"),  # noqa: RUF001
+    )
+)
 WORD = re.compile(r"\w+")
+# Letters and symbols that are drawn as nothing: Hangul fillers and the empty Braille pattern.
+BLANKS = frozenset("\u115f\u1160\u3164\uffa0\u2800")
+# Rows of `pending_actions` that are no question: hints about a taken name already given.
+TAKEN_TOOL = "recipient_name_taken"
 
 
 async def add_recipient(
@@ -106,6 +126,8 @@ async def add_forwarded_sender(
     """Add the author of a forwarded message; None if there is nothing to call them by.
 
     `name` and `username` are what Telegram shows. A person already there is left as is.
+    `NAME_TAKEN` comes once for a recipient and a username, then the person is `KNOWN`:
+    the owner has been told.
     """
     if username is not None and not USERNAME.fullmatch(username):
         username = None
@@ -119,10 +141,10 @@ async def add_forwarded_sender(
         return ForwardedSender(status=SenderStatus.KNOWN, name=same.name, username=username)
     namesake = _by_name(known, name)
     if namesake is None:
-        await _create(uow, Recipient(name=name, aliases=[], username=username))
+        await _create(uow, Recipient(name=name, aliases=[], username=username), forwarded=True)
         return ForwardedSender(status=SenderStatus.ADDED, name=name, username=username)
-    if username is None:
-        return ForwardedSender(status=SenderStatus.KNOWN, name=namesake.name)
+    if username is None or not await _first_time(uow, namesake, username):
+        return ForwardedSender(status=SenderStatus.KNOWN, name=namesake.name, username=username)
     return ForwardedSender(
         status=SenderStatus.NAME_TAKEN,
         name=namesake.name,
@@ -131,31 +153,67 @@ async def add_forwarded_sender(
     )
 
 
-async def find_recipients(uow: UnitOfWork, query: str) -> list[Recipient]:
-    """The user's recipients that `query` names, by name; several mean a choice.
+async def _first_time(uow: UnitOfWork, namesake: Recipient, username: str) -> bool:
+    """Whether this username under the name of `namesake` is new; remembers it."""
+    pair = {"recipient": namesake.id, "username": _key(username)}
+    if any(row.arguments == pair for row in await uow.pending.of_tool(TAKEN_TOOL)):
+        return False
+    now = uow.clock.now()
+    uow.pending.add(
+        PendingAction(
+            user_id=uow.user_id,
+            tool_name=TAKEN_TOOL,
+            arguments=pair,
+            expires_at=now,
+            resolved_at=now,
+        )
+    )
+    await uow.session.flush()
+    return True
+
+
+async def find_recipients(uow: UnitOfWork, query: str) -> RecipientMatches:
+    """The user's recipients that `query` names, by name.
 
     «@name» is a username only. Otherwise the first of these that finds anyone: the
     exact name or alias, the username, every word of the query among the words of one
-    name or alias, endings aside.
+    name or alias, endings aside. The last one is a guess (`exact` is False) even when it
+    finds one person: ask the owner unless there is a `certain` recipient.
     """
     query = _visible(query)
     known = sorted(await uow.recipients.list_all(), key=lambda r: (_key(r.name), r.id))
     if query.startswith("@"):
-        return [r for r in known if r.username and _key(r.username) == _key(query[1:])]
+        return _exact(r for r in known if r.username and _key(r.username) == _key(query[1:]))
     wanted = _key(query)
-    if exact := [r for r in known if wanted in _names(r)]:
-        return exact
-    if by_username := [r for r in known if r.username and _key(r.username) == wanted]:
+    if by_name := _exact(r for r in known if wanted in _names(r)):
+        return by_name
+    if by_username := _exact(r for r in known if r.username and _key(r.username) == wanted):
         return by_username
-    words = [_stems(word) for word in WORD.findall(wanted)]
-    if not words:
-        return []
-    return [r for r in known if any(_has_words(alias, words) for alias in _names(r))]
+    words = WORD.findall(wanted)
+    guesses = (r for r in known if any(_has_words(name, words) for name in _names(r)))
+    return RecipientMatches(recipients=tuple(guesses) if words else (), exact=False)
 
 
-def _has_words(name: str, words: Sequence[set[str]]) -> bool:
-    stems = [_stems(word) for word in WORD.findall(name)]
-    return all(any(word & other for other in stems) for word in words)
+def _exact(found: Iterable[Recipient]) -> RecipientMatches:
+    recipients = tuple(found)
+    return RecipientMatches(recipients=recipients, exact=bool(recipients))
+
+
+def _has_words(name: str, words: Sequence[str]) -> bool:
+    own = WORD.findall(name)
+    return all(any(_same_word(other, word) for other in own) for word in words)
+
+
+def _same_word(name: str, query: str) -> bool:
+    """Whether a word of the query may be a case form of a word of a name."""
+    if _stems(name) & _stems(query):
+        return True
+    return any(
+        (base := of_name.fullmatch(name)) is not None
+        and (form := of_query.fullmatch(query)) is not None
+        and base[base.lastindex or 0] == form[1]
+        for of_name, of_query in FORMS
+    )
 
 
 def _stems(word: str) -> set[str]:
@@ -187,13 +245,16 @@ def _by_name(known: Sequence[Recipient], name: str) -> Recipient | None:
 
 
 def _visible(text: str) -> str:
-    """One line without control, invisible or unassigned characters."""
-    kept = (
-        " " if char.isspace() else char
+    """One line without control, invisible or unassigned characters; "" if nothing is seen."""
+    kept = "".join(
+        " " if char.isspace() or char in BLANKS else char
         for char in text
         if char.isspace() or unicodedata.category(char) not in {"Cc", "Cf", "Cs", "Cn"}
     )
-    return " ".join("".join(kept).split())
+    # Marks (accents, variation selectors) are drawn only on another character.
+    if all(char == " " or unicodedata.category(char).startswith("M") for char in kept):
+        return ""
+    return " ".join(kept.split())
 
 
 def _checked_name(value: str) -> str:
@@ -254,8 +315,10 @@ def _snapshot(recipient: Recipient) -> dict[str, Any]:
     }
 
 
-async def _create(uow: UnitOfWork, recipient: Recipient) -> None:
+async def _create(uow: UnitOfWork, recipient: Recipient, *, forwarded: bool = False) -> None:
+    """Store and log; the log tells who was added by a forward and not by the owner."""
     uow.recipients.add(recipient)
     await uow.session.flush()
     await uow.session.refresh(recipient)
-    await uow.log("create_recipient", "recipient", recipient.id, None, _snapshot(recipient))
+    after = _snapshot(recipient) | ({"forwarded": True} if forwarded else {})
+    await uow.log("create_recipient", "recipient", recipient.id, None, after)

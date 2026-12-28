@@ -251,6 +251,23 @@ class AddRecipientArgs(_Args):
     )
     kind: RecipientKind | None = Field(default=None, description="person — человек, group — группа")
 
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_is_not_given(cls, data: Any) -> Any:
+        """Models fill the arguments they have nothing for with "" or null."""
+        if not isinstance(data, dict):
+            return data
+        optional = {"username", "aliases", "kind"}
+        given = {key: v for key, v in data.items() if key not in optional or not _empty(v)}
+        aliases = given.get("aliases")
+        if isinstance(aliases, list):
+            given["aliases"] = [alias for alias in aliases if not _empty(alias)]
+        return given
+
+
+def _empty(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and not value.strip())
+
 
 class DraftMessageArgs(_Args):
     """Draft a message for the owner to send; the bot never sends it itself."""

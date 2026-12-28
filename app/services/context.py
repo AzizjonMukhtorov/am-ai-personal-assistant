@@ -88,7 +88,12 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
     now = uow.clock.now()
 
     categories = await uow.categories.list_all()
-    recipients = sorted(await uow.recipients.list_all(), key=lambda r: r.name.casefold())
+    # The prompt shows only the first ones, so those the owner added come before strangers
+    # whose messages were forwarded.
+    forwarded = await uow.action_log.only_forwarded()
+    recipients = sorted(
+        await uow.recipients.list_all(), key=lambda r: (r.id in forwarded, r.name.casefold())
+    )
     since = now - timedelta(minutes=DIALOG_HISTORY_WINDOW_MINUTES)
     history = await uow.dialog.recent(since, DIALOG_HISTORY_LIMIT)
     asked = await uow.tasks.awaiting_due(now - timedelta(minutes=DUE_QUESTION_WINDOW_MINUTES))

@@ -1,12 +1,14 @@
 """Shared return types of service functions. Contract: docs/API.md."""
 
+from collections.abc import Iterator
+from dataclasses import dataclass
 from datetime import date, datetime, time
 from enum import StrEnum
 from uuid import UUID
 
 from pydantic import BaseModel
 
-from app.db.models import TaskStatus
+from app.db.models import Recipient, TaskStatus
 
 
 class Result(BaseModel):
@@ -47,6 +49,27 @@ class ForwardedSender(BaseModel):
     name: str
     username: str | None = None  # as forwarded
     known_username: str | None = None  # of the recipient that has the name
+
+
+@dataclass(frozen=True)
+class RecipientMatches:
+    """Recipients found by `find_recipients`, by name."""
+
+    recipients: tuple[Recipient, ...]
+    # Found by the whole name, alias or @username. Otherwise by a part or a case form of a
+    # name, and that may be another person: «Азиз» finds «Азиза».
+    exact: bool
+
+    @property
+    def certain(self) -> Recipient | None:
+        """The one the owner named; None means asking with buttons, even about one guess."""
+        return self.recipients[0] if self.exact and len(self.recipients) == 1 else None
+
+    def __iter__(self) -> Iterator[Recipient]:
+        return iter(self.recipients)
+
+    def __len__(self) -> int:
+        return len(self.recipients)
 
 
 class NotionDeletion(BaseModel):
