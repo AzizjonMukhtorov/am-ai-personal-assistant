@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hook that drives the plan loop: feature -> tester -> fixer -> next feature.
+"""Hook that drives the plan loop: feature -> tester -> fixer -> deploy -> next feature.
 
 A commit that marks plan features `[x]` opens a chain owned by the committing
 session. The Stop hook does not let that session end its turn while the next
@@ -10,11 +10,14 @@ is saved from there.
 Stages: `finished` (start the tester) -> `testing` (wait for the report) ->
 `reported` (start the fixer) -> `fixing` (wait for him) -> `reviewed` (start the
 builder with the next feature) -> the chain is closed. A clean report leads
-straight to `reviewed`. The builder's commit opens the next chain; if he stops
+straight to `reviewed`. With a server set (`deploy USER@HOST`) a reviewed chain is deployed
+before the builder: `reviewed` -> `deploying` -> `deployed`. A failed deploy leaves the chain
+in `deploying`: the loop waits for the owner. The builder's commit opens the next chain; if he stops
 with a question instead, no chain is open and the loop waits for the owner.
 
 `plan_review.py skip F-NN` closes a chain by hand; `pause` and `resume` stop
-and continue the loop, reviews already open are finished anyway.
+and continue the loop, reviews already open are finished anyway. `deploy off` stops the
+deploys. The server is kept in .git/deploy-target: the repository is public.
 """
 
 import json
@@ -36,7 +39,10 @@ FINDINGS = re.compile(
 FIXED = re.compile(r"исправлени\w* по ревью", re.IGNORECASE)
 # The summary of a compacted conversation comes as a final message too and quotes reports.
 SUMMARY = re.compile(r"\s*<(summary|analysis)>")
+DEPLOYED = re.compile(r"деплой[^:\n]*:[\s*]*выполнен", re.IGNORECASE)
 PAUSED = "plan-loop-paused"
+TARGET = "deploy-target"
+SERVER = re.compile(r"\w[\w.-]*(@[A-Za-z0-9][A-Za-z0-9.-]*)?", re.ASCII)
 
 Chain = dict[str, Any]
 
@@ -105,6 +111,17 @@ def fixer_request(chain: Chain) -> str:
     )
 
 
+def deployer_request(features: str) -> str:
+    return (
+        f"Ревью {features} закончено. По правилу владельца из AGENTS.md («Деплой») проверь коммиты "
+        "исправителя и сразу, без вопроса владельцу, запусти агента сервера: субагент deployer, "
+        f"description «Деплой {features}», в prompt — номера функций и итог исправителя. Если тип "
+        "deployer недоступен — обычный субагент, который прочитает .claude/agents/deployer.md и "
+        "будет действовать по нему. Не запускай, если main остался с падающим тестом: спроси "
+        "владельца. Если он отказался от деплоя: `python3 .claude/hooks/plan_review.py deploy off`."
+    )
+
+
 def builder_request(feature: str) -> str:
     return (
         f"Ревью закончено, следующая функция плана — {feature}. По правилу владельца из "
@@ -147,11 +164,18 @@ def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
     kind = call.get("subagent_type")
     is_fixer = kind == "fixer" or "agents/fixer.md" in prompt
     is_tester = kind == "tester" or "agents/tester.md" in prompt
+    if kind == "deployer" or "agents/deployer.md" in prompt:
+        for chain in chains.items:
+            if chain["stage"] == "reviewed" and chain["session"] == data.get("session_id"):
+                chain["stage"] = "deploying"
+        chains.save()
+        return {}
     if kind == "builder" or "agents/builder.md" in prompt:
         chains.items = [
             chain
             for chain in chains.items
-            if chain["stage"] != "reviewed" or chain["session"] != data.get("session_id")
+            if chain["stage"] not in ("reviewed", "deployed")
+            or chain["session"] != data.get("session_id")
         ]
         chains.save()
         return {}
@@ -213,6 +237,18 @@ def take_fixes(data: dict[str, Any], chains: Chains) -> None:
             chains.save()
 
 
+def take_deploy(data: dict[str, Any], chains: Chains) -> None:
+    """Moves the chains on when the deployer says that the new version runs."""
+    if data["hook_event_name"] != "SubagentStop":
+        return  # the working session retells the report to the owner
+    if not DEPLOYED.search(str(data.get("last_assistant_message") or "")):
+        return
+    for chain in chains.items:
+        if chain["stage"] == "deploying" and chain["session"] == data.get("session_id"):
+            chain["stage"] = "deployed"
+    chains.save()
+
+
 def next_feature(root: str) -> str | None:
     found = TODO.search(git(root, "show", "HEAD:docs/PLAN.md"))
     return found.group(1) if found else None
@@ -234,7 +270,15 @@ def on_stop(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
             "Только если владелец сам отказался от этого шага: "
             "`python3 .claude/hooks/plan_review.py skip F-NN`."
         )
-    elif asking and all(chain["stage"] == "reviewed" for chain in own):
+    elif (
+        asking
+        and (common / TARGET).exists()
+        and all(chain["stage"] in ("reviewed", "deployed") for chain in own)
+        and any(chain["stage"] == "reviewed" for chain in own)
+    ):
+        waiting = [chain["features"] for chain in own if chain["stage"] == "reviewed"]
+        requests.append(deployer_request(", ".join(name for names in waiting for name in names)))
+    elif asking and all(chain["stage"] in ("reviewed", "deployed") for chain in own):
         feature = next_feature(root)
         if feature is None:
             chains.items = [chain for chain in chains.items if chain not in own]
@@ -267,6 +311,14 @@ def main() -> None:
         if sys.argv[1:] == ["resume"]:
             (common / PAUSED).unlink(missing_ok=True)
             return
+        if sys.argv[1:2] == ["deploy"]:
+            if sys.argv[2:] == ["off"]:
+                (common / TARGET).unlink(missing_ok=True)
+            elif len(sys.argv) == 3 and SERVER.fullmatch(sys.argv[2]):
+                (common / TARGET).write_text(sys.argv[2] + "\n")
+            else:
+                sys.exit("usage: plan_review.py deploy USER@HOST | off")
+            return
         data = json.load(sys.stdin)
         event = data.get("hook_event_name")
         output: dict[str, Any] = {}
@@ -276,6 +328,7 @@ def main() -> None:
             if not SUMMARY.match(str(data.get("last_assistant_message") or "")):
                 take_report(data, common, chains)
                 take_fixes(data, chains)
+                take_deploy(data, chains)
             if event == "Stop":
                 output = on_stop(data, root, common, chains)
     except (subprocess.SubprocessError, OSError, ValueError):
