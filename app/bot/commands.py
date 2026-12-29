@@ -8,13 +8,9 @@ from aiogram.types import BotCommand
 
 logger = logging.getLogger(__name__)
 
-# Command -> its description in the menu and in /help, in this order.
+# Command -> its description in the menu and in /help, in this order. The task lists and the
+# projects are buttons under the chat (F-38d); their commands still work when typed.
 COMMANDS = {
-    "today": "задачи на сегодня",
-    "week": "задачи на 7 дней",
-    "overdue": "просроченные задачи",
-    "tasks": "все открытые задачи",
-    "projects": "проекты",
     "settings": "настройки",
     "help": "что умеет бот",
     "start": "начать",

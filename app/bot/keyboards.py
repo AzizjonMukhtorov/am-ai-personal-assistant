@@ -52,8 +52,9 @@ SETTINGS_ZONES = (
 
 
 def menu_keyboard() -> ReplyKeyboardMarkup:
-    """The persistent keyboard under the chat: the task lists, two per row."""
-    buttons = [KeyboardButton(text=label) for label in texts.MENU_BUTTONS.values()]
+    """The persistent keyboard under the chat: the task lists, two per row, and the projects."""
+    labels = [*texts.MENU_BUTTONS.values(), texts.MENU_PROJECTS]
+    buttons = [KeyboardButton(text=label) for label in labels]
     return ReplyKeyboardMarkup(
         keyboard=[buttons[i : i + 2] for i in range(0, len(buttons), 2)],
         is_persistent=True,

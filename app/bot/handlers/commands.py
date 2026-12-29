@@ -51,6 +51,7 @@ def create_router() -> Router:
     router.message.register(on_list, own, Command(*ListName, ignore_case=True))
     router.message.register(on_menu_button, own, F.text.in_(MENU_LISTS))
     router.message.register(on_projects, own, Command("projects", ignore_case=True))
+    router.message.register(on_projects, own, F.text == texts.MENU_PROJECTS)
     return router
 
 
