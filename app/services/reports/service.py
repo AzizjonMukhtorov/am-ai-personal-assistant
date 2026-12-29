@@ -4,6 +4,7 @@ import logging
 from datetime import datetime, time, timedelta
 from typing import Any
 
+from app.ai.broken import is_error_text
 from app.ai.client import AIClient
 from app.ai.prompts import build_report_messages
 from app.db.models import TaskStatus
@@ -85,6 +86,9 @@ async def conclusion(ai: AIClient, report: PeriodReport) -> str | None:
         logger.warning("no conclusion for the report: %s", type(exc).__name__)
         return None
     if not reply.ok:
+        return None
+    if is_error_text(reply.text):
+        logger.warning("no conclusion for the report: the model gave an error text")
         return None
     return (reply.text or "").strip() or None
 

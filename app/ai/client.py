@@ -101,12 +101,17 @@ class AIClient:
         self._sent: deque[Any] = deque()
 
     async def complete(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        avoid: str | None = None,
     ) -> AIReply:
+        """The first provider's answer; the one named in `avoid` is asked last."""
         if not self._take_slot():
             return AIReply(ok=False, error=RATE_LIMITED_MESSAGE)
 
-        for provider in self._providers:
+        for provider in sorted(self._providers, key=lambda provider: provider.name == avoid):
             reply = await self._ask_provider(provider, messages, tools)
             if reply is not None:
                 return reply

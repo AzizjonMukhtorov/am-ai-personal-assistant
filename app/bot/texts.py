@@ -190,6 +190,10 @@ BUTTON_SEND_TO_CHAT = "✉️ Открыть чат с текстом"
 BUTTON_SEND_CHOOSE = "✉️ Выбрать чат"
 BUTTON_OPEN_CHAT = "Открыть чат"
 
+RECIPIENT_NOT_UNDERSTOOD = (
+    "👤 Получателя не записал: не понял имя или @username. "
+    "Напишите ещё раз: «добавь Анвара, @anvar»."
+)
 # About the author of a forwarded message.
 RECIPIENT_ADDED = "👤 Добавил в получатели: {who}."
 RECIPIENT_NO_USERNAME = "{name} (без @username)"

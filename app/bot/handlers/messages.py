@@ -13,6 +13,10 @@ A reply that claims an action («Готово!») without a tool call is never s
 is asked once more, then the owner is told that nothing was saved. It is also asked once
 more when the message names a time or a reminder but no tool was called.
 
+A broken answer (`app.ai.broken`: an error text, a recipient without a name or without the
+@username of the message) is asked for once more, from the other provider first. If it is
+broken again, the sound calls run and the owner is told what was not saved.
+
 A forwarded text goes to the model as data with `create_task` as the only tool,
 and the services refuse any other call it proposes. The person a message is
 forwarded from is added to the recipients before the model is asked, and the owner
@@ -28,6 +32,7 @@ Nothing the bot says before that path may stop it: the update does not come agai
 """
 
 import logging
+from dataclasses import replace
 from html import escape
 from pathlib import Path
 from typing import Protocol
@@ -46,6 +51,7 @@ from aiogram.types import (
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.ai.broken import broken_calls, is_error_text
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
 from app.ai.prompts import build_messages, claims_action, names_time, retry_messages
 from app.ai.stt import Download, Transcript
@@ -302,11 +308,16 @@ async def _handle(
     if not reply.ok:
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
-    if not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
+    if _is_broken(reply, text):
+        logger.warning(
+            "broken answer of %s", reply.provider, extra={"user_id": user.id, "action": "ai_broken"}
+        )
+        again = await ai.complete(prompt, tools, avoid=reply.provider)
+        reply = again if again.ok else reply
+    elif not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
         again = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
         reply = again if again.ok else reply
-        if not reply.tool_calls and claims_action(reply.text or ""):
-            reply = AIReply(ok=True, text=texts.NOTHING_SAVED)
+    reply, recipient_lost = _sound(reply, text)
     awaiting = context.awaiting_due
     if not reply.tool_calls:
         answer = _shorten((reply.text or "").strip() or texts.NOTHING_TO_DO, TELEGRAM_TEXT_MAX)
@@ -344,6 +355,8 @@ async def _handle(
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed:
         await message.answer(_failures(failed))
+    if recipient_lost:
+        await message.answer(texts.RECIPIENT_NOT_UNDERSTOOD, parse_mode=None)
     if not applied:
         await message.answer(texts.SCHEDULE_FAILED)
     if asked is not None:
@@ -351,6 +364,22 @@ async def _handle(
             texts.ASK_DUE.format(title=escape(_shorten(asked.title, TITLE_SHOWN_MAX))),
             parse_mode=ParseMode.HTML,
         )
+
+
+def _is_broken(reply: AIReply, said: str) -> bool:
+    if reply.tool_calls:
+        return bool(broken_calls(reply.tool_calls, said))
+    return is_error_text(reply.text)
+
+
+def _sound(reply: AIReply, said: str) -> tuple[AIReply, bool]:
+    """The part of the final reply to act on, and whether a recipient was left out of it."""
+    broken = broken_calls(reply.tool_calls, said)
+    calls = [call for call in reply.tool_calls if call not in broken]
+    error = is_error_text(reply.text)
+    if not calls and (broken or error or claims_action(reply.text or "")):
+        return AIReply(ok=True, text=texts.NOTHING_SAVED), False
+    return replace(reply, text=None if error else reply.text, tool_calls=calls), bool(broken)
 
 
 async def _send_answer(message: Message, text: str, markup: InlineKeyboardMarkup | None) -> None:

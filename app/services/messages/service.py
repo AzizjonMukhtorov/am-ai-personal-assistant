@@ -24,6 +24,7 @@ from app.db.models import PendingAction, Recipient, RecipientKind
 from app.services.errors import BadUsername, InvalidInput, RecipientExists
 from app.services.results import ForwardedSender, RecipientMatches, Result, SenderStatus
 from app.services.uow import UnitOfWork
+from app.text import is_readable
 
 USERNAME = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,31}")
 # A t.me address: of a user (`t.me/anvar`) or an invitation to a group (`t.me/+hash`).
@@ -273,6 +274,8 @@ def _checked_name(value: str) -> str:
     name = _visible(value)
     if not 0 < len(name) <= RECIPIENT_NAME_MAX:
         raise InvalidInput(f"name must be 1 to {RECIPIENT_NAME_MAX} characters")
+    if not is_readable(name):
+        raise InvalidInput("a name has no letters")
     return name
 
 
