@@ -88,6 +88,12 @@ mv -fT -- "$tmp" "$out" || fail "cannot save $out"
 # the backups or a jump of the clock all copies are old at once: they stay until the
 # new ones cover a week, so there is time to notice that the new ones are no good.
 # Who keeps copies for less than a week has asked for less: only the age counts.
+#
+# Backups made too rarely never cover a week. So that the copies do not pile up, there
+# are never more of them than daily backups leave after a break: those of keep_days, of
+# today and of the week that has to pass. The oldest go first.
+most=$((keep_days + 8))
+total=0
 expired=()
 covered=
 ((keep_days >= 7)) || covered=yes
@@ -95,20 +101,25 @@ for copy in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].d
     [[ -f $copy && ! -L $copy ]] || continue
     day=${copy##*/assistant-}
     day=${day%.dump.gpg}
+    total=$((total + 1))
     if [[ $day < $oldest ]]; then
         expired+=("$copy")
     elif [[ ! $day > $week_ago ]]; then
         covered=yes
     fi
 done
-if [[ -n $covered ]]; then
-    for copy in "${expired[@]}"; do
+kept=0
+for copy in "${expired[@]}"; do # from the oldest
+    if [[ -n $covered ]] || ((total > most)); then
         rm -f -- "$copy" || fail "cannot remove $copy; the new copy $out is saved"
         say "removed $copy"
-    done
-elif ((${#expired[@]})); then
-    say "kept ${#expired[@]} copies older than $keep_days days: the newer ones do not cover a week yet"
-fi
+        total=$((total - 1))
+    else
+        kept=$((kept + 1))
+    fi
+done
+((kept == 0)) ||
+    say "kept $kept copies older than $keep_days days: the newer ones do not cover a week yet"
 # Unfinished files of runs that were killed.
 for left in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].dump.gpg*.tmp; do
     [[ -f $left && ! -L $left ]] && rm -f -- "$left"

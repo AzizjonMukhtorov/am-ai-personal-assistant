@@ -35,7 +35,7 @@ repository=$(dirname -- "$(dirname -- "$script")")
 [[ -f $repository/docker-compose.yml ]] || repository=$HOME/assistant
 assistant_dir=${ASSISTANT_DIR:-$repository}
 
-for tool in docker gpg; do
+for tool in docker gpg setsid; do
     command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
 [[ -f $1 && -r $1 ]] || fail "no readable file $1"
@@ -51,6 +51,9 @@ gpg_run() {
         --passphrase-file "$pass_file" "$@"
 }
 db() { docker compose exec -T db sh -c "$@"; }
+# The same in a session of its own: a lost SSH connection or Ctrl-C ends every command of
+# the terminal at once, and these must finish for no temporary database to be left.
+db_to_the_end() { setsid -w docker compose exec -T db sh -c "$@"; }
 sql() { # database, statements (one transaction)
     db 'exec psql -X -U "$POSTGRES_USER" -d "$1" -v ON_ERROR_STOP=1 -qAt -c "$2"' sh "$1" "$2" \
         </dev/null
@@ -93,16 +96,18 @@ fi
 stamp=$(date -u +%Y%m%d%H%M%S)
 new=restore_${stamp}_$$
 drop_new() {
-    db 'exec dropdb -U "$POSTGRES_USER" --if-exists --force "$1"' sh "$new" </dev/null ||
+    trap '' HUP INT TERM
+    db_to_the_end 'exec dropdb -U "$POSTGRES_USER" --if-exists --force "$1"' sh "$new" </dev/null ||
         say "the temporary database $new is left; remove it with dropdb" >&2
 }
-# A stop right here waits for createdb: a database that is still being created cannot
-# be dropped, and nobody would drop it later.
+# A stop waits for the command that is running: a database that is still being created
+# cannot be dropped, and nobody would drop it later. The trap stays to the end: a lost
+# connection sends the signal twice, and the second one kills a shell without a trap
+# before it has dropped the database.
 trap drop_new EXIT
-trap 'exit 1' HUP INT TERM
-db 'exec createdb -U "$POSTGRES_USER" "$1"' sh "$new" </dev/null ||
+trap "trap '' HUP INT TERM; exit 1" HUP INT TERM
+db_to_the_end 'exec createdb -U "$POSTGRES_USER" "$1"' sh "$new" </dev/null ||
     fail "cannot create a temporary database"
-trap - HUP INT TERM
 load "$new" || fail "the restore did not finish; the data of the bot is not changed"
 
 if [[ $mode == check ]]; then
@@ -123,6 +128,8 @@ sql postgres "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
     ALTER DATABASE \"$new\" RENAME TO \"$name\"" >/dev/null ||
     fail "cannot switch to the restored data; the data of the bot is not changed"
 trap - EXIT
-say "ok replaced the data with $file; start the bot: docker compose up -d"
+# No command to start the bot here: in a rollback the code has yet to go back, and the
+# newer one would migrate the restored data again.
+say "ok replaced the data with $file; the bot is still stopped, go on as in docs/SETUP.md"
 say "the previous data is in the database $old; when it is not needed:"
 say "  docker compose exec db sh -c 'dropdb -U \"\$POSTGRES_USER\" $old'"
