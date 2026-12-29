@@ -48,6 +48,7 @@ async def test_help_brings_the_keyboard(
     assert [[button.text for button in row] for row in markup.keyboard] == [
         [LABELS["today"], LABELS["week"]],
         [LABELS["overdue"], LABELS["tasks"]],
+        ["📁 Проекты"],
     ]
     assert markup.is_persistent and markup.resize_keyboard
     assert not markup.one_time_keyboard

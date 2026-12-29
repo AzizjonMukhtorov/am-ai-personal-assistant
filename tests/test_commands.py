@@ -100,16 +100,7 @@ async def test_help_shows_examples_and_every_command(
 
 
 def test_menu_lists_the_commands() -> None:
-    assert set(COMMANDS) == {
-        "start",
-        "help",
-        "today",
-        "week",
-        "overdue",
-        "tasks",
-        "projects",
-        "settings",
-    }
+    assert set(COMMANDS) == {"start", "help", "settings"}
     assert all(0 < len(description) <= 256 for description in COMMANDS.values())
 
 
