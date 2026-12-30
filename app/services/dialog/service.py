@@ -103,6 +103,11 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
         )
     if isinstance(result, Ambiguous):
         tasks = ", ".join(_task(c.id, c.title) for c in result.candidates)
+        if result.similar:
+            return (
+                f"{outcome.tool}: точного совпадения нет, предложены похожие задачи ({tasks}), "
+                "ждёт выбора кнопкой"
+            )
         return f"{outcome.tool}: подходят несколько задач ({tasks}), ждёт выбора кнопкой"
     if isinstance(result, TaskList):
         if not result.tasks:

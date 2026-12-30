@@ -479,7 +479,8 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
             question += f"\n{texts.DRAFT_WHOM_MORE}"
         return [(question, keyboard)]
     if isinstance(result, Ambiguous):
-        text = texts.AMBIGUOUS_TASK.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
+        question = texts.SIMILAR_TASK if result.similar else texts.AMBIGUOUS_TASK
+        text = question.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
     assert isinstance(result, Result)
     if outcome.tool == "update_settings":

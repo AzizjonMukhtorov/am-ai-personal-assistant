@@ -10,6 +10,7 @@ filter are alternatives, different filters must all match. Days of the period
 are whole days of the user's time zone.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
@@ -18,6 +19,7 @@ from app.db.models import Task, TaskStatus
 from app.services.dates import DATE_ONLY, parse_iso_moment, user_timezone
 from app.services.errors import InvalidInput, UnknownProject
 from app.services.projects.service import match_projects
+from app.services.search.similar import similarity
 from app.services.tasks.repository import TaskFilter
 from app.services.tools import Period, SearchTasksArgs
 from app.services.uow import UnitOfWork
@@ -35,6 +37,19 @@ async def search_text(
     if not query.strip():
         return []
     return await uow.tasks.search(query, limit, title_only=title_only)
+
+
+async def similar_tasks(
+    uow: UnitOfWork, query: str, *, limit: int, statuses: Sequence[TaskStatus] = ()
+) -> list[Task]:
+    """Active tasks whose titles look like `query`, closest first: a guess to ask about."""
+    _check_query(query)
+    scored = [
+        (similarity(query, title), task_id) for task_id, title in await uow.tasks.titles(statuses)
+    ]
+    best = sorted((each for each in scored if each[0] > 0), reverse=True)[:limit]
+    found = [await uow.tasks.get_active(task_id) for _, task_id in best]
+    return [task for task in found if task is not None]
 
 
 async def search_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> list[Task]:

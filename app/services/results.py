@@ -218,11 +218,13 @@ class TaskBrief(BaseModel):
 
 
 class Ambiguous(BaseModel):
-    """A text reference matched several tasks; the call waits for a `pick:` button."""
+    """A text reference is not one task for sure; the call waits for a `pick:` button."""
 
     pending_id: UUID
     query: str
     candidates: list[TaskBrief]
+    # Nothing matched exactly: the candidates only look like the query, there may be one.
+    similar: bool = False
 
 
 class TaskList(BaseModel):

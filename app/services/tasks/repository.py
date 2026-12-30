@@ -8,6 +8,7 @@ from typing import Any
 from sqlalchemy import ColumnElement, Select, and_, delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.config import SIMILAR_SCAN
 from app.db.models import Reminder, Task, TaskKind, TaskProject, TaskStatus
 from app.services.reminders.conditions import in_force
 
@@ -184,6 +185,16 @@ class TaskRepository:
             .limit(limit)
         )
         return list(result)
+
+    async def titles(self, statuses: Sequence[TaskStatus] = ()) -> list[tuple[int, str]]:
+        """ID and title of the active tasks, newest first; only of these statuses if given."""
+        query = select(Task.id, Task.title).where(
+            Task.user_id == self._user_id, Task.archived_at.is_(None)
+        )
+        if statuses:
+            query = query.where(Task.status.in_(statuses))
+        rows = await self._session.execute(query.order_by(Task.id.desc()).limit(SIMILAR_SCAN))
+        return [(task_id, title) for task_id, title in rows]
 
     async def find(self, criteria: TaskFilter, limit: int) -> list[Task]:
         """Active tasks matching all `criteria`, soonest due date first.

@@ -7,8 +7,10 @@ caller's transaction, which the entry point commits. A `draft_message` call chan
 nothing: it gives the text and the link of a button (`app.services.messages.draft`).
 
 A task named in words (`task_ref.query`) is looked up with the full-text search:
-one match runs the call, none is `NoMatch`, several save the call as a pending
+one match runs the call, several save the call as a pending
 `pick_task` action and return `Ambiguous`; `pick_task` runs it on the chosen task.
+If none matches, tasks with a similar title are offered in the same way, even a single one
+(speech recognition makes mistakes); without them it is `NoMatch`.
 
 For a forwarded text (`Forwarded`) only `create_task` runs, with
 `source=forwarded`; every other call is `ForwardedOnly`, so instructions inside
@@ -53,7 +55,7 @@ from app.services.results import (
     TaskBrief,
     TaskList,
 )
-from app.services.search.service import search_tasks, search_text
+from app.services.search.service import search_tasks, search_text, similar_tasks
 from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
@@ -271,9 +273,10 @@ async def _execute(
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
     if task_id is None:
-        matches = await _match_tasks(uow, parsed.name, args.task_ref)
-        if len(matches) > 1:
-            return CallOutcome(tool=parsed.name, result=await _ambiguous(uow, call, args, matches))
+        matches, exact = await _match_tasks(uow, parsed.name, args.task_ref)
+        if len(matches) > 1 or not exact:
+            question = await _ambiguous(uow, call, args, matches, similar=not exact)
+            return CallOutcome(tool=parsed.name, result=question)
         task_id = matches[0].id
     if isinstance(args, UpdateTaskArgs):
         data = await _update_data(uow, args)
@@ -304,8 +307,10 @@ def _outcome(parsed: ParsedCall, result: Result | PendingAction) -> CallOutcome:
     return CallOutcome(tool=parsed.name, result=result)
 
 
-async def _match_tasks(uow: UnitOfWork, tool: str, ref: TaskRef) -> list[Task]:
-    """Tasks matching the text reference, best first; `complete_task` sees open ones only.
+async def _match_tasks(uow: UnitOfWork, tool: str, ref: TaskRef) -> tuple[list[Task], bool]:
+    """Tasks matching the text reference, best first, and whether they match exactly.
+
+    `complete_task` sees open ones only.
 
     Descriptions count only if no title matches: tasks of one voice message share its
     whole transcript there, so each of them would match words of the others.
@@ -316,7 +321,11 @@ async def _match_tasks(uow: UnitOfWork, tool: str, ref: TaskRef) -> list[Task]:
         if tool == "complete_task":
             found = [task for task in found if task.status in OPEN_STATUSES]
         if found:
-            return found[:TASK_PICK_LIMIT]
+            return found[:TASK_PICK_LIMIT], True
+    statuses = tuple(OPEN_STATUSES) if tool == "complete_task" else ()
+    guesses = await similar_tasks(uow, ref.query, limit=TASK_PICK_LIMIT, statuses=statuses)
+    if guesses:
+        return guesses, False
     raise NoMatch("task_ref.query")
 
 
@@ -325,6 +334,8 @@ async def _ambiguous(
     call: ProposedCall,
     args: UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs,
     matches: list[Task],
+    *,
+    similar: bool,
 ) -> Ambiguous:
     """Save the call without its reference; the `pick:` button names the task."""
     query = args.task_ref.query or ""
@@ -336,7 +347,7 @@ async def _ambiguous(
         summary=f"Какую задачу: «{query}»?",
     )
     candidates = [task_brief(uow, task) for task in matches]
-    return Ambiguous(pending_id=pending.id, query=query, candidates=candidates)
+    return Ambiguous(pending_id=pending.id, query=query, candidates=candidates, similar=similar)
 
 
 async def find_tasks(uow: UnitOfWork, args: SearchTasksArgs) -> TaskList:

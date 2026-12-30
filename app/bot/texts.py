@@ -113,6 +113,7 @@ BUTTON_FAILED = "Не получилось выполнить действие."
 # Longest project name shown on a button.
 BUTTON_NAME_MAX = 30
 AMBIGUOUS_TASK = "Под «{query}» подходят несколько задач. Какую?"
+SIMILAR_TASK = "Не нашёл точно «{query}». Похоже на задачу ниже. Если это она, нажмите."
 BUTTON_DONE = "Выполнено"
 BUTTON_TOMORROW = "На завтра"
 NEXT_TASK = "Следующая: {due}"

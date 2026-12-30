@@ -138,6 +138,8 @@ SEARCH_MAX_QUERY_LENGTH = 500
 
 # Most tasks offered as `pick:` buttons when a text reference matches several.
 TASK_PICK_LIMIT = 5
+# Newest tasks whose titles are compared with a name that matches nothing exactly.
+SIMILAR_SCAN = 1000
 
 # System category of a task when neither the model nor a project names one.
 FALLBACK_CATEGORY = "Personal"
