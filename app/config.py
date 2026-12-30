@@ -183,6 +183,9 @@ class Settings(BaseSettings):
     postgres_db: str
     database_url: SecretStr
 
+    # The encrypted copy of the database sent to the owner in Telegram (F-59).
+    backup_to_telegram: bool = True
+
     # General
     default_timezone: str = DEFAULT_TIMEZONE
     log_level: str = "INFO"

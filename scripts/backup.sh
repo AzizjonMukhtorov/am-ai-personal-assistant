@@ -5,6 +5,7 @@
 #   BACKUP_DIR        folder of the copies     ~/backups
 #   BACKUP_PASS_FILE  encryption passphrase    ~/.backup-pass
 #   BACKUP_KEEP_DAYS  days a copy is kept      14
+#   BACKUP_SEND_SECONDS  longest wait for the sending to Telegram   180
 #   ASSISTANT_DIR     docker-compose.yml       the repository of this script,
 #                                              else ~/assistant
 #
@@ -13,6 +14,8 @@
 #
 # The dump goes from the database container straight into gpg: it is never on disk
 # unencrypted. Old copies are removed only after the new one has been read back.
+# At the end the bot sends the encrypted file to its owner in Telegram (F-59); it is
+# switched off by BACKUP_TO_TELEGRAM=false in the .env of the bot.
 set -euo pipefail
 shopt -s nullglob
 umask 077
@@ -28,6 +31,7 @@ fail() {
 backup_dir=${BACKUP_DIR:-$HOME/backups}
 pass_file=${BACKUP_PASS_FILE:-$HOME/.backup-pass}
 keep_days=${BACKUP_KEEP_DAYS:-14}
+send_seconds=${BACKUP_SEND_SECONDS:-180}
 script=$(readlink -f -- "${BASH_SOURCE[0]}")
 repository=$(dirname -- "$(dirname -- "$script")")
 [[ -f $repository/docker-compose.yml ]] || repository=$HOME/assistant
@@ -126,3 +130,17 @@ for left in "$backup_dir"/assistant-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9].d
 done
 
 say "ok $out"
+
+# The copy leaves the server too: the bot sends this very file to its owner (F-59). The
+# module in the container has the token, this script does not. The copy is made whatever
+# happens here, so the exit status stays 0: an update goes on, and an older bot without
+# the module, or a stopped one, only leaves a line in the log.
+exec 9<&- # a slow sending does not hold up the next backup
+if note=$(timeout -k 10 "$send_seconds" docker compose exec -T app \
+    python -m app.backup_send "${out##*/}" <"$out" 2>&1); then
+    say "${note##*$'\n'}"
+else
+    status=$?
+    ((status != 124 && status != 137)) || note="no answer in $send_seconds seconds"
+    say "WARNING: the copy was not sent to Telegram: ${note##*$'\n'}" >&2
+fi
