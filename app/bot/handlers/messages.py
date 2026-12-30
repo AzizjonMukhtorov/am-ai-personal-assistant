@@ -12,7 +12,8 @@ and is remembered with the results of its calls for the next message.
 A reply that claims an action («Готово!») without a tool call is never shown: the model
 is asked once more, then the owner is told that nothing was saved. It is also asked once
 more when the message names a time or a reminder but no tool was called. An order
-(«отметь», «удали») answered without a call or a question goes to the other provider first.
+(«отметь», «удали») answered without a call or a question goes to the other provider too:
+small talk in reply to it is not shown, an honest refusal of either model is.
 
 A broken answer (`app.ai.broken`: an error text, a recipient without a name or without the
 @username of the message) is asked for once more, from the other provider first. If it is
@@ -36,7 +37,7 @@ import logging
 from dataclasses import replace
 from html import escape
 from pathlib import Path
-from typing import Protocol
+from typing import Any, Protocol
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
@@ -57,7 +58,9 @@ from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
 from app.ai.prompts import (
     build_messages,
     claims_action,
+    explains_refusal,
     ignores_command,
+    is_small_talk,
     names_time,
     retry_messages,
 )
@@ -324,17 +327,9 @@ async def _handle(
     elif (
         not reply.tool_calls
         and forwarded is None  # an order in a forwarded text is not the owner's
-        and not names_time(text)
         and ignores_command(text, reply.text or "")
     ):
-        # The same request, without the reply: small talk repeated to a model invites more.
-        logger.warning(
-            "command ignored by %s",
-            reply.provider,
-            extra={"user_id": user.id, "action": "ai_ignored"},
-        )
-        again = await ai.complete(prompt, tools, avoid=reply.provider)
-        reply = again if again.ok else AIReply(ok=True, text=texts.NOTHING_SAVED)
+        reply = await _insist(ai, prompt, tools, text, reply, user)
     elif not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
         again = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
         reply = again if again.ok else reply
@@ -385,6 +380,39 @@ async def _handle(
             texts.ASK_DUE.format(title=escape(_shorten(asked.title, TITLE_SHOWN_MAX))),
             parse_mode=ParseMode.HTML,
         )
+
+
+async def _insist(
+    ai: AIClient,
+    prompt: list[dict[str, str]],
+    tools: list[dict[str, Any]],
+    said: str,
+    reply: AIReply,
+    user: User,
+) -> AIReply:
+    """Ask again for an order that `reply` ignored; the reply to act on or to show."""
+    replies = [reply]
+    if names_time(said):
+        # A note is often enough here (ADR-024); the other provider is asked if it is not.
+        reply = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
+        replies.append(reply)
+    if reply.ok and not reply.tool_calls and ignores_command(said, reply.text or ""):
+        logger.warning(
+            "command ignored by %s",
+            reply.provider,
+            extra={"user_id": user.id, "action": "ai_ignored"},
+        )
+        # Without the replies: small talk repeated to a model invites more.
+        reply = await ai.complete(prompt, tools, avoid=reply.provider)
+        replies.append(reply)
+    text = reply.text or ""
+    if reply.ok and (reply.tool_calls or not (is_small_talk(text) or claims_action(text))):
+        return reply
+    # The last model did not help: an honest «Такой задачи нет» of an earlier one is the answer.
+    for earlier in reversed(replies[:-1]):
+        if earlier.ok and explains_refusal(earlier.text or ""):
+            return earlier
+    return AIReply(ok=True, text=texts.NOTHING_SAVED)
 
 
 def _is_broken(reply: AIReply, said: str) -> bool:

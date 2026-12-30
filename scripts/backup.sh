@@ -5,7 +5,8 @@
 #   BACKUP_DIR        folder of the copies     ~/backups
 #   BACKUP_PASS_FILE  encryption passphrase    ~/.backup-pass
 #   BACKUP_KEEP_DAYS  days a copy is kept      14
-#   BACKUP_SEND_SECONDS  longest wait for the sending to Telegram   180
+#   BACKUP_SEND_SECONDS  longest wait for the sending to Telegram   180;
+#                        a wrong value does not stop the copy, 180 is taken
 #   ASSISTANT_DIR     docker-compose.yml       the repository of this script,
 #                                              else ~/assistant
 #
@@ -38,6 +39,10 @@ repository=$(dirname -- "$(dirname -- "$script")")
 assistant_dir=${ASSISTANT_DIR:-$repository}
 
 [[ $keep_days =~ ^[1-9][0-9]{0,4}$ ]] || fail "BACKUP_KEEP_DAYS must be a number of days, from 1"
+[[ $send_seconds =~ ^[1-9][0-9]{0,4}$ ]] || {
+    say "WARNING: BACKUP_SEND_SECONDS must be a number of seconds, from 1; taking 180" >&2
+    send_seconds=180
+}
 for tool in docker gpg flock; do
     command -v "$tool" >/dev/null || fail "$tool is not installed"
 done
@@ -136,11 +141,37 @@ say "ok $out"
 # happens here, so the exit status stays 0: an update goes on, and an older bot without
 # the module, or a stopped one, only leaves a line in the log.
 exec 9<&- # a slow sending does not hold up the next backup
-if note=$(timeout -k 10 "$send_seconds" docker compose exec -T app \
-    python -m app.backup_send "${out##*/}" <"$out" 2>&1); then
-    say "${note##*$'\n'}"
+started=$SECONDS
+exec 8< <(
+    exec 2>&1 <"$out"
+    # By the size the module notices a transfer that broke off halfway.
+    size=$(stat -Lc %s /dev/stdin)
+    exec timeout -k 10 "$send_seconds" docker compose exec -T app \
+        python -m app.backup_send "${out##*/}" "$size"
+)
+sender=$!
+# `timeout` is in a process group of its own, so Ctrl-C reaches only this script. The exit
+# status is that of an interrupted command: an update does not go on after it.
+trap 'kill "$sender" 2>/dev/null || true
+    say "stopped while sending to Telegram; the copy $out is saved" >&2
+    exit 130' INT
+note=
+while IFS= read -r line <&8 || [[ -n $line ]]; do
+    [[ -z $line ]] || note=$line
+done
+status=0
+wait "$sender" || status=$?
+trap - INT
+if ((status == 0)); then
+    say "$note"
 else
-    status=$?
-    ((status != 124 && status != 137)) || note="no answer in $send_seconds seconds"
-    say "WARNING: the copy was not sent to Telegram: ${note##*$'\n'}" >&2
+    # 124 and 137 come from `timeout`, but 137 also from a process killed in the container.
+    if ((status == 124 || status == 137)); then
+        if ((SECONDS - started >= send_seconds)); then
+            note="no answer in $send_seconds seconds"
+        else
+            note="the sending was killed: the bot restarted or the memory ran out"
+        fi
+    fi
+    say "WARNING: the copy was not sent to Telegram: ${note:-exit status $status}" >&2
 fi

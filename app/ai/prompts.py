@@ -260,11 +260,31 @@ _TIME = re.compile(
 # An order in the owner's message («отметь», «удалить»), but not «как удалить задачу».
 _COMMAND = re.compile(
     r"(?<!как )(?<!не )\b(?:отметь(?:те)?|отметить|закрой(?:те)?|закрыть|заверши(?:те|ть)?"
-    r"|удали(?:те|ть)?|перенеси(?:те)?|перенести|добавь(?:те)?|добавить|создай(?:те)?|создать)\b",
+    r"|удали(?:те|ть)?|перенеси(?:те)?|перенести|добавь(?:те)?|добавить|создай(?:те)?|создать"
+    r"|пометь(?:те)?|пометить|выполни(?:те|ть)?|убери(?:те)?|убрать|отмени(?:те|ть)?)\b",
     re.IGNORECASE,
 )
 # A reply that asks for what is missing is an answer to an order.
 _ASKS = re.compile(r"\?|\bуточни", re.IGNORECASE)
+# So is one that says why the order cannot be carried out…
+_REFUSES = re.compile(r"\b(?:не|нет|нельзя|невозможно)\b", re.IGNORECASE)
+_POLITE_NO = re.compile(
+    r"\bне (?:за что|стоит благодарности|вопрос|беспоко\w+|волну\w+|переживай\w*)"
+    r"|\b(?:нет|без) проблем",
+    re.IGNORECASE,
+)
+# …or tells what to do. «Если появится дело — напишите» is only polite.
+_TELLS = re.compile(
+    r"\b(?:назови|напиши|скажи|укажи|опиши|повтори|выбери|попробуй)(?:те)?\b", re.IGNORECASE
+)
+_IF = re.compile(r"\bесли\b", re.IGNORECASE)
+# Courtesy and consent: alone they do not answer an order.
+_SMALL_TALK = re.compile(
+    r"\b(?:спасибо|благодарю|пожалуйста|рад[аы]? (?:был[аи]? )?(?:помочь|помогать)|не за что"
+    r"|обращай(?:ся|тесь)|привет|здравствуй(?:те)?|хорошего (?:дня|вечера)|удачи"
+    r"|хорошо|понял[аи]?|понятно|принято|конечно|ладно|ок|окей)\b",
+    re.IGNORECASE,
+)
 NO_ANSWER = "(нет ответа)"
 RETRY_NOTE = (
     "Ты не вызвал ни одной функции, поэтому ничего не сохранено. Вызови нужную функцию "
@@ -283,11 +303,15 @@ def claims_action(text: str) -> bool:
 
 
 def _without_advice(sentence: re.Match[str]) -> str:
-    advised = any(
+    return _WILL_CANCEL.sub(" ", sentence[0]) if _advises(sentence[0]) else sentence[0]
+
+
+def _advises(sentence: str) -> bool:
+    """Whether a sentence says to press a button."""
+    return any(
         _PRESS.search(clause) and not _NO_NEED.search(clause)
-        for clause in _CLAUSE.findall(sentence[0])
+        for clause in _CLAUSE.findall(sentence)
     )
-    return _WILL_CANCEL.sub(" ", sentence[0]) if advised else sentence[0]
 
 
 def names_time(text: str) -> bool:
@@ -296,9 +320,32 @@ def names_time(text: str) -> bool:
 
 
 def ignores_command(said: str, answer: str) -> bool:
-    """Whether the owner gave an order and the reply without a tool call asks nothing back."""
+    """Whether the owner gave an order and the reply without a tool call is no answer to it."""
     ordered = "?" not in said and _COMMAND.search(said) is not None
-    return ordered and _ASKS.search(answer) is None
+    return ordered and _ASKS.search(answer) is None and not _names_button(answer)
+
+
+def _names_button(answer: str) -> bool:
+    """«Нажмите «Отменить отправку»…»: a delayed message is cancelled only by its button."""
+    advised = any(_advises(sentence) for sentence in _SENTENCE.findall(answer))
+    return advised and not claims_action(answer)
+
+
+def explains_refusal(answer: str) -> bool:
+    """Whether a reply says why an order was not carried out («Такой задачи нет»)."""
+    return _REFUSES.search(_POLITE_NO.sub(" ", answer)) is not None and not claims_action(answer)
+
+
+def is_small_talk(answer: str) -> bool:
+    """Whether a reply to an order is empty or only polite («Пожалуйста, рад помочь!»)."""
+    if not answer.strip():
+        return True
+    tells = any(
+        _TELLS.search(sentence) and not _IF.search(sentence)
+        for sentence in _SENTENCE.findall(answer)
+    )
+    useful = _ASKS.search(answer) or tells or _names_button(answer) or explains_refusal(answer)
+    return not useful and _SMALL_TALK.search(answer) is not None
 
 
 def retry_messages(messages: Sequence[dict[str, str]], answer: str) -> list[dict[str, str]]:

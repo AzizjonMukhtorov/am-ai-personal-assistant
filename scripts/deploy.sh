@@ -42,18 +42,24 @@ remote 'cd ~/assistant && git symbolic-ref -q HEAD >/dev/null' ||
 [[ -z $(remote 'cd ~/assistant && git status --porcelain --untracked-files=no') ]] ||
     fail 1 "files in ~/assistant were changed on the server"
 
+# After a failed build the bot still runs an older commit than ~/assistant has: the update
+# keeps it in ~/.bot-commit until the new version is started.
+runs=$(remote 'cat ~/.bot-commit 2>/dev/null || git -C ~/assistant rev-parse HEAD') ||
+    fail 1 "the server does not answer"
+
 if [[ $old == "$new" ]]; then
-    # Maybe only the build failed last time; a copy now would be named after the new commit.
+    # Maybe only the build failed last time; the copy of before it is there already.
     say "the server already has ${new:0:7}, building it again"
-    remote 'cd ~/assistant && docker compose up -d --build' || fail 2 "the build or the start failed"
+    remote 'cd ~/assistant && docker compose up -d --build && rm -f ~/.bot-commit' ||
+        fail 2 "the build or the start failed"
 else
-    say "updating ${old:0:7} -> ${new:0:7}"
+    say "updating ${runs:0:7} -> ${new:0:7}"
     # The first time the update replaces the owner's own backup script.
     remote '[ -e ~/restore.sh ] || [ -e ~/backup-old.sh ] || cp ~/backup.sh ~/backup-old.sh' ||
         fail 1 "cannot keep the old backup script"
     if ! remote "$update"; then
         [[ $(remote 'cd ~/assistant && git rev-parse HEAD') == "$old" ]] &&
-            fail 1 "the update stopped before the new code: ${old:0:7} still runs"
+            fail 1 "the update stopped before the new code: ${runs:0:7} still runs"
         fail 2 "the update stopped after the new code had come"
     fi
 fi
@@ -80,4 +86,4 @@ sleep "$((pause * 4))"
 
 remote 'copy=$(ls -t ~/backups/*.dump.gpg | head -n 1) && ~/restore.sh --check "$copy"' ||
     fail 2 "the bot runs, but its last copy cannot be restored"
-say "ok ${new:0:7} runs on the server, before it: ${old:0:7}"
+say "ok ${new:0:7} runs on the server, before it: ${runs:0:7}"
