@@ -12,14 +12,19 @@ from app.config import (
 )
 from app.db.models import Project, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.dates import on_day, user_timezone
-from app.services.errors import InvalidInput, NotFound
+from app.services.errors import InvalidInput, NotFound, TaskClosed
 from app.services.pending.service import create_pending, register_tool
 from app.services.recurrence import first_due, next_due, normalize_rule
-from app.services.reminders.service import copy_reminders, move_reminders, plan_reminders
+from app.services.reminders.service import (
+    copy_reminders,
+    move_reminders,
+    plan_reminders,
+    set_reminders,
+)
 from app.services.results import PendingAction, Result
 from app.services.tasks.repository import OPEN_STATUSES
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
-from app.services.uow import UnitOfWork
+from app.services.uow import REMINDERS_KEY, UnitOfWork
 from app.text import shortened
 
 logger = logging.getLogger(__name__)
@@ -87,6 +92,9 @@ async def update_task(
 
     changes = data.changes()
     project_ids = changes.pop("project_ids", None)
+    remind_at: list[datetime] | None = changes.pop("remind_at", None)
+    if remind_at and changes.get("status", task.status) not in OPEN_STATUSES:
+        raise TaskClosed(f"task {task_id}")
     if "due_at" in changes:
         if changes["due_at"] is None:
             changes.setdefault("due_has_time", False)
@@ -122,10 +130,23 @@ async def update_task(
     task.updated_at = now
     if projects is not None:
         await uow.tasks.replace_projects(task, [project.id for project in projects])
-    log_id = await uow.record("update_task", task, before=before)
+    extra = None
+    if remind_at is not None:
+        earlier = await uow.reminders.explicit_waiting(task.id)
+        before[REMINDERS_KEY] = [moment.isoformat() for moment in earlier]
+        extra = {REMINDERS_KEY: [moment.isoformat() for moment in remind_at]}
+    log_id = await uow.record("update_task", task, before=before, extra=extra)
     await move_reminders(uow, task, old_due, old_has_time)
+    if remind_at is not None:  # after the move: these moments are for the new date already
+        await set_reminders(uow, task, remind_at)
     message = "Встреча изменена" if kind == TaskKind.MEETING else "Задача изменена"
-    result = Result(ok=True, message=message, entity_ids=[task.id], action_log_id=log_id)
+    result = Result(
+        ok=True,
+        message=message,
+        entity_ids=[task.id],
+        action_log_id=log_id,
+        remind_at=sorted(set(remind_at)) if remind_at is not None else None,
+    )
     return await _repeat(uow, task, result) if becomes_done else result
 
 

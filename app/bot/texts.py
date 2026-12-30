@@ -71,6 +71,9 @@ BUTTON_CONFIRM = "Подтвердить"
 BUTTON_REJECT = "Не надо"
 
 REMINDER = "⏰ <b>Напоминание</b>"
+# Under the card when the owner has just changed the reminders of a task.
+REMIND_AT = "⏰ Напомню: {when}"
+REMINDERS_OFF = "🔕 Напоминания отменены"
 DEADLINE_EVE = "⏳ <b>Завтра дедлайн</b>"
 DEADLINE_TODAY = "⏳ <b>Сегодня дедлайн</b>"  # the evening message sent after midnight
 MORNING_BRIEFING = "☀️ <b>План на сегодня</b>"
@@ -152,6 +155,7 @@ REASON_RECIPIENT_EXISTS = "такое имя или псевдоним уже у
 REASON_PROJECT_EXISTS = "проект с таким названием или псевдонимом уже есть"
 REASON_PROJECT_ARCHIVED = "такой проект уже есть в архиве"
 REASON_UNKNOWN_PROJECT = "не знаю такой проект"
+REASON_TASK_CLOSED = "задача уже закрыта, напоминание не придёт. Сначала верните её в работу"
 REASON_NOT_FOUND = "задача не найдена"
 REASON_INVALID = "неверные данные"
 REASON_OTHER = "ошибка"

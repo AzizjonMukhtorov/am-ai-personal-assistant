@@ -17,6 +17,10 @@ class InvalidInput(ServiceError):
     """Arguments failed validation (unknown IDs, fields, dates out of range)."""
 
 
+class TaskClosed(InvalidInput):
+    """A reminder is asked for a task that is done or cancelled: it would never come."""
+
+
 class NightEveningTime(InvalidInput):
     """The evening briefing is put between midnight and `EVENING_EARLIEST`."""
 

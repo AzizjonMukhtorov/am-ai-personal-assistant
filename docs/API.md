@@ -125,6 +125,9 @@ class Ambiguous(BaseModel):
 | --- | --- | --- |
 | `task_ref` | `{id}` или `{query}` | Текстовый запрос ищется по задачам; несколько совпадений → `Ambiguous` |
 | `changes` | объект | Любые поля из `create_task` + `status` |
+| `changes.reminders` | string[] (ISO datetime) | Когда напомнить о задаче: заменяет все ещё не отправленные напоминания, срок не меняет. `[]` без других изменений отменяет их; `null` и `[]` рядом с другими полями — «не задано» |
+
+`UpdateTaskData.remind_at` → `set_reminders` (`app/services/reminders/service.py`), после сдвига по новому сроку. Закрытая задача → `TaskClosed`: напоминание по ней не пришло бы. Прежние моменты записаны в `action_log` под ключом `reminders`, `undo` возвращает их (`restore_reminders`), а если их не было — обычное напоминание. `Result.remind_at` — что показать под карточкой.
 
 Массовые изменения (> 5 задач) → `PendingAction`.
 

@@ -10,10 +10,10 @@ from typing import Any
 
 from app.db.models import ActionLog, Task, TaskKind, TaskStatus
 from app.services.errors import InvalidInput, NotFound
-from app.services.reminders.service import move_reminders
+from app.services.reminders.service import move_reminders, restore_reminders
 from app.services.results import Result
 from app.services.tasks.repository import OPEN_STATUSES
-from app.services.uow import SNAPSHOT_SKIP, UnitOfWork
+from app.services.uow import REMINDERS_KEY, SNAPSHOT_SKIP, UnitOfWork
 
 # Upper bound of action_log.id (BIGSERIAL), so a huge ID is "not found" and not a database error.
 LOG_ID_MAX = 2**63 - 1
@@ -52,6 +52,9 @@ async def undo(uow: UnitOfWork, action_log_id: int) -> Result:
     log.undone_at = now
     await uow.record("undo", task, before=current)
     await move_reminders(uow, task, old_due, old_has_time, undoing=True)
+    if log.before is not None and REMINDERS_KEY in log.before:
+        moments = [datetime.fromisoformat(value) for value in log.before[REMINDERS_KEY]]
+        await restore_reminders(uow, task, moments)
     if _was_completion(log):
         await _drop_next_instance(uow, task)
     return Result(ok=True, message="Действие отменено", entity_ids=[task.id])

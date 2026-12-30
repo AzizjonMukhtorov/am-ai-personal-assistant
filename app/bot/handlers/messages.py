@@ -107,6 +107,7 @@ from app.services.errors import (
     ProjectExists,
     RecipientExists,
     ServiceError,
+    TaskClosed,
     UnknownProject,
     UnknownRecipient,
 )
@@ -492,6 +493,10 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
+    if result.remind_at is not None:
+        moments = [format_due(at, has_time=True, timezone=view.timezone) for at in result.remind_at]
+        when = "; ".join(moments)
+        card += "\n" + (texts.REMIND_AT.format(when=when) if moments else texts.REMINDERS_OFF)
     if result.next_task_id is not None:
         following = (await task_view(uow, result.next_task_id)).task
         assert following.due_at is not None  # a next task always has a date
@@ -577,6 +582,8 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_PROJECT_ARCHIVED
     if isinstance(error, UnknownProject):
         return texts.REASON_UNKNOWN_PROJECT
+    if isinstance(error, TaskClosed):
+        return texts.REASON_TASK_CLOSED
     if isinstance(error, NightEveningTime):
         return texts.NIGHT_EVENING
     if error is not None:

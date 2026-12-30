@@ -194,6 +194,21 @@ class TaskChanges(_Args):
         default=None, description="Повтор в формате RRULE; null отменяет повтор"
     )
     status: TaskStatus | None = Field(default=None, description="Новый статус")
+    reminders: list[IsoDateTime] | None = Field(
+        default=None,
+        description="Когда напомнить про задачу: YYYY-MM-DDTHH:MM в часовом поясе "
+        "пользователя, вместо прежних напоминаний; срок не меняет. [] отменяет напоминания",
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _empty_reminders_not_given(cls, data: Any) -> Any:
+        """[] cancels only on its own: beside other changes it is a field filled with nothing."""
+        if isinstance(data, dict) and "reminders" in data:
+            given = data["reminders"]
+            if given is None or (given == [] and len(data) > 1):
+                return {key: value for key, value in data.items() if key != "reminders"}
+        return data
 
     @model_validator(mode="after")
     def _not_empty(self) -> Self:

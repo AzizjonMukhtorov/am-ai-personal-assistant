@@ -20,6 +20,8 @@ class Result(BaseModel):
     action_log_id: int | None = None
     # The next task of a recurring one that was just completed.
     next_task_id: int | None = None
+    # The reminders the owner has just set for the task ([]: cancelled); None: not changed.
+    remind_at: list[datetime] | None = None
 
 
 class PendingAction(BaseModel):

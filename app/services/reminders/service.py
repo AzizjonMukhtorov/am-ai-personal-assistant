@@ -59,6 +59,26 @@ async def move_reminders(
     await uow.session.flush()
 
 
+async def set_reminders(uow: UnitOfWork, task: Task, moments: Sequence[datetime]) -> None:
+    """Remind of an existing task at these moments only; none cancels what is still to come.
+
+    Sent ones stay: the next task of a recurring one takes its reminders from them.
+    """
+    await uow.reminders.delete_unsent(task.id)
+    for moment in sorted(set(moments)):
+        uow.reminders.add(task.id, moment, is_explicit=True)
+    await uow.session.flush()
+
+
+async def restore_reminders(uow: UnitOfWork, task: Task, moments: Sequence[datetime]) -> None:
+    """Undo `set_reminders`: the owner's earlier moments still ahead, else the rule."""
+    now = uow.clock.now()
+    await set_reminders(uow, task, [moment for moment in moments if moment > now])
+    if not await uow.reminders.replaces_default(task.id, now):
+        await _add_default(uow, task)
+        await uow.session.flush()
+
+
 async def copy_reminders(uow: UnitOfWork, task: Task, following: Task) -> None:
     """Reminders of the next task of a recurring one, as far from its date as before."""
     zone = await user_timezone(uow)

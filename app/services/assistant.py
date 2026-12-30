@@ -431,6 +431,8 @@ async def _update_data(uow: UnitOfWork, args: UpdateTaskArgs) -> UpdateTaskData:
         fields["project_ids"] = [project.id for project in projects]
     if "recurrence" in given:
         fields["recurrence_rule"] = changes.recurrence
+    if changes.reminders is not None:
+        fields["remind_at"] = [await normalize_moment(uow, value) for value in changes.reminders]
     try:
         return UpdateTaskData(**fields)
     except ValidationError as exc:

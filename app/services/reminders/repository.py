@@ -6,7 +6,7 @@ from sqlalchemy import Select, delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import Reminder, Task
-from app.services.reminders.conditions import in_force, waiting
+from app.services.reminders.conditions import in_force, unsent, waiting
 from app.services.tasks.repository import OPEN_STATUSES
 
 
@@ -33,6 +33,24 @@ class ReminderRepository:
             Reminder.is_explicit,
         )
         return list(await self._session.scalars(query.order_by(Reminder.remind_at, Reminder.id)))
+
+    async def explicit_waiting(self, task_id: int) -> list[datetime]:
+        """The moments the owner asked for that are not sent yet, soonest first."""
+        query = select(Reminder.remind_at).where(
+            Reminder.user_id == self._user_id,
+            Reminder.task_id == task_id,
+            Reminder.is_explicit,
+            unsent(),
+        )
+        return list(await self._session.scalars(query.order_by(Reminder.remind_at)))
+
+    async def delete_unsent(self, task_id: int) -> None:
+        """Drop all reminders of the task still to come, the owner's own too."""
+        await self._session.execute(
+            delete(Reminder).where(
+                Reminder.user_id == self._user_id, Reminder.task_id == task_id, unsent()
+            )
+        )
 
     async def replaces_default(self, task_id: int, now: datetime) -> bool:
         """Whether a reminder the owner asked for stands in place of the one by the rule."""

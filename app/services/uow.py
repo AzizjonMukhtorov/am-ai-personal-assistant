@@ -33,6 +33,8 @@ OutboxOperation = Literal["upsert", "archive"]
 ENTITY_TYPES: dict[type[Task | Project], str] = {Task: "task", Project: "project"}
 # Derived columns that cannot be restored by undo.
 SNAPSHOT_SKIP = {"search_vector"}
+# Key of a logged change of the owner's reminders: the moments, which are not task columns.
+REMINDERS_KEY = "reminders"
 
 
 class UnitOfWork:
@@ -91,16 +93,18 @@ class UnitOfWork:
         *,
         before: dict[str, Any] | None,
         operation: OutboxOperation = "upsert",
+        extra: dict[str, Any] | None = None,
     ) -> int:
         """Log a change and queue it for Notion in the current transaction.
 
         A change read from Notion is queued only if it did more than the page says.
 
+        `extra` is added to the logged `after`: what changed outside the entity's columns.
         Flushes pending changes so the entity has its ID and server defaults.
         Returns the action_log ID for the undo button.
         """
         entity_type = ENTITY_TYPES[type(entity)]
-        after = await self.snapshot(entity)
+        after = {**await self.snapshot(entity), **(extra or {})}
         from_page = self.from_page.get((entity_type, None if before is None else entity.id))
         if from_page is not None:
             after[queued.FROM_NOTION] = sorted(from_page)

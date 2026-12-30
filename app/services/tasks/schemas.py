@@ -60,6 +60,7 @@ NOT_NULL_FIELDS = (
     "category_id",
     "project_ids",
     "status",
+    "remind_at",
 )
 
 
@@ -67,7 +68,7 @@ class UpdateTaskData(BaseModel):
     """Changes for `update_task`: only fields that were passed are applied.
 
     An explicit None clears an optional field; `project_ids` replaces the
-    whole set of projects.
+    whole set of projects, `remind_at` all reminders still to come.
     """
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
@@ -82,6 +83,7 @@ class UpdateTaskData(BaseModel):
     project_ids: list[ProjectId] | None = None
     recurrence_rule: str | None = None
     status: TaskStatus | None = None
+    remind_at: list[AwareDatetime] | None = None
 
     @field_validator("description", "recurrence_rule")
     @classmethod
