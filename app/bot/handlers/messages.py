@@ -11,7 +11,8 @@ and is remembered with the results of its calls for the next message.
 
 A reply that claims an action («Готово!») without a tool call is never shown: the model
 is asked once more, then the owner is told that nothing was saved. It is also asked once
-more when the message names a time or a reminder but no tool was called.
+more when the message names a time or a reminder but no tool was called. An order
+(«отметь», «удали») answered without a call or a question goes to the other provider first.
 
 A broken answer (`app.ai.broken`: an error text, a recipient without a name or without the
 @username of the message) is asked for once more, from the other provider first. If it is
@@ -53,7 +54,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.broken import broken_calls, is_error_text
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
-from app.ai.prompts import build_messages, claims_action, names_time, retry_messages
+from app.ai.prompts import (
+    build_messages,
+    claims_action,
+    ignores_command,
+    names_time,
+    retry_messages,
+)
 from app.ai.stt import Download, Transcript
 from app.bot import texts
 from app.bot.keyboards import (
@@ -314,6 +321,20 @@ async def _handle(
         )
         again = await ai.complete(prompt, tools, avoid=reply.provider)
         reply = again if again.ok else reply
+    elif (
+        not reply.tool_calls
+        and forwarded is None  # an order in a forwarded text is not the owner's
+        and not names_time(text)
+        and ignores_command(text, reply.text or "")
+    ):
+        # The same request, without the reply: small talk repeated to a model invites more.
+        logger.warning(
+            "command ignored by %s",
+            reply.provider,
+            extra={"user_id": user.id, "action": "ai_ignored"},
+        )
+        again = await ai.complete(prompt, tools, avoid=reply.provider)
+        reply = again if again.ok else AIReply(ok=True, text=texts.NOTHING_SAVED)
     elif not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
         again = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
         reply = again if again.ok else reply

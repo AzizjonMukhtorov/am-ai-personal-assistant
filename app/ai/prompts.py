@@ -28,7 +28,8 @@ SYSTEM_PROMPT = """\
 Не пропускай ни одного дела из сообщения.
 - Вопрос о своих задачах («что у меня сегодня?», «что по SoftClub до пятницы?», \
 «найди задачу про отчёт») — это вызов search_tasks, а не новая задача и не ответ текстом.
-- «Сделал X», «X готово», «закрой X» — это вызов complete_task с task_ref.query, \
+- «Сделал X», «X готово», «закрой X», «отметь X как выполненную» — это вызов \
+complete_task с task_ref.query, \
 а не новая задача.
 - Только если в сообщении нет ни дела, ни вопроса о задачах (приветствие, благодарность, \
 вопрос «как дела?»), ответь коротко по-русски без вызова функций: ты помогаешь только с задачами, \
@@ -228,7 +229,8 @@ _CLAIM = re.compile(
     r"|(?:сделал|записал|поставил|создал|добавил|изменил|обновил|удалил|закрыл|сохранил"
     r"|перен[её]с|отметил|запланировал|отправил|подготовил|передал|отменил)[аи]?"
     r"|(?:сделан|записан|поставлен|создан|добавлен|измен[её]н|обновл[её]н|удал[её]н|закрыт"
-    r"|сохран[её]н|перенес[её]н|отмечен|запланирован|отправлен|подготовлен|отмен[её]н)[аоы]?)\b",
+    r"|сохран[её]н|перенес[её]н|отмечен|запланирован|отправлен|подготовлен|отмен[её]н)[аоы]?"
+    r"|(?:запрос|команда|задача|задание) (?:понят|принят|обработан|выполнен)[аоы]?)\b",
     re.IGNORECASE,
 )
 # Words of a message told to someone. The model also needs them to ask a question («Что вы
@@ -255,6 +257,14 @@ _TIME = re.compile(
     r"\b(?:(?:в|до|к|на|с|через)\s+\d|\d{1,2}:\d{2}\b|напомни|напоминани|передумал)",
     re.IGNORECASE,
 )
+# An order in the owner's message («отметь», «удалить»), but not «как удалить задачу».
+_COMMAND = re.compile(
+    r"(?<!как )(?<!не )\b(?:отметь(?:те)?|отметить|закрой(?:те)?|закрыть|заверши(?:те|ть)?"
+    r"|удали(?:те|ть)?|перенеси(?:те)?|перенести|добавь(?:те)?|добавить|создай(?:те)?|создать)\b",
+    re.IGNORECASE,
+)
+# A reply that asks for what is missing is an answer to an order.
+_ASKS = re.compile(r"\?|\bуточни", re.IGNORECASE)
 NO_ANSWER = "(нет ответа)"
 RETRY_NOTE = (
     "Ты не вызвал ни одной функции, поэтому ничего не сохранено. Вызови нужную функцию "
@@ -283,6 +293,12 @@ def _without_advice(sentence: re.Match[str]) -> str:
 def names_time(text: str) -> bool:
     """Whether the owner's message names a time or a reminder, so a reply needs a tool call."""
     return _TIME.search(text) is not None
+
+
+def ignores_command(said: str, answer: str) -> bool:
+    """Whether the owner gave an order and the reply without a tool call asks nothing back."""
+    ordered = "?" not in said and _COMMAND.search(said) is not None
+    return ordered and _ASKS.search(answer) is None
 
 
 def retry_messages(messages: Sequence[dict[str, str]], answer: str) -> list[dict[str, str]]:
