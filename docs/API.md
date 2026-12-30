@@ -288,6 +288,8 @@ class Ambiguous(BaseModel):
 
 | Функция | Кто вызывает | Назначение |
 | --- | --- | --- |
+| `prayer_day(uow, place, on) -> PrayerDay \| None` | Напоминания, счёт, `/namaz` (F-62 – F-66) | F-60, `app/services/prayer/times.py`. Границы намазов на дату и место (`PLACES` в `places.py`: Душанбе, Худжанд, Бохтар, Куляб, Хорог) моментами в UTC. Без месяца — тот же день прошлого года с `preliminary = True` (29 февраля — 28-е); нет и его — `None`. Иша действует до Фаджра следующего дня |
+| `PrayerTableLoader(session_factory).run()` | `start_prayer_table` в `app/main.py` | F-60, `app/services/prayer/loader.py`. При запуске и раз в сутки берёт месяцы с shuroiulamo.tj (`app/prayer/shuroiulamo.py`); `load() -> int` — сколько месяцев записано |
 | `get_or_create_user(telegram_id)` | Бот (каждый апдейт владельца) | Найти пользователя или создать с настройками по умолчанию |
 | `list_categories(user_id)` | Контекст ИИ | Системные категории и категории пользователя по порядку |
 | `confirm_pending(user_id, pending_id)` | Бот (callback) | Выполнить подтверждённое действие |
