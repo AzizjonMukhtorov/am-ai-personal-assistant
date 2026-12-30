@@ -140,7 +140,11 @@ class FakeAI:
         self.requests: list[tuple[list[dict[str, Any]], list[dict[str, Any]]]] = []
 
     async def complete(
-        self, messages: list[dict[str, Any]], tools: list[dict[str, Any]]
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        avoid: str | None = None,
     ) -> AIReply:
         self.requests.append((messages, tools))
         return self.reply
