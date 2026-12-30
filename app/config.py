@@ -145,6 +145,9 @@ SIMILAR_SCAN = 1000
 # a day, with a pause between the requests.
 PRAYER_LOAD_INTERVAL_S = 24 * 60 * 60
 PRAYER_REQUEST_PAUSE_S = 1.0
+# What failed is tried again after 10 and 30 minutes, then 1, 2, 4 and 8 hours. Together less
+# than PRAYER_LOAD_INTERVAL_S: the rest of the day is waited after the last attempt.
+PRAYER_RETRY_PAUSES_S = (600, 1800, 3600, 7200, 14400, 28800)
 PRAYER_REQUEST_TIMEOUT_S = 30.0
 # A month is about 8 KB; a much larger answer is not a month.
 PRAYER_ANSWER_MAX_BYTES = 100_000
