@@ -47,6 +47,7 @@ from app.scheduler.jobs import (
 )
 from app.scheduler.service import create_scheduler
 from app.services.notion.sync import NotionSync
+from app.services.prayer.loader import PrayerTableLoader
 from app.services.users import get_or_create_user
 from app.web import create_app, ping_database
 
@@ -75,6 +76,9 @@ class Components:
     # The queue of outgoing changes to Notion (F-50); None without the token.
     sync: NotionSync | None = None
     sync_task: asyncio.Task[None] | None = None
+    # Loads the prayer timetable once a day (F-60).
+    prayer: PrayerTableLoader | None = None
+    prayer_task: asyncio.Task[None] | None = None
 
 
 def parse_mode(argv: Sequence[str]) -> Mode:
@@ -127,6 +131,7 @@ def build(settings: Settings) -> Components:
         http=http,
         ai=ai,
         scheduler=scheduler,
+        prayer=PrayerTableLoader(session_factory),
         sync=None
         if notion is None
         else NotionSync(
@@ -154,6 +159,13 @@ def start_sync(components: Components) -> None:
     sync = getattr(components, "sync", None)
     if sync is not None:
         components.sync_task = asyncio.create_task(sync.run())
+
+
+def start_prayer_table(components: Components) -> None:
+    """Load the prayer timetable in the background: now and then once a day."""
+    loader = getattr(components, "prayer", None)
+    if loader is not None:
+        components.prayer_task = asyncio.create_task(loader.run())
 
 
 async def start_scheduler(components: Components, settings: Settings) -> None:
@@ -191,10 +203,12 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
 async def close(components: Components) -> None:
     if components.scheduler is not None and components.scheduler.running:
         components.scheduler.shutdown(wait=False)
-    if components.sync_task is not None:
-        components.sync_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await components.sync_task
+    # Tests of the start close the application without the parts they do not need.
+    for task in (components.sync_task, getattr(components, "prayer_task", None)):
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
     await components.bot.session.close()
     await components.http.aclose()
     await components.engine.dispose()
@@ -237,6 +251,7 @@ async def run(mode: Mode, settings: Settings) -> None:
         await set_command_menu(components.bot)
         await start_scheduler(components, settings)
         start_sync(components)
+        start_prayer_table(components)
         if mode == "polling":
             await run_polling(components)
         else:

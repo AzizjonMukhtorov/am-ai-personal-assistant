@@ -1,7 +1,7 @@
 """SQLAlchemy models. Schema reference: docs/DATABASE.md."""
 
 import uuid
-from datetime import datetime, time
+from datetime import date, datetime, time
 from enum import StrEnum
 from typing import Any
 
@@ -9,6 +9,7 @@ from sqlalchemy import (
     BigInteger,
     CheckConstraint,
     Computed,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -360,6 +361,29 @@ class NotionOutbox(Base):
     )
     last_error: Mapped[str | None] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PrayerTime(Base):
+    """One day of the official prayer timetable (F-60), as clocks in Dushanbe show it.
+
+    Public data, the same for everyone: `user_id` is NULL, as for system categories.
+    """
+
+    __tablename__ = "prayer_times"
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    user_id: Mapped[int | None] = mapped_column(BigInteger)
+    fajr: Mapped[time]
+    sunrise: Mapped[time]
+    zuhr: Mapped[time]
+    asr: Mapped[time]
+    # From here to sunset praying Asr is disliked.
+    makruh: Mapped[time]
+    sunset: Mapped[time]
+    maghrib: Mapped[time]
+    maghrib_end: Mapped[time]
+    isha: Mapped[time]
+    loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ScheduledEvent(Base):

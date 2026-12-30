@@ -21,6 +21,7 @@ from app.services.messages.repository import RecipientRepository
 from app.services.notion import queued
 from app.services.notion.repository import OutboxRepository
 from app.services.pending.repository import PendingRepository
+from app.services.prayer.repository import PrayerTableRepository
 from app.services.projects.repository import ProjectRepository
 from app.services.reminders.repository import ReminderRepository
 from app.services.settings.repository import SettingsRepository
@@ -66,6 +67,7 @@ class UnitOfWork:
         self.dialog = DialogRepository(self.session, self.user_id)
         self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)
+        self.prayer_table = PrayerTableRepository(self.session)
         self.outbox = OutboxRepository(self.session, self.user_id, self.clock)
         return self
 

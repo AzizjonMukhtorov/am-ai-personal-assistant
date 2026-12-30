@@ -141,6 +141,19 @@ TASK_PICK_LIMIT = 5
 # Newest tasks whose titles are compared with a name that matches nothing exactly.
 SIMILAR_SCAN = 1000
 
+# The official prayer timetable of Tajikistan (F-60). The site is asked for new months once
+# a day, with a pause between the requests.
+PRAYER_LOAD_INTERVAL_S = 24 * 60 * 60
+PRAYER_REQUEST_PAUSE_S = 1.0
+PRAYER_REQUEST_TIMEOUT_S = 30.0
+# A month is about 8 KB; a much larger answer is not a month.
+PRAYER_ANSWER_MAX_BYTES = 100_000
+# Months kept around the current one. A year back stands in for a month not yet published.
+PRAYER_MONTHS_BACK = 13
+PRAYER_MONTHS_AHEAD = 2
+# The time zone of the timetable.
+PRAYER_TABLE_TIMEZONE = "Asia/Dushanbe"
+
 # System category of a task when neither the model nor a project names one.
 FALLBACK_CATEGORY = "Personal"
 
