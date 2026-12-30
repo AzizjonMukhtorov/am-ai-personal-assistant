@@ -19,8 +19,8 @@ from app.db.models import Task, TaskStatus
 from app.services.dates import DATE_ONLY, parse_iso_moment, user_timezone
 from app.services.errors import InvalidInput, UnknownProject
 from app.services.projects.service import match_projects
-from app.services.search.similar import similarity
-from app.services.tasks.repository import TaskFilter
+from app.services.search.similar import same_title, similarity
+from app.services.tasks.repository import OPEN_STATUSES, TaskFilter
 from app.services.tools import Period, SearchTasksArgs
 from app.services.uow import UnitOfWork
 
@@ -49,6 +49,13 @@ async def similar_tasks(
     ]
     best = sorted((each for each in scored if each[0] > 0), reverse=True)[:limit]
     found = [await uow.tasks.get_active(task_id) for _, task_id in best]
+    return [task for task in found if task is not None]
+
+
+async def namesakes(uow: UnitOfWork, title: str) -> list[Task]:
+    """Open tasks with this very title, newest first."""
+    titles = await uow.tasks.titles(OPEN_STATUSES)
+    found = [await uow.tasks.get_active(id_) for id_, each in titles if same_title(title, each)]
     return [task for task in found if task is not None]
 
 

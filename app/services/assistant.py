@@ -55,7 +55,8 @@ from app.services.results import (
     TaskBrief,
     TaskList,
 )
-from app.services.search.service import search_tasks, search_text, similar_tasks
+from app.services.search.service import namesakes, search_tasks, search_text, similar_tasks
+from app.services.search.similar import same_title
 from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.tasks.schemas import CreateTaskData, UpdateTaskData
 from app.services.tasks.service import complete_task, create_task, delete_task, update_task
@@ -233,6 +234,10 @@ async def _execute(
     await check_call(uow, parsed)
     args = parsed.args
     if isinstance(args, CreateTaskArgs):
+        if forwarded is None and _only_reminds(args, siblings):
+            reminded = await _remind_existing(uow, args)
+            if reminded is not None:
+                return reminded
         return await _create(uow, parsed, args, forwarded, transcript)
     if isinstance(args, SearchTasksArgs):
         return CallOutcome(tool=parsed.name, result=await find_tasks(uow, args))
@@ -372,6 +377,48 @@ def task_brief(uow: UnitOfWork, task: Task) -> TaskBrief:
         and task.due_at is not None
         and task.due_at < uow.clock.now(),
     )
+
+
+def _only_reminds(args: CreateTaskArgs, siblings: Sequence[ProposedCall]) -> bool:
+    """Whether the new task is nothing but «напомни в …»: no date, repeat or meeting of its own.
+
+    Two such calls with one title in a message are two reminders, not one changed twice.
+    """
+    return (
+        bool(args.reminders)
+        and (args.due is None or args.due in args.reminders)
+        and args.recurrence is None
+        and args.kind != TaskKind.MEETING
+        and not any(
+            other.name == "create_task"
+            and same_title(args.title, str(other.arguments.get("title") or ""))
+            for other in siblings
+        )
+    )
+
+
+async def _remind_existing(uow: UnitOfWork, args: CreateTaskArgs) -> CallOutcome | None:
+    """Remind of the open task with this title instead of making a copy; None if there is none.
+
+    The model often proposes a new task when the owner names one that exists. Reminders the
+    owner asked for earlier stay: they may be separate wishes. Several namesakes are asked about.
+    """
+    tasks = await namesakes(uow, args.title)
+    if not tasks:
+        return None
+    if len(tasks) > 1:
+        call = SavedCall(
+            "update_task",
+            {"task_ref": {"query": args.title}, "changes": {"reminders": args.reminders}},
+        )
+        update = UpdateTaskArgs.model_validate(call.arguments)
+        question = await _ambiguous(uow, call, update, tasks[:TASK_PICK_LIMIT], similar=False)
+        return CallOutcome(tool=call.name, result=question)
+    [task] = tasks
+    moments = [await normalize_moment(uow, value) for value in args.reminders]
+    moments += await uow.reminders.explicit_waiting(task.id)
+    result = await update_task(uow, task.id, UpdateTaskData(remind_at=moments))
+    return CallOutcome(tool="update_task", result=result)
 
 
 async def _create(

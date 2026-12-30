@@ -42,6 +42,12 @@ def similarity(name: str, title: str) -> float:
     return mean if min(scores) >= WORD_SIMILARITY and mean >= SIMILARITY else 0.0
 
 
+def same_title(name: str, title: str) -> bool:
+    """The same words in the same order, whatever the case and the punctuation."""
+    words = _words(name)
+    return bool(words) and words == _words(title)
+
+
 def _closest(word: str, options: Sequence[str]) -> float:
     return max(SequenceMatcher(None, word, option).ratio() for option in options)
 
