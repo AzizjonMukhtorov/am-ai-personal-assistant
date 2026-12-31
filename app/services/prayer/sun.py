@@ -101,7 +101,8 @@ def _minute(moment: datetime) -> datetime:
 
 
 def sun_day(place: Place, on: date) -> SunDay | None:
-    """None where the sun does not rise or set on that day (beyond the polar circles)."""
+    """None beyond the polar circles: on days when the sun does not rise or set, or when it
+    rises only by its edge, too low for a shadow to tell Asr."""
     if place.latitude is None or place.longitude is None:
         raise ValueError(f"no coordinates to calculate from: {place.key}")
     sun = _Sun(place.latitude, place.longitude, ZoneInfo(place.timezone), on)

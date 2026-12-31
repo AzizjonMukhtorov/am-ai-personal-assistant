@@ -42,7 +42,7 @@ async def prayer_day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | Non
     """None if there are no times for the day.
 
     For a place of the table: it has neither the day nor the same day of last year. For a
-    calculated place: the sun does not rise or set there on that day.
+    calculated place: the sun does not rise or set there on that day, or stays too low for Asr.
     """
     if place.table_shift_minutes is None:
         calculated = sun_day(place, on)
