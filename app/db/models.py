@@ -11,6 +11,7 @@ from sqlalchemy import (
     Computed,
     Date,
     DateTime,
+    Double,
     Enum,
     ForeignKey,
     ForeignKeyConstraint,
@@ -126,6 +127,13 @@ class UserSettings(Base):
     notion_projects_db_id: Mapped[str | None] = mapped_column(Text)
     notion_reports_page_id: Mapped[str | None] = mapped_column(Text)
     notion_last_sync_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    prayer_enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+    # When the prayers were last switched on: counting starts with the next Fajr.
+    prayer_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # A key of `PLACES`, or «geo<id>» of `prayer_places`.
+    prayer_place: Mapped[str] = mapped_column(Text, server_default="dushanbe")
+    # Prayers with no reminders.
+    prayer_muted: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
 
 
 class Category(Base):
@@ -384,6 +392,66 @@ class PrayerTime(Base):
     maghrib_end: Mapped[time]
     isha: Mapped[time]
     loaded_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PrayerPlace(Base):
+    """A place of the prayers given by a geolocation (F-62). Coordinates are never logged."""
+
+    __tablename__ = "prayer_places"
+    __table_args__ = (Index("ix_prayer_places_user", "user_id"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    latitude: Mapped[float] = mapped_column(Double)
+    longitude: Mapped[float] = mapped_column(Double)
+    # Chosen by the owner from the list; NULL until then: the owner's own zone is used.
+    timezone: Mapped[str | None] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PrayerJamaat(Base):
+    """The jamaat of a prayer at a place: minutes after its start, or a time of the clock.
+
+    Neither: the owner has removed it, the default of the place does not come back.
+    """
+
+    __tablename__ = "prayer_jamaat"
+    __table_args__ = (
+        CheckConstraint("offset_minutes IS NULL OR at_time IS NULL", name="prayer_jamaat_one"),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk(), primary_key=True)
+    place: Mapped[str] = mapped_column(Text, primary_key=True)
+    prayer: Mapped[str] = mapped_column(Text, primary_key=True)
+    offset_minutes: Mapped[int | None]
+    # On the clocks of the place.
+    at_time: Mapped[time | None]
+
+
+class PrayerCorrection(Base):
+    """Minutes added to the start of a prayer at a place."""
+
+    __tablename__ = "prayer_corrections"
+
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk(), primary_key=True)
+    place: Mapped[str] = mapped_column(Text, primary_key=True)
+    prayer: Mapped[str] = mapped_column(Text, primary_key=True)
+    minutes: Mapped[int]
+
+
+class PrayerPause(Base):
+    """Days with no reminders, which are not counted; past ones are kept for the count."""
+
+    __tablename__ = "prayer_pauses"
+    __table_args__ = (
+        CheckConstraint("from_day <= to_day", name="prayer_pauses_order"),
+        Index("ix_prayer_pauses_user", "user_id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
+    from_day: Mapped[date] = mapped_column(Date)
+    to_day: Mapped[date] = mapped_column(Date)
 
 
 class ScheduledEvent(Base):

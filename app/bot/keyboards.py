@@ -16,6 +16,8 @@ from aiogram.types import (
 from app.bot import texts
 from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT, recipient_label
 from app.db.models import Category, Project, TaskPriority, TaskStatus
+from app.services.prayer.places import PLACES
+from app.services.prayer.preferences import JAMAAT_KEYS, PrayerView
 from app.services.results import (
     Draft,
     MessageSchedule,
@@ -398,6 +400,7 @@ def settings_keyboard(view: SettingsView, *, notion_gone: bool = False) -> Inlin
             ]
         )
     rows.append([InlineKeyboardButton(text=texts.BUTTON_TIMEZONE, callback_data="set:tz")])
+    rows.append([InlineKeyboardButton(text=texts.BUTTON_PRAYER, callback_data="nmz:home")])
     notion = texts.BUTTON_NOTION_CHECK if view.notion_connected else texts.BUTTON_NOTION_CONNECT
     rows.append([InlineKeyboardButton(text=notion, callback_data="set:notion")])
     if notion_gone:
@@ -434,6 +437,119 @@ def settings_zones_keyboard(current: str) -> InlineKeyboardMarkup:
     rows = _pairs(buttons)
     rows.append([InlineKeyboardButton(text=texts.BUTTON_BACK, callback_data="set:home")])
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+# Steps the buttons move a jamaat and a correction by, in minutes.
+JAMAAT_STEPS = ((-15, -5, -1), (1, 5, 15))
+CORRECTION_STEPS = (-5, -1, 1, 5)
+
+
+def prayer_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    """The settings of the prayers; `nmz:` buttons."""
+    switch = texts.BUTTON_PRAYER_OFF if view.enabled else texts.BUTTON_PRAYER_ON
+    rows = [
+        [_button(switch, f"nmz:on:{int(not view.enabled)}")],
+        [
+            _button(texts.BUTTON_PRAYER_PLACE, "nmz:places"),
+            _button(texts.BUTTON_PRAYER_JAMAAT, "nmz:jamaat"),
+        ],
+        [
+            _button(texts.BUTTON_PRAYER_FIX, "nmz:fix"),
+            _button(texts.BUTTON_PRAYER_REMINDERS, "nmz:rem"),
+        ],
+        [_button(texts.BUTTON_PRAYER_PAUSE, "nmz:pause")],
+    ]
+    if view.place_timezone is None:
+        place_id = view.place_key.removeprefix("geo")
+        rows.append([_button(texts.BUTTON_PRAYER_PICK_ZONE, f"nmz:gz:{place_id}")])
+    elif view.zone_to_offer is not None:
+        label = texts.BUTTON_PRAYER_ZONE.format(zone=view.zone_to_offer)
+        rows.append([_button(label, f"nmz:tz:{view.zone_to_offer}")])
+    rows.append([_button(texts.BUTTON_BACK, "set:home")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def prayer_places_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    buttons = [
+        _button(_mark(place.name, place.key == view.place_key), f"nmz:city:{place.key}")
+        for place in PLACES.values()
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[*_pairs(buttons), _prayer_back()])
+
+
+def point_zones_keyboard(place_id: int, current: str | None) -> InlineKeyboardMarkup:
+    """The list of zones of `/settings`, for a point given by a geolocation."""
+    buttons = [
+        _button(_mark(zone, zone == current), f"nmz:gz:{place_id}:{zone}")
+        for zone in SETTINGS_ZONES
+    ]
+    last = [_button(texts.BUTTON_PRAYER_SETTINGS, "nmz:home")]
+    return InlineKeyboardMarkup(inline_keyboard=[*_pairs(buttons), last])
+
+
+def jamaat_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    """One button per prayer."""
+    buttons = [
+        _button(texts.PRAYER_NAMES[key], f"nmz:j:{view.place_key}:{key}") for key in JAMAAT_KEYS
+    ]
+    return InlineKeyboardMarkup(inline_keyboard=[*_pairs(buttons), _prayer_back()])
+
+
+def jamaat_prayer_keyboard(view: PrayerView, key: str) -> InlineKeyboardMarkup:
+    data = f"nmz:j:{view.place_key}:{key}"
+    rows = [
+        [_button(f"{step:+} мин", f"{data}:{step:+}") for step in steps] for steps in JAMAAT_STEPS
+    ]
+    rows.append([_button(texts.BUTTON_PRAYER_AT_START, f"{data}:start")])
+    if view.jamaat[key] is not None:
+        rows.append([_button(texts.BUTTON_PRAYER_NO_JAMAAT, f"{data}:off")])
+    rows.append([_button(texts.BUTTON_BACK, "nmz:jamaat")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def corrections_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    rows = []
+    for prayer in view.corrections:
+        name = texts.PRAYER_NAMES[prayer]
+        rows.append(
+            [
+                _button(
+                    f"{name} {step:+}" if abs(step) == 1 else f"{step:+}",
+                    f"nmz:c:{view.place_key}:{prayer}:{step:+}",
+                )
+                for step in CORRECTION_STEPS
+            ]
+        )
+    rows.append(_prayer_back())
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def prayer_reminders_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    buttons = []
+    for prayer in view.corrections:
+        muted = prayer in view.muted
+        label = texts.BUTTON_PRAYER_UNMUTE if muted else texts.BUTTON_PRAYER_MUTE
+        name = texts.PRAYER_NAMES[prayer]
+        buttons.append(_button(label.format(name=name), f"nmz:rem:{prayer}:{int(muted)}"))
+    return InlineKeyboardMarkup(inline_keyboard=[*([button] for button in buttons), _prayer_back()])
+
+
+def prayer_pause_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
+    rows = [
+        [_button(label, f"nmz:pause:{days}") for days, label in texts.PRAYER_PAUSE_BUTTONS.items()]
+    ]
+    if view.paused_until is not None:
+        rows.append([_button(texts.BUTTON_PRAYER_RESUME, "nmz:pause:0")])
+    rows.append(_prayer_back())
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _button(text: str, data: str) -> InlineKeyboardButton:
+    return InlineKeyboardButton(text=text, callback_data=data)
+
+
+def _prayer_back() -> list[InlineKeyboardButton]:
+    return [_button(texts.BUTTON_BACK, "nmz:home")]
 
 
 def draft_keyboard(draft: Draft) -> InlineKeyboardMarkup | None:

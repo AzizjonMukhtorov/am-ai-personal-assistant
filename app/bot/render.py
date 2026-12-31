@@ -11,6 +11,7 @@ from app.config import TITLE_SHOWN_MAX
 from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
+from app.services.prayer.preferences import PrayerView
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
     MISSING_PAGE,
@@ -320,6 +321,11 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
         lines.append(f"{label}: {value}")
     lines.append(texts.SETTINGS_ZONE.format(zone=escape(view.timezone)))
     lines.append(texts.SETTINGS_LANGUAGE)
+    if view.prayer_enabled:
+        place = view.prayer_city or texts.PRAYER_POINT.lower()
+        lines.append(texts.SETTINGS_PRAYER_ON.format(place=place))
+    else:
+        lines.append(texts.SETTINGS_PRAYER_OFF)
     if notion_configured is False:
         lines.append(texts.SETTINGS_NOTION_OFF)
     elif notion_configured and view.notion_broken:
@@ -329,6 +335,107 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
         connected = view.notion_connected
         lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
     lines.append(f"\n{texts.SETTINGS_HINT}")
+    return "\n".join(lines)
+
+
+def _clock(moment: datetime | None, view: PrayerView) -> str:
+    """A moment on the clocks of the owner."""
+    if moment is None:
+        return "—"
+    return f"{moment.astimezone(ZoneInfo(view.user_timezone)):%H:%M}"
+
+
+def _prayer_notes(view: PrayerView) -> list[str]:
+    """What to know about the times shown."""
+    if view.day is None:
+        return [texts.PRAYER_NO_TIMES]
+    notes = []
+    if view.day.preliminary:
+        notes.append(texts.PRAYER_PRELIMINARY)
+    if view.zone_to_offer is not None:
+        notes.append(texts.PRAYER_ZONE_SHOWN.format(zone=escape(view.user_timezone)))
+    return notes
+
+
+def render_prayer(view: PrayerView) -> str:
+    """The settings of the prayers (HTML)."""
+    lines = [
+        texts.PRAYER_TITLE,
+        texts.PRAYER_STATE_ON if view.enabled else texts.PRAYER_STATE_OFF,
+        texts.PRAYER_PLACE.format(place=view.place_name),
+    ]
+    if not view.muted:
+        lines.append(texts.PRAYER_REMINDERS_ALL)
+    elif len(view.muted) == len(view.corrections):
+        lines.append(texts.PRAYER_REMINDERS_NONE)
+    else:
+        names = ", ".join(texts.PRAYER_NAMES[prayer] for prayer in view.muted)
+        lines.append(texts.PRAYER_REMINDERS_BUT.format(names=names))
+    lines.append(render_prayer_pause(view))
+    if view.place_timezone is None:
+        lines.append(texts.PRAYER_ZONE_UNKNOWN)
+    elif view.zone_to_offer is not None:
+        lines.append(
+            texts.PRAYER_ZONE_DIFFERS.format(
+                place=escape(view.zone_to_offer), user=escape(view.user_timezone)
+            )
+        )
+    return "\n".join(lines)
+
+
+def render_prayer_pause(view: PrayerView) -> str:
+    if view.paused_until is None:
+        return texts.PRAYER_NOT_PAUSED
+    return texts.PRAYER_PAUSED.format(day=f"{view.paused_until:%d.%m}")
+
+
+def render_jamaat(view: PrayerView) -> str:
+    """The jamaat of every prayer at the place (HTML)."""
+    lines = [texts.PRAYER_JAMAAT_TITLE.format(place=view.place_name)]
+    for key, moment in view.jamaat.items():
+        lines.append(
+            texts.PRAYER_JAMAAT_LINE.format(
+                name=texts.PRAYER_NAMES[key],
+                jamaat=texts.PRAYER_JAMAAT_NONE if moment is None else _clock(moment, view),
+                start=_clock(view.starts[key], view),
+            )
+        )
+    return "\n".join([*lines, texts.PRAYER_JUMA_NOTE, *_prayer_notes(view)])
+
+
+def render_jamaat_card(view: PrayerView, key: str) -> str:
+    """One prayer's jamaat with the bounds it must keep to (HTML)."""
+    moment = view.jamaat[key]
+    card = texts.PRAYER_JAMAAT_CARD.format(
+        name=texts.PRAYER_NAMES[key],
+        place=view.place_name,
+        start=_clock(view.starts[key], view),
+        end=_clock(view.ends[key], view),
+        jamaat=texts.PRAYER_JAMAAT_NONE if moment is None else _clock(moment, view),
+    )
+    notes = [texts.PRAYER_JUMA_NOTE] if key == "juma" else []
+    return "\n".join([card, *notes, *_prayer_notes(view)])
+
+
+def render_corrections(view: PrayerView) -> str:
+    lines = [texts.PRAYER_FIX_TITLE.format(place=view.place_name)]
+    for prayer, minutes in view.corrections.items():
+        lines.append(
+            texts.PRAYER_FIX_LINE.format(
+                name=texts.PRAYER_NAMES[prayer],
+                start=_clock(view.starts[prayer], view),
+                minutes=f"{minutes:+}" if minutes else "0",
+            )
+        )
+    return "\n".join([*lines, *_prayer_notes(view)])
+
+
+def render_prayer_reminders(view: PrayerView) -> str:
+    lines = [texts.PRAYER_REM_TITLE]
+    for prayer in view.corrections:
+        name = texts.PRAYER_REM_ZUHR if prayer == "zuhr" else texts.PRAYER_NAMES[prayer]
+        state = texts.PRAYER_REM_OFF if prayer in view.muted else texts.PRAYER_REM_ON
+        lines.append(texts.PRAYER_REM_LINE.format(name=name, state=state))
     return "\n".join(lines)
 
 

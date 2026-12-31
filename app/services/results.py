@@ -206,6 +206,9 @@ class SettingsView(BaseModel):
     notion_connected: bool = False
     # Why the sync with Notion is paused, by the last look at its databases (F-53).
     notion_broken: list[NotionField] = []
+    prayer_enabled: bool = False
+    # The name of a city; None for a point given by a geolocation.
+    prayer_city: str | None = None
 
 
 class TaskBrief(BaseModel):

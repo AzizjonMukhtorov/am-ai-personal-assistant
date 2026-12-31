@@ -156,6 +156,22 @@ PRAYER_MONTHS_BACK = 13
 PRAYER_MONTHS_AHEAD = 2
 # The time zone of the timetable.
 PRAYER_TABLE_TIMEZONE = "Asia/Dushanbe"
+# The jamaat a place starts with (specification, 3.12): minutes after the start of the
+# prayer, or the time on the clocks of the place for Zuhr and Juma. No other place has any.
+PRAYER_DEFAULT_JAMAAT: dict[str, dict[str, int | time]] = {
+    "dushanbe": {
+        "fajr": 24,
+        "zuhr": time(13),
+        "juma": time(13),
+        "asr": 17,
+        "maghrib": 0,
+        "isha": 10,
+    }
+}
+PRAYER_CORRECTION_MAX_MINUTES = 30
+PRAYER_PAUSE_DAYS = (1, 3, 7)
+# A geolocation this close to a stored one is the same place and keeps its jamaat.
+PRAYER_SAME_PLACE_KM = 5.0
 
 # System category of a task when neither the model nor a project names one.
 FALLBACK_CATEGORY = "Personal"

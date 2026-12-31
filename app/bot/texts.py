@@ -232,6 +232,79 @@ SETTINGS_WEEKDAYS = (
     "воскресеньям",
 )
 SETTINGS_ZONE = "🕒 Часовой пояс: {zone}"
+SETTINGS_PRAYER_OFF = "🕌 Намаз: выключен"
+SETTINGS_PRAYER_ON = "🕌 Намаз: включён, {place}"
+BUTTON_PRAYER = "🕌 Намаз"
+PRAYER_TITLE = "🕌 <b>Намаз</b>"
+PRAYER_NAMES = {
+    "fajr": "Фаджр",
+    "zuhr": "Зухр",
+    "juma": "Джума",
+    "asr": "Аср",
+    "maghrib": "Магриб",
+    "isha": "Иша",
+}
+PRAYER_POINT = "Своя точка"
+PRAYER_STATE_ON = "Состояние: включён"
+PRAYER_STATE_OFF = "Состояние: выключен"
+PRAYER_PLACE = "Место: {place}"
+PRAYER_REMINDERS_ALL = "Напоминания: обо всех намазах"
+PRAYER_REMINDERS_NONE = "Напоминания: выключены для всех намазов"
+PRAYER_REMINDERS_BUT = "Напоминания: кроме {names}"
+PRAYER_NOT_PAUSED = "Пауза: нет"
+PRAYER_PAUSED = "Пауза: до {day} включительно"
+PRAYER_ZONE_DIFFERS = "Пояс этого места {place}, а ваш {user}. Сам пояс я не меняю."
+PRAYER_ZONE_UNKNOWN = "Часовой пояс этой точки не выбран."
+PRAYER_PLACES_HINT = (
+    "Выберите город. Другое место задаётся геолокацией: отправьте её в этот чат "
+    "(скрепка → «Геопозиция»)."
+)
+PRAYER_JAMAAT_TITLE = "<b>Джамаат · {place}</b>"
+PRAYER_JAMAAT_LINE = "{name}: {jamaat} (начало {start})"
+PRAYER_JAMAAT_NONE = "не задан"
+PRAYER_JAMAAT_CARD = "<b>{name} · {place}</b>\nНачало: {start}\nДо: {end}\nДжамаат: {jamaat}"
+PRAYER_JUMA_NOTE = "Время Джумы показано на ближайшую пятницу."
+PRAYER_NO_TIMES = "На сегодня для этого места нет времени намазов."
+PRAYER_PRELIMINARY = "Время предварительное: таблица на этот месяц ещё не опубликована."
+PRAYER_ZONE_SHOWN = "Время показано по вашему поясу, {zone}."
+PRAYER_FIX_TITLE = "<b>Поправки · {place}</b>\nМинуты, на которые сдвигается начало намаза."
+PRAYER_FIX_LINE = "{name}: {start} ({minutes} мин)"
+PRAYER_REM_TITLE = "<b>Напоминания</b>\nВ счёте всегда пять намазов."
+PRAYER_REM_LINE = "{name}: {state}"
+PRAYER_REM_ON = "напоминать"
+PRAYER_REM_OFF = "не напоминать"
+PRAYER_REM_ZUHR = "Зухр и Джума"
+PRAYER_PAUSE_HINT = (
+    "Напоминаний не будет; эти дни, считая сегодняшний, не входят в счёт и не прерывают серию."
+)
+PRAYER_LOCATION_SAVED = (
+    "📍 Своя точка сохранена как место намаза. Время для неё считается по солнцу; "
+    "в Таджикистане точнее выбрать город из списка."
+)
+PRAYER_LOCATION_OFF = "Намаз сейчас выключен."
+PRAYER_PICK_ZONE = (
+    "Выберите часовой пояс этого места: на него переведётся и ваше время. "
+    "Если нужного нет в списке, напишите его словами."
+)
+PRAYER_LOCATION_FAILED = "Не получилось сохранить место. Отправьте геолокацию ещё раз."
+PRAYER_OUT_OF_BOUNDS = "Это время вне границ намаза."
+PRAYER_NO_TIMES_ALERT = "Нет времени намазов на этот день, джамаат не проверить."
+BUTTON_PRAYER_ON = "Включить"
+BUTTON_PRAYER_OFF = "Выключить"
+BUTTON_PRAYER_PLACE = "Место"
+BUTTON_PRAYER_JAMAAT = "Джамаат"
+BUTTON_PRAYER_FIX = "Поправки"
+BUTTON_PRAYER_REMINDERS = "Напоминания"
+BUTTON_PRAYER_PAUSE = "Пауза"
+BUTTON_PRAYER_ZONE = "Сменить пояс на {zone}"
+BUTTON_PRAYER_PICK_ZONE = "Выбрать пояс точки"
+BUTTON_PRAYER_AT_START = "В начале намаза"
+BUTTON_PRAYER_NO_JAMAAT = "Убрать джамаат"
+BUTTON_PRAYER_RESUME = "Снять паузу"
+PRAYER_PAUSE_BUTTONS = {1: "1 день", 3: "3 дня", 7: "7 дней"}
+BUTTON_PRAYER_MUTE = "{name}: выключить"
+BUTTON_PRAYER_UNMUTE = "{name}: включить"
+BUTTON_PRAYER_SETTINGS = "Настройки намаза"
 SETTINGS_LANGUAGE = "Язык хранения задач: русский"
 SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
 SETTINGS_NOTION_ON = "Notion: подключён"

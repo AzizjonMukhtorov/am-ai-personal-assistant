@@ -25,6 +25,14 @@ class NightEveningTime(InvalidInput):
     """The evening briefing is put between midnight and `EVENING_EARLIEST`."""
 
 
+class JamaatOutOfBounds(InvalidInput):
+    """A jamaat is put before its prayer begins or after its time is over."""
+
+
+class NoPrayerTimes(InvalidInput):
+    """The day has no prayer times at the place, so a jamaat cannot be checked."""
+
+
 class ProjectArchived(InvalidInput):
     """A project with this name exists in the archive."""
 

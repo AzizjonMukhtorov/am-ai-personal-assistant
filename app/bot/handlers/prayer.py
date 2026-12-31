@@ -1,0 +1,253 @@
+"""The settings of the prayers: the `nmz:` buttons under `/settings` and a shared location.
+
+The buttons keep their state in the callback data:
+`nmz:home|places|jamaat|fix|rem|pause`, `nmz:on:<0|1>`, `nmz:city:<key>`, `nmz:tz:<zone>`,
+`nmz:gz:<point>[:<zone>]`, `nmz:j:<place>:<prayer>[:<±minutes>|start|off]`,
+`nmz:c:<place>:<prayer>:<±minutes>`, `nmz:rem:<prayer>:<0|1>`, `nmz:pause:<0|days>`.
+
+A button that changes the jamaat or a correction names its place: an old message must not
+change the place chosen since. A location is never logged, so of an error only its type is.
+"""
+
+import logging
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from functools import partial
+
+from aiogram import F, Router
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.bot import texts
+from app.bot.handlers.buttons import answer_button
+from app.bot.handlers.card import redraw
+from app.bot.keyboards import (
+    CORRECTION_STEPS,
+    JAMAAT_STEPS,
+    corrections_keyboard,
+    jamaat_keyboard,
+    jamaat_prayer_keyboard,
+    point_zones_keyboard,
+    prayer_keyboard,
+    prayer_pause_keyboard,
+    prayer_places_keyboard,
+    prayer_reminders_keyboard,
+)
+from app.bot.render import (
+    render_corrections,
+    render_jamaat,
+    render_jamaat_card,
+    render_prayer,
+    render_prayer_pause,
+    render_prayer_reminders,
+)
+from app.bot.schedule import Reschedule, apply_schedule
+from app.config import PRAYER_PAUSE_DAYS
+from app.db.models import User
+from app.services.errors import JamaatOutOfBounds, NoPrayerTimes, ServiceError
+from app.services.prayer.places import PLACES
+from app.services.prayer.preferences import (
+    GEO_PREFIX,
+    JAMAAT_KEYS,
+    PRAYERS,
+    PrayerView,
+    clear_jamaat,
+    is_geo,
+    jamaat_at_start,
+    pause_prayers,
+    prayer_view,
+    resume_prayers,
+    set_city,
+    set_enabled,
+    set_location,
+    set_place_zone,
+    set_prayer_reminder,
+    shift_correction,
+    shift_jamaat,
+)
+from app.services.settings.service import UpdateSettingsData, update_settings
+from app.services.uow import UnitOfWork
+
+logger = logging.getLogger(__name__)
+
+SCREENS = ("home", "places", "jamaat", "fix", "rem", "pause")
+
+Change = Callable[[UnitOfWork], Awaitable[object]]
+
+
+@dataclass(frozen=True)
+class Press:
+    """What a button asks for."""
+
+    screen: str  # one of SCREENS, "prayer" (its jamaat) or "zones" (of a point)
+    change: Change | None = None
+    place: str | None = None  # the place the button was made for
+    prayer: str = ""
+    reschedules: bool = False  # the change moves the owner's time zone
+
+
+def create_router() -> Router:
+    """A fresh router per call: aiogram lets a router join only one parent."""
+    router = Router(name="prayer")
+    # A venue is a place on the map, not where the owner is; a forwarded point is data.
+    router.message.register(on_location, F.location, ~F.venue, ~F.forward_origin)
+    router.callback_query.register(on_prayer_button, F.data.startswith("nmz:"))
+    return router
+
+
+async def on_location(
+    message: Message, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    location = message.location
+    assert location is not None  # the F.location filter
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            place_id = await set_location(uow, location.latitude, location.longitude)
+            view = await prayer_view(uow)
+            await uow.commit()
+    except Exception as exc:  # noqa: BLE001 - whatever failed, its text is not logged
+        # Only the type: the text of a database error holds the coordinates.
+        logger.error(
+            "location not saved: %s",
+            type(exc).__name__,
+            extra={"user_id": user.id, "action": "prayer_location"},
+        )
+        await message.answer(texts.PRAYER_LOCATION_FAILED, parse_mode=None)
+        return
+    lines = [texts.PRAYER_LOCATION_SAVED]
+    if not view.enabled:
+        lines.append(texts.PRAYER_LOCATION_OFF)
+    lines.append(texts.PRAYER_PICK_ZONE)
+    await message.answer(
+        "\n".join(lines),
+        reply_markup=point_zones_keyboard(place_id, view.place_timezone),
+        parse_mode=None,
+    )
+
+
+async def on_prayer_button(
+    callback: CallbackQuery,
+    user: User,
+    session_factory: async_sessionmaker[AsyncSession],
+    reschedule: Reschedule | None = None,
+) -> None:
+    press = _parse((callback.data or "").removeprefix("nmz:").split(":"))
+    if press is None:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            view = await prayer_view(uow)
+            if press.place is not None and press.place != view.place_key:
+                await answer_button(callback, texts.BUTTON_EXPIRED)
+                return
+            if press.change is not None:
+                await press.change(uow)
+                view = await prayer_view(uow)
+                await uow.commit()
+    except ServiceError as exc:
+        await _refuse(callback, exc)
+        return
+    applied = not press.reschedules or await apply_schedule(reschedule)
+    if applied:
+        await answer_button(callback)
+    else:
+        await answer_button(callback, texts.SCHEDULE_FAILED, show_alert=True)
+    text, keyboard = _screen(press, view)
+    await redraw(callback, keyboard, text)
+
+
+async def _refuse(callback: CallbackQuery, exc: ServiceError) -> None:
+    alerts: dict[type[ServiceError], str] = {
+        JamaatOutOfBounds: texts.PRAYER_OUT_OF_BOUNDS,
+        NoPrayerTimes: texts.PRAYER_NO_TIMES_ALERT,
+    }
+    logger.info("button nmz: rejected: %s", type(exc).__name__, extra={"action": "button_rejected"})
+    alert = alerts.get(type(exc))
+    if alert is None:
+        await answer_button(callback, texts.BUTTON_FAILED)
+    else:
+        await answer_button(callback, alert, show_alert=True)
+
+
+def _screen(press: Press, view: PrayerView) -> tuple[str, InlineKeyboardMarkup]:
+    match press.screen:
+        case "places":
+            return texts.PRAYER_PLACES_HINT, prayer_places_keyboard(view)
+        case "jamaat":
+            return render_jamaat(view), jamaat_keyboard(view)
+        case "prayer":
+            return render_jamaat_card(view, press.prayer), jamaat_prayer_keyboard(
+                view, press.prayer
+            )
+        case "fix":
+            return render_corrections(view), corrections_keyboard(view)
+        case "rem":
+            return render_prayer_reminders(view), prayer_reminders_keyboard(view)
+        case "pause":
+            text = f"{render_prayer_pause(view)}\n{texts.PRAYER_PAUSE_HINT}"
+            return text, prayer_pause_keyboard(view)
+        case "zones" if is_geo(view.place_key):
+            place_id = int(view.place_key.removeprefix(GEO_PREFIX))
+            return texts.PRAYER_PICK_ZONE, point_zones_keyboard(place_id, view.place_timezone)
+        case _:
+            return render_prayer(view), prayer_keyboard(view)
+
+
+def _parse(parts: list[str]) -> Press | None:
+    """What the button asks for; None if its data is broken."""
+    match parts:
+        case [screen] if screen in SCREENS:
+            return Press(screen)
+        case ["on", "0" | "1" as on]:
+            return Press("home", partial(set_enabled, enabled=on == "1"))
+        case ["city", key] if key in PLACES:
+            return Press("home", partial(set_city, key=key))
+        case ["tz", zone]:
+            return Press("home", partial(_set_zone, zone=zone), reschedules=True)
+        case ["gz", point] if _is_id(point):
+            return Press("zones", place=GEO_PREFIX + point)
+        case ["gz", point, zone] if _is_id(point):
+            change = partial(set_place_zone, place_id=int(point), zone=zone)
+            return Press("home", change, place=GEO_PREFIX + point, reschedules=True)
+        case ["j", place, prayer] if prayer in JAMAAT_KEYS:
+            return Press("prayer", place=place, prayer=prayer)
+        case ["j", place, prayer, step] if prayer in JAMAAT_KEYS:
+            move = _jamaat_change(prayer, step)
+            return None if move is None else Press("prayer", move, place, prayer)
+        case ["c", place, prayer, step] if prayer in PRAYERS:
+            minutes = _step(step, CORRECTION_STEPS)
+            if minutes is None:
+                return None
+            change = partial(shift_correction, prayer=prayer, minutes=minutes)
+            return Press("fix", change, place)
+        case ["rem", prayer, "0" | "1" as on] if prayer in PRAYERS:
+            change = partial(set_prayer_reminder, prayer=prayer, enabled=on == "1")
+            return Press("rem", change)
+        case ["pause", "0"]:
+            return Press("pause", resume_prayers)
+        case ["pause", text]:
+            days = next((days for days in PRAYER_PAUSE_DAYS if str(days) == text), None)
+            return None if days is None else Press("pause", partial(pause_prayers, days=days))
+    return None
+
+
+def _is_id(text: str) -> bool:
+    return text.isascii() and text.isdigit() and len(text) <= 18
+
+
+def _step(text: str, steps: tuple[int, ...]) -> int | None:
+    return next((step for step in steps if f"{step:+}" == text), None)
+
+
+def _jamaat_change(prayer: str, step: str) -> Change | None:
+    if step == "start":
+        return partial(jamaat_at_start, key=prayer)
+    if step == "off":
+        return partial(clear_jamaat, key=prayer)
+    minutes = _step(step, tuple(value for row in JAMAAT_STEPS for value in row))
+    return None if minutes is None else partial(shift_jamaat, key=prayer, minutes=minutes)
+
+
+async def _set_zone(uow: UnitOfWork, zone: str) -> object:
+    return await update_settings(uow, UpdateSettingsData(timezone=zone))

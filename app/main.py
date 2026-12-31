@@ -25,7 +25,7 @@ from app.ai.client import AIClient
 from app.ai.stt import SpeechToText
 from app.bot.commands import set_command_menu
 from app.bot.dispatcher import create_dispatcher
-from app.bot.handlers import callbacks, commands, messages
+from app.bot.handlers import callbacks, commands, messages, prayer
 from app.bot.handlers import settings as settings_handlers
 from app.bot.notices import ask_deletion, tell_refusals, warn_schema
 from app.config import Settings, get_settings
@@ -114,6 +114,7 @@ def build(settings: Settings) -> Components:
     dispatcher.include_router(callbacks.create_router())
     command_router = commands.create_router()
     command_router.include_router(settings_handlers.create_router())
+    command_router.include_router(prayer.create_router())
     dispatcher.include_router(command_router)
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
