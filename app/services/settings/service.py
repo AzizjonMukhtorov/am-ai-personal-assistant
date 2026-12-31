@@ -14,6 +14,7 @@ from app.services.dates import user_timezone
 from app.services.errors import InvalidInput, NightEveningTime
 from app.services.notion.schema import broken_fields
 from app.services.prayer.places import PLACES
+from app.services.prayer.zone_change import keep_jamaat_of_points
 from app.services.results import MessageSchedule, Result, SettingsView
 from app.services.tasks.zone_change import keep_local_dates
 from app.services.uow import UnitOfWork
@@ -45,7 +46,8 @@ async def update_settings(uow: UnitOfWork, data: UpdateSettingsData) -> Result:
 
     An evening briefing before `EVENING_EARLIEST` is `NightEveningTime`: it would be about
     the day that has just begun (the owner's decision). Other messages may be at any time.
-    In a new time zone tasks without a time keep their local date.
+    In a new time zone tasks without a time keep their local date, and the jamaat of a point
+    whose own zone is not chosen keeps its moment.
     """
     changes = data.model_dump(exclude_none=True)
     if not changes:
@@ -64,6 +66,7 @@ async def update_settings(uow: UnitOfWork, data: UpdateSettingsData) -> Result:
     await uow.session.flush()
     if zone is not None:
         await keep_local_dates(uow, old_zone, ZoneInfo(zone))
+        await keep_jamaat_of_points(uow, old_zone, ZoneInfo(zone))
     return Result(ok=True, message=SAVED)
 
 

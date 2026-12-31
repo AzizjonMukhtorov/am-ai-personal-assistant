@@ -69,18 +69,17 @@ class PrayerSettingsRepository:
         )
         await self._session.flush()
 
-    async def pause_on(self, day: date) -> PrayerPause | None:
-        """The pause that covers the day, the longest one if there are several."""
-        return await self._session.scalar(
+    async def open_pauses(self, day: date) -> Sequence[PrayerPause]:
+        """The pauses not over by the day, the one that ends last first.
+
+        One may begin later: a pause begun after midnight is of tomorrow further west.
+        """
+        found = await self._session.scalars(
             select(PrayerPause)
-            .where(
-                PrayerPause.user_id == self._user_id,
-                PrayerPause.from_day <= day,
-                PrayerPause.to_day >= day,
-            )
+            .where(PrayerPause.user_id == self._user_id, PrayerPause.to_day >= day)
             .order_by(PrayerPause.to_day.desc())
-            .limit(1)
         )
+        return found.all()
 
     async def pauses(self, first: date, last: date) -> Sequence[PrayerPause]:
         """The pauses that have a day between the two."""

@@ -6,7 +6,8 @@ The buttons keep their state in the callback data:
 `nmz:c:<place>:<prayer>:<±minutes>`, `nmz:rem:<prayer>:<0|1>`, `nmz:pause:<0|days>`.
 
 A button that changes the jamaat or a correction names its place: an old message must not
-change the place chosen since. A location is never logged, so of an error only its type is.
+change the place chosen since. `nmz:tz` is likewise taken only while its zone is the zone of
+the place. A location is never logged, so of an error only its type is.
 """
 
 import logging
@@ -45,9 +46,8 @@ from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PRAYER_PAUSE_DAYS
 from app.db.models import User
 from app.services.errors import JamaatOutOfBounds, NoPrayerTimes, ServiceError
-from app.services.prayer.places import PLACES
+from app.services.prayer.places import GEO_PREFIX, PLACES
 from app.services.prayer.preferences import (
-    GEO_PREFIX,
     JAMAAT_KEYS,
     PRAYERS,
     PrayerView,
@@ -83,6 +83,7 @@ class Press:
     change: Change | None = None
     place: str | None = None  # the place the button was made for
     prayer: str = ""
+    zone: str | None = None  # the zone of the place the button was made for
     reschedules: bool = False  # the change moves the owner's time zone
 
 
@@ -100,11 +101,13 @@ async def on_location(
 ) -> None:
     location = message.location
     assert location is not None  # the F.location filter
+    saved: tuple[int, PrayerView] | None = None
     try:
         async with UnitOfWork(session_factory, user.id) as uow:
             place_id = await set_location(uow, location.latitude, location.longitude)
             view = await prayer_view(uow)
             await uow.commit()
+        saved = place_id, view
     except Exception as exc:  # noqa: BLE001 - whatever failed, its text is not logged
         # Only the type: the text of a database error holds the coordinates.
         logger.error(
@@ -112,8 +115,12 @@ async def on_location(
             type(exc).__name__,
             extra={"user_id": user.id, "action": "prayer_location"},
         )
+    # Answered outside `except`: an error of Telegram raised there would carry the one of the
+    # database, and with it the coordinates, into the log.
+    if saved is None:
         await message.answer(texts.PRAYER_LOCATION_FAILED, parse_mode=None)
         return
+    place_id, view = saved
     lines = [texts.PRAYER_LOCATION_SAVED]
     if not view.enabled:
         lines.append(texts.PRAYER_LOCATION_OFF)
@@ -138,7 +145,9 @@ async def on_prayer_button(
     try:
         async with UnitOfWork(session_factory, user.id) as uow:
             view = await prayer_view(uow)
-            if press.place is not None and press.place != view.place_key:
+            other_place = press.place is not None and press.place != view.place_key
+            other_zone = press.zone is not None and press.zone != view.place_timezone
+            if other_place or other_zone:
                 await answer_button(callback, texts.BUTTON_EXPIRED)
                 return
             if press.change is not None:
@@ -204,7 +213,7 @@ def _parse(parts: list[str]) -> Press | None:
         case ["city", key] if key in PLACES:
             return Press("home", partial(set_city, key=key))
         case ["tz", zone]:
-            return Press("home", partial(_set_zone, zone=zone), reschedules=True)
+            return Press("home", partial(_set_zone, zone=zone), zone=zone, reschedules=True)
         case ["gz", point] if _is_id(point):
             return Press("zones", place=GEO_PREFIX + point)
         case ["gz", point, zone] if _is_id(point):

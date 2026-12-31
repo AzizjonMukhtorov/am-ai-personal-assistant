@@ -10,6 +10,8 @@ from typing import Literal
 from app.config import PRAYER_TABLE_TIMEZONE
 
 Method = Literal["mwl", "umm_al_qura"]
+# The key of a point of the owner is this and its ID.
+GEO_PREFIX = "geo"
 
 
 @dataclass(frozen=True)

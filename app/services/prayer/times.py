@@ -13,6 +13,8 @@ from app.services.prayer.places import Place
 from app.services.prayer.sun import sun_day
 from app.services.uow import UnitOfWork
 
+FRIDAY = 4  # date.weekday()
+
 
 @dataclass(frozen=True)
 class PrayerDay:
@@ -30,6 +32,13 @@ class PrayerDay:
     isha: datetime
     # Taken from the same day of last year: the month is not published yet.
     preliminary: bool = False
+
+
+def jamaat_date(key: str, today: date) -> date:
+    """The day a jamaat is shown and checked by: the coming Friday for Juma."""
+    if key != "juma":
+        return today
+    return today + timedelta(days=(FRIDAY - today.weekday()) % 7)
 
 
 def _year_before(day: date) -> date:

@@ -19,8 +19,9 @@ from app.config import (
 from app.db.models import UserSettings
 from app.services.dates import user_timezone
 from app.services.errors import InvalidInput, JamaatOutOfBounds, NoPrayerTimes, NotFound
-from app.services.prayer.places import PLACES, Place
-from app.services.prayer.times import PrayerDay, prayer_day
+from app.services.prayer.places import GEO_PREFIX, PLACES, Place
+from app.services.prayer.times import PrayerDay, jamaat_date, prayer_day
+from app.services.prayer.zone_change import keep_jamaat
 from app.services.results import Result
 from app.services.settings.service import SAVED, UpdateSettingsData, update_settings
 from app.services.uow import UnitOfWork
@@ -30,9 +31,7 @@ PRAYERS = ("fajr", "zuhr", "asr", "maghrib", "isha")
 JAMAAT_KEYS = ("fajr", "zuhr", "juma", "asr", "maghrib", "isha")
 # Their jamaat is a time of the clock, the others' is an offset from the start.
 FIXED_TIME = frozenset({"zuhr", "juma"})
-GEO_PREFIX = "geo"
 GEO_NAME = "Своя точка"
-FRIDAY = 4  # date.weekday()
 
 
 @dataclass(frozen=True)
@@ -53,7 +52,7 @@ class PrayerView:
     ends: dict[str, datetime | None]
     corrections: dict[str, int]
     muted: tuple[str, ...]
-    paused_until: date | None
+    paused_until: date | None  # the pause may begin only tomorrow, see `open_pauses`
 
     @property
     def zone_to_offer(self) -> str | None:
@@ -106,7 +105,8 @@ async def _day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | None:
     }
     if corrections.get("maghrib"):
         changes["maghrib_end"] = day.maghrib_end + timedelta(minutes=corrections["maghrib"])
-    return replace(day, **changes)
+    corrected = replace(day, **changes)
+    return replace(corrected, maghrib_end=min(corrected.maghrib_end, corrected.isha))
 
 
 async def current_day(uow: UnitOfWork, on: date) -> PrayerDay | None:
@@ -134,13 +134,6 @@ async def _bounds(uow: UnitOfWork, place: Place, day: PrayerDay, key: str) -> da
     return ends[key]
 
 
-def _date_of(key: str, today: date) -> date:
-    """The day a jamaat is shown and checked by: the coming Friday for Juma."""
-    if key != "juma":
-        return today
-    return today + timedelta(days=(FRIDAY - today.weekday()) % 7)
-
-
 async def _rules(uow: UnitOfWork, place: Place) -> dict[str, int | time | None]:
     """Offset in minutes or time of the clock by prayer; None: no jamaat."""
     rules: dict[str, int | time | None] = dict.fromkeys(JAMAAT_KEYS)
@@ -153,10 +146,11 @@ async def _rules(uow: UnitOfWork, place: Place) -> dict[str, int | time | None]:
 def _moment(
     rule: int | time | None, day: PrayerDay | None, key: str, zone: ZoneInfo
 ) -> datetime | None:
+    """A time of the clock gives way to the start of the prayer on the days it is later."""
     if rule is None or day is None:
         return None
     if isinstance(rule, time):
-        return datetime.combine(day.on, rule, zone).astimezone(UTC)
+        return max(datetime.combine(day.on, rule, zone).astimezone(UTC), _start(day, key))
     return _start(day, key) + timedelta(minutes=rule)
 
 
@@ -174,7 +168,7 @@ async def prayer_view(uow: UnitOfWork) -> PrayerView:
     place, today, row = current.place, current.today, current.row
     zone = ZoneInfo(place.timezone)
     day = await _day(uow, place, today)
-    friday = _date_of("juma", today)
+    friday = jamaat_date("juma", today)
     juma_day = day if friday == today else await _day(uow, place, friday)
     rules = await _rules(uow, place)
     jamaat: dict[str, datetime | None] = {}
@@ -186,7 +180,7 @@ async def prayer_view(uow: UnitOfWork) -> PrayerView:
         starts[key] = _start(of, key) if of else None
         ends[key] = await _bounds(uow, place, of, key) if of else None
     corrections = await uow.prayer.corrections(place.key)
-    pause = await uow.prayer.pause_on(today)
+    pauses = await uow.prayer.open_pauses(today)
     return PrayerView(
         enabled=row.prayer_enabled,
         enabled_at=row.prayer_enabled_at,
@@ -201,7 +195,7 @@ async def prayer_view(uow: UnitOfWork) -> PrayerView:
         ends=ends,
         corrections={prayer: corrections.get(prayer, 0) for prayer in PRAYERS},
         muted=tuple(prayer for prayer in PRAYERS if prayer in row.prayer_muted),
-        paused_until=pause.to_day if pause else None,
+        paused_until=pauses[0].to_day if pauses else None,
     )
 
 
@@ -258,11 +252,20 @@ async def set_location(uow: UnitOfWork, latitude: float, longitude: float) -> in
 
 
 async def set_place_zone(uow: UnitOfWork, place_id: int, zone: str) -> Result:
-    """The zone of a point, chosen by the owner; the owner's own time moves to it too."""
+    """The zone of a point, chosen by the owner; the owner's own time moves to it too.
+
+    The jamaat stays at the same moments.
+    """
+    await uow.settings.lock()
     point = await uow.prayer.place(place_id)
     if point is None:
         raise NotFound("prayer place")
+    # Without a zone of its own the point follows the owner's, and `update_settings` keeps
+    # its jamaat.
     await update_settings(uow, UpdateSettingsData(timezone=zone))
+    if point.timezone is not None:
+        key = f"{GEO_PREFIX}{point.id}"
+        await keep_jamaat(uow, key, ZoneInfo(point.timezone), ZoneInfo(zone))
     point.timezone = zone
     await uow.session.flush()
     return _saved()
@@ -271,7 +274,7 @@ async def set_place_zone(uow: UnitOfWork, place_id: int, zone: str) -> Result:
 async def _jamaat_day(uow: UnitOfWork, current: _Current, key: str) -> PrayerDay:
     if key not in JAMAAT_KEYS:
         raise InvalidInput("unknown prayer")
-    day = await _day(uow, current.place, _date_of(key, current.today))
+    day = await _day(uow, current.place, jamaat_date(key, current.today))
     if day is None:
         raise NoPrayerTimes("no prayer times for the day")
     return day
@@ -361,26 +364,24 @@ async def pause_prayers(uow: UnitOfWork, days: int) -> Result:
     if days not in PRAYER_PAUSE_DAYS:
         raise InvalidInput("unknown length of a pause")
     today = (await _current(uow, lock=True)).today
-    last = today + timedelta(days=days - 1)
-    pause = await uow.prayer.pause_on(today)
-    if pause is None:
-        await uow.prayer.add_pause(today, last)
-    else:
-        pause.to_day = last
-        await uow.session.flush()
+    await _end_pauses(uow, today)
+    await uow.prayer.add_pause(today, today + timedelta(days=days - 1))
     return _saved()
 
 
 async def resume_prayers(uow: UnitOfWork) -> Result:
     """End the pause; the days before today stay paused."""
-    today = (await _current(uow, lock=True)).today
-    while (pause := await uow.prayer.pause_on(today)) is not None:
+    await _end_pauses(uow, (await _current(uow, lock=True)).today)
+    return _saved()
+
+
+async def _end_pauses(uow: UnitOfWork, today: date) -> None:
+    for pause in await uow.prayer.open_pauses(today):
         if pause.from_day >= today:
             await uow.prayer.delete_pause(pause)
         else:
             pause.to_day = today - timedelta(days=1)
-            await uow.session.flush()
-    return _saved()
+    await uow.session.flush()
 
 
 async def paused_days(uow: UnitOfWork, first: date, last: date) -> set[date]:
