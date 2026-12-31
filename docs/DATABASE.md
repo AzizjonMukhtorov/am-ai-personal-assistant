@@ -16,6 +16,7 @@ erDiagram
     users ||--o{ prayer_jamaat : sets
     users ||--o{ prayer_corrections : sets
     users ||--o{ prayer_pauses : sets
+    users ||--o{ prayer_marks : marks
     users ||--o{ tasks : owns
     users ||--o{ projects : owns
     users ||--o{ recipients : owns
@@ -79,6 +80,7 @@ erDiagram
 | `notion_last_sync_at` | `timestamptz` | |
 | `prayer_enabled` | `boolean` | `false` |
 | `prayer_enabled_at` | `timestamptz` | когда включили в последний раз |
+| `prayer_counted_from` | `date` NULL | первый день счёта: день после идущего в момент включения (F-63) |
 | `prayer_place` | `text` | `dushanbe`; ключ из `PLACES` или `geo<id>` из `prayer_places` |
 | `prayer_muted` | `text[]` | `{}` — намазы без напоминаний |
 
@@ -219,6 +221,20 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `prayer_jamaat` | PK (`user_id`, `place`, `prayer`); `offset_minutes` `int` NULL, `at_time` `time` NULL | `prayer`: `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha`. Зухр и Джума — `at_time` (часы места; у точки без пояса — часы владельца, при смене пояса пересчитывается), остальные — отступ; не оба сразу. Оба `NULL` — джамаат убран. Начальные значения Душанбе — в коде (`PRAYER_DEFAULT_JAMAAT`), строка их заменяет |
 | `prayer_corrections` | PK (`user_id`, `place`, `prayer`); `minutes` `int` | Поправка начала намаза, −30…30 |
 | `prayer_pauses` | `id` PK, `from_day`, `to_day` `date` | Дни паузы, `from_day <= to_day`; прошедшие остаются для счёта |
+
+### prayer_marks
+
+Миграция `0012` (F-63, [ADR-048](DECISIONS.md#adr-048-отметки-намаза--только-сами-отметки-и-первый-день-счёта)). Прочитанные намазы; счёт и серия вычисляются из них.
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `user_id` | `bigint` NOT NULL | FK → users, `ON DELETE CASCADE` |
+| `day` | `date` NOT NULL | День намазов: дата его Фаджра в месте владельца |
+| `prayer` | `text` NOT NULL | `fajr`, `zuhr` (в пятницу — Джума), `asr`, `maghrib`, `isha` (CHECK `prayer_marks_prayer`) |
+| `status` | `text` NOT NULL | `on_time`, `qaza` (CHECK `prayer_marks_status`) |
+| `marked_at` | `timestamptz` NOT NULL | Когда отмечен |
+
+PK (`user_id`, `day`, `prayer`).
 
 ### scheduled_events
 
