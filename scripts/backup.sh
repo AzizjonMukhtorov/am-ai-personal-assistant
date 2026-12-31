@@ -15,8 +15,10 @@
 #
 # The dump goes from the database container straight into gpg: it is never on disk
 # unencrypted. Old copies are removed only after the new one has been read back.
-# At the end the bot sends the encrypted file to its owner in Telegram (F-59); it is
-# switched off by BACKUP_TO_TELEGRAM=false in the .env of the bot.
+# Once a month, with the first copy of the month, the bot sends the encrypted file to its
+# owner in Telegram (F-59, ADR-047); it is switched off by BACKUP_TO_TELEGRAM=false in the
+# .env of the bot. The month of the last sent copy is in ~/.backup-sent: without this file
+# the next copy is sent.
 set -euo pipefail
 shopt -s nullglob
 umask 077
@@ -33,6 +35,7 @@ backup_dir=${BACKUP_DIR:-$HOME/backups}
 pass_file=${BACKUP_PASS_FILE:-$HOME/.backup-pass}
 keep_days=${BACKUP_KEEP_DAYS:-14}
 send_seconds=${BACKUP_SEND_SECONDS:-180}
+sent_file=$HOME/.backup-sent
 script=$(readlink -f -- "${BASH_SOURCE[0]}")
 repository=$(dirname -- "$(dirname -- "$script")")
 [[ -f $repository/docker-compose.yml ]] || repository=$HOME/assistant
@@ -141,6 +144,11 @@ say "ok $out"
 # happens here, so the exit status stays 0: an update goes on, and an older bot without
 # the module, or a stopped one, only leaves a line in the log.
 exec 9<&- # a slow sending does not hold up the next backup
+month=${today%-*}
+if [[ $(cat -- "$sent_file" 2>/dev/null || true) == "$month" ]]; then
+    say "not sent to Telegram: a copy was already sent in $month"
+    exit 0
+fi
 started=$SECONDS
 exec 8< <(
     exec 2>&1 <"$out"
@@ -164,6 +172,11 @@ wait "$sender" || status=$?
 trap - INT
 if ((status == 0)); then
     say "$note"
+    # A copy that failed or was switched off does not count: the next one is sent.
+    if [[ $note == "sent to Telegram"* ]]; then
+        { printf '%s\n' "$month" >"$sent_file"; } 2>/dev/null ||
+            say "WARNING: cannot write $sent_file: the next copy will be sent too" >&2
+    fi
 else
     # 124 and 137 come from `timeout`, but 137 also from a process killed in the container.
     if ((status == 124 || status == 137)); then
