@@ -1,15 +1,16 @@
 """The bounds of the prayers of a day at a place.
 
-Reminders and counting ask only `prayer_day`, wherever the times come from (ADR-042). So far
-every place is in the official table; calculation for other places comes with F-61.
+Reminders and counting ask only `prayer_day`, wherever the times come from (ADR-042): the
+official table for Tajikistan, calculation from the sun for every other place.
 """
 
 import calendar
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from app.services.prayer.places import Place
+from app.services.prayer.sun import sun_day
 from app.services.uow import UnitOfWork
 
 
@@ -38,7 +39,14 @@ def _year_before(day: date) -> date:
 
 
 async def prayer_day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | None:
-    """None if the table has neither the day nor the same day of last year."""
+    """None if there are no times for the day.
+
+    For a place of the table: it has neither the day nor the same day of last year. For a
+    calculated place: the sun does not rise or set there on that day.
+    """
+    if place.table_shift_minutes is None:
+        calculated = sun_day(place, on)
+        return None if calculated is None else PrayerDay(on=on, **asdict(calculated))
     row = await uow.prayer_table.get(on)
     preliminary = row is None
     if row is None:
