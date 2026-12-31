@@ -216,7 +216,7 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | Таблица | Колонки | Примечание |
 | --- | --- | --- |
 | `prayer_places` | `id` PK, `latitude`, `longitude` (`double precision`), `timezone` `text` NULL, `created_at` | Точки из геолокации. Координаты есть только здесь. `timezone` — выбранный владельцем, `NULL` — берётся его пояс |
-| `prayer_jamaat` | PK (`user_id`, `place`, `prayer`); `offset_minutes` `int` NULL, `at_time` `time` NULL | `prayer`: `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha`. Зухр и Джума — `at_time` (часы места), остальные — отступ; не оба сразу. Оба `NULL` — джамаат убран. Начальные значения Душанбе — в коде (`PRAYER_DEFAULT_JAMAAT`), строка их заменяет |
+| `prayer_jamaat` | PK (`user_id`, `place`, `prayer`); `offset_minutes` `int` NULL, `at_time` `time` NULL | `prayer`: `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha`. Зухр и Джума — `at_time` (часы места; у точки без пояса — часы владельца, при смене пояса пересчитывается), остальные — отступ; не оба сразу. Оба `NULL` — джамаат убран. Начальные значения Душанбе — в коде (`PRAYER_DEFAULT_JAMAAT`), строка их заменяет |
 | `prayer_corrections` | PK (`user_id`, `place`, `prayer`); `minutes` `int` | Поправка начала намаза, −30…30 |
 | `prayer_pauses` | `id` PK, `from_day`, `to_day` `date` | Дни паузы, `from_day <= to_day`; прошедшие остаются для счёта |
 
