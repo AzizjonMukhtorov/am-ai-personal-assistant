@@ -170,6 +170,8 @@ PRAYER_DEFAULT_JAMAAT: dict[str, dict[str, int | time]] = {
 }
 PRAYER_CORRECTION_MAX_MINUTES = 30
 PRAYER_PAUSE_DAYS = (1, 3, 7)
+# A prayer of a day this many days back can still be marked or made up.
+PRAYER_MARK_DAYS = 7
 # A geolocation this close to a stored one is the same place and keeps its jamaat.
 PRAYER_SAME_PLACE_KM = 5.0
 

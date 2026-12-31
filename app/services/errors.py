@@ -33,6 +33,18 @@ class NoPrayerTimes(InvalidInput):
     """The day has no prayer times at the place, so a jamaat cannot be checked."""
 
 
+class PrayerNotStarted(InvalidInput):
+    """A prayer is marked before its time has begun."""
+
+
+class TooOldToMark(InvalidInput):
+    """The day is too far back for its prayers to be marked or unmarked."""
+
+
+class PrayersDisabled(InvalidInput):
+    """A prayer is marked while the prayers are switched off in the settings."""
+
+
 class ProjectArchived(InvalidInput):
     """A project with this name exists in the archive."""
 

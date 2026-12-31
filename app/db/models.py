@@ -80,6 +80,11 @@ class EventStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class MarkStatus(StrEnum):
+    ON_TIME = "on_time"
+    QAZA = "qaza"
+
+
 def pg_enum(enum: type[StrEnum], name: str) -> Enum:
     """Native PostgreSQL enum stored by value; the type is created by migrations."""
     return Enum(
@@ -132,6 +137,9 @@ class UserSettings(Base):
     prayer_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     # A key of `PLACES`, or «geo<id>» of `prayer_places`.
     prayer_place: Mapped[str] = mapped_column(Text, server_default="dushanbe")
+    # The day of the first Fajr after the switch on: counting starts with it. NULL for a
+    # switch on made before F-63.
+    prayer_counted_from: Mapped[date | None] = mapped_column(Date)
     # Prayers with no reminders.
     prayer_muted: Mapped[list[str]] = mapped_column(ARRAY(Text), server_default=text("'{}'"))
 
@@ -452,6 +460,25 @@ class PrayerPause(Base):
     user_id: Mapped[int] = mapped_column(BigInteger, user_fk())
     from_day: Mapped[date] = mapped_column(Date)
     to_day: Mapped[date] = mapped_column(Date)
+
+
+class PrayerMark(Base):
+    """One prayer read. A prayer of a day with no row is not marked."""
+
+    __tablename__ = "prayer_marks"
+    __table_args__ = (
+        CheckConstraint(
+            "prayer IN ('fajr', 'zuhr', 'asr', 'maghrib', 'isha')", name="prayer_marks_prayer"
+        ),
+        CheckConstraint("status IN ('on_time', 'qaza')", name="prayer_marks_status"),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk(), primary_key=True)
+    # The day of the prayers, from Fajr to Fajr: the date of its Fajr at the place.
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    prayer: Mapped[str] = mapped_column(Text, primary_key=True)
+    status: Mapped[str] = mapped_column(Text)
+    marked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ScheduledEvent(Base):

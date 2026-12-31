@@ -114,6 +114,39 @@ async def current_day(uow: UnitOfWork, on: date) -> PrayerDay | None:
     return await _day(uow, (await _current(uow)).place, on)
 
 
+async def _date_at(uow: UnitOfWork, place: Place, moment: datetime) -> date:
+    """The day of the prayers the moment is in: from its Fajr to the next one.
+
+    With no times for the date there is no Fajr to go by, so it is the date at the place.
+    """
+    today = moment.astimezone(ZoneInfo(place.timezone)).date()
+    day = await _day(uow, place, today)
+    if day is None:
+        return today
+    # Far in the north Fajr may be calculated before midnight.
+    following = await _day(uow, place, today + timedelta(days=1))
+    if following and moment >= following.fajr:
+        return following.on
+    return today if moment >= day.fajr else today - timedelta(days=1)
+
+
+async def current_date(uow: UnitOfWork) -> date:
+    """The day of the prayers that is going on at the owner's place."""
+    return await _date_at(uow, (await _current(uow)).place, uow.clock.now())
+
+
+async def counted_from(uow: UnitOfWork) -> date | None:
+    """The first day that is counted; None while the prayers are switched off."""
+    row = await uow.settings.row()
+    if not row.prayer_enabled or row.prayer_enabled_at is None:
+        return None
+    if row.prayer_counted_from is not None:
+        return row.prayer_counted_from
+    # Switched on before the day was stored.
+    place = (await _current(uow)).place
+    return await _date_at(uow, place, row.prayer_enabled_at) + timedelta(days=1)
+
+
 def _start(day: PrayerDay, key: str) -> datetime:
     moment: datetime = getattr(day, "zuhr" if key == "juma" else key)
     return moment
@@ -132,6 +165,15 @@ async def _bounds(uow: UnitOfWork, place: Place, day: PrayerDay, key: str) -> da
         "maghrib": day.isha,
     }
     return ends[key]
+
+
+async def prayer_bounds(uow: UnitOfWork, on: date, key: str) -> tuple[datetime, datetime] | None:
+    """When the prayer of the day begins and is over at the owner's place; None: no times."""
+    place = (await _current(uow)).place
+    day = await _day(uow, place, on)
+    if day is None:
+        return None
+    return _start(day, key), await _bounds(uow, place, day, key)
 
 
 async def _rules(uow: UnitOfWork, place: Place) -> dict[str, int | time | None]:
@@ -203,6 +245,7 @@ async def set_enabled(uow: UnitOfWork, enabled: bool) -> Result:
     row = await uow.settings.lock()
     if enabled and not row.prayer_enabled:
         row.prayer_enabled_at = uow.clock.now()
+        row.prayer_counted_from = await current_date(uow) + timedelta(days=1)
     row.prayer_enabled = enabled
     await uow.session.flush()
     return _saved()
