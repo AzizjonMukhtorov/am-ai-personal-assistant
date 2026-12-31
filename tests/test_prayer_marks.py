@@ -481,7 +481,7 @@ async def test_a_new_place_does_not_change_the_days_past(factory: Factory) -> No
 
     assert await streak(factory) == 2
     assert await period(factory, TODAY - days(20), TODAY - days(1)) == before
-    assert (await day_of(factory, TODAY - days(1))).marks["asr"] == ON_TIME
+    assert (await day_of(factory, TODAY - days(1))).marks["asr"] == QAZA
 
 
 async def test_the_first_counted_day_stays_when_the_place_changes(
