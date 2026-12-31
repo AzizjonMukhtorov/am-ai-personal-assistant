@@ -12,6 +12,10 @@ PostgreSQL. Все таблицы содержат `user_id` (кроме `users`
 ```mermaid
 erDiagram
     users ||--|| user_settings : has
+    users ||--o{ prayer_places : owns
+    users ||--o{ prayer_jamaat : sets
+    users ||--o{ prayer_corrections : sets
+    users ||--o{ prayer_pauses : sets
     users ||--o{ tasks : owns
     users ||--o{ projects : owns
     users ||--o{ recipients : owns
@@ -73,6 +77,10 @@ erDiagram
 | `notion_projects_db_id` | `text` | |
 | `notion_reports_page_id` | `text` | |
 | `notion_last_sync_at` | `timestamptz` | |
+| `prayer_enabled` | `boolean` | `false` |
+| `prayer_enabled_at` | `timestamptz` | когда включили в последний раз |
+| `prayer_place` | `text` | `dushanbe`; ключ из `PLACES` или `geo<id>` из `prayer_places` |
+| `prayer_muted` | `text[]` | `{}` — намазы без напоминаний |
 
 `notion_enabled` и ID баз ставит `connect_notion` (F-49): ID — это базы, а не её источника данных ([ADR-028](DECISIONS.md#adr-028-подключение-notion-по-кнопке-без-вторых-баз)).
 
@@ -200,6 +208,17 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `loaded_at` | `timestamptz` NOT NULL default `now()` | Когда взято с сайта |
 
 Месяц записывается целиком или не записывается.
+
+### prayer_places, prayer_jamaat, prayer_corrections, prayer_pauses
+
+Миграция `0011` (F-62, [ADR-046](DECISIONS.md#adr-046-настройки-намаза--кнопки-под-settings-пояс-точки-и-пауза-днями)). У всех `user_id` FK → users, `ON DELETE CASCADE`.
+
+| Таблица | Колонки | Примечание |
+| --- | --- | --- |
+| `prayer_places` | `id` PK, `latitude`, `longitude` (`double precision`), `timezone` `text` NULL, `created_at` | Точки из геолокации. Координаты есть только здесь. `timezone` — выбранный владельцем, `NULL` — берётся его пояс |
+| `prayer_jamaat` | PK (`user_id`, `place`, `prayer`); `offset_minutes` `int` NULL, `at_time` `time` NULL | `prayer`: `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha`. Зухр и Джума — `at_time` (часы места), остальные — отступ; не оба сразу. Оба `NULL` — джамаат убран. Начальные значения Душанбе — в коде (`PRAYER_DEFAULT_JAMAAT`), строка их заменяет |
+| `prayer_corrections` | PK (`user_id`, `place`, `prayer`); `minutes` `int` | Поправка начала намаза, −30…30 |
+| `prayer_pauses` | `id` PK, `from_day`, `to_day` `date` | Дни паузы, `from_day <= to_day`; прошедшие остаются для счёта |
 
 ### scheduled_events
 

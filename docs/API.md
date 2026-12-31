@@ -291,6 +291,8 @@ class Ambiguous(BaseModel):
 | Функция | Кто вызывает | Назначение |
 | --- | --- | --- |
 | `prayer_day(uow, place, on) -> PrayerDay \| None` | Напоминания, счёт, `/namaz` (F-62 – F-66) | F-60, `app/services/prayer/times.py`. Границы намазов на дату и место моментами в UTC. `PLACES` в `places.py` — 12 городов спецификации; своё место — `Place(key, name, timezone, latitude=…, longitude=…)`. Города Таджикистана — из таблицы: без месяца тот же день прошлого года с `preliminary = True` (29 февраля — 28-е), нет и его — `None`. Остальные места — расчёт по солнцу без базы и сети (F-61, `sun.py`, [ADR-045](DECISIONS.md#adr-045-расчёт-намазов-по-солнцу--свой-без-зависимостей)); за полярным кругом, когда солнце не восходит, не заходит или поднимается так низко, что Аср не определить, — `None`. Иша действует до Фаджра следующего дня |
+| `prayer_view`, `set_enabled`, `set_city`, `set_location`, `set_place_zone`, `set_jamaat`, `shift_jamaat`, `jamaat_at_start`, `clear_jamaat`, `set_correction`, `shift_correction`, `set_prayer_reminder`, `pause_prayers`, `resume_prayers` | Кнопки `nmz:` и геолокация; `set_jamaat` — фраза (F-67) | F-62, `app/services/prayer/preferences.py`, [ADR-046](DECISIONS.md#adr-046-настройки-намаза--кнопки-под-settings-пояс-точки-и-пауза-днями). Меняют настройки текущего места, коммитит точка входа. `prayer_view(uow) -> PrayerView` — место, пояса, намазы сегодня с поправками, джамаат (Джума — ближайшей пятницы), поправки, отключённые напоминания, пауза. Время вне намаза → `JamaatOutOfBounds`, нет времён на день → `NoPrayerTimes`. `set_location -> id` точки, пояс владельца не трогает; `set_place_zone` ставит пояс точке и владельцу (после коммита нужен `reschedule`) |
+| `current_day(uow, on)`, `jamaat_times(uow, on)`, `paused_days(uow, first, last)` | Напоминания и счёт (F-63 – F-66) | F-62. Намазы дня в месте владельца с поправками; джамаат по `JAMAAT_KEYS` моментами в UTC (`None` — не задан); дни паузы |
 | `PrayerTableLoader(session_factory).run()` | `start_prayer_table` в `app/main.py` | F-60, `app/services/prayer/loader.py`. При запуске и раз в сутки берёт месяцы с shuroiulamo.tj (`app/prayer/shuroiulamo.py`); `load() -> int` — сколько месяцев записано; неудавшиеся месяцы повторяет в тот же день, до шести раз (`PRAYER_RETRY_PAUSES_S`), поэтому при сбое длится до 16 часов |
 | `get_or_create_user(telegram_id)` | Бот (каждый апдейт владельца) | Найти пользователя или создать с настройками по умолчанию |
 | `list_categories(user_id)` | Контекст ИИ | Системные категории и категории пользователя по порядку |
@@ -346,7 +348,9 @@ class Ambiguous(BaseModel):
 | `/overdue` | Просроченные |
 | `/tasks` | Все открытые, без срока — в конце |
 | `/projects` | Активные проекты: категория и псевдонимы, не больше 20 |
-| `/settings` | Настройки с кнопками (F-47) |
+| `/settings` | Настройки с кнопками (F-47), в них «🕌 Намаз» (F-62) |
+
+Геолокация (не пересланная и не venue) задаёт место намаза (F-62): обработчик `on_location` в `app/bot/handlers/prayer.py`, в ответ — список поясов. Остальные геолокации получают ответ «не понимаю».
 
 Списки строит `open_list(uow, ListName) -> TaskList` (`app/services/lists.py`) поверх `find_tasks`: не больше `TASK_LIST_LIMIT`, кнопки как у поиска, показанное пишется в историю диалога. Роутер `commands` стоит перед `messages`, `fallback` — последним: неизвестная команда, фото, стикер, файл и т. п. получают ответ, служебные сообщения Telegram — нет. Пересланный текст с «/» остаётся данными.
 
@@ -369,6 +373,11 @@ class Ambiguous(BaseModel):
 | `set:home` / `set:tz` / `set:times:<сообщение>` | `/settings`: главный список / выбор пояса / выбор времени; `<сообщение>` — `morning`, `evening`, `weekly`, `monthly` |
 | `set:on:<сообщение>:<0\|1>` / `set:at:<сообщение>:<ЧЧММ>` / `set:zone:<IANA>` | Выключить или включить / поставить время / поставить пояс |
 | `set:notion` | Подключить или проверить Notion (F-49) |
+| `nmz:home\|places\|jamaat\|fix\|rem\|pause` | Экраны настроек намаза (F-62) |
+| `nmz:on:<0\|1>` / `nmz:city:<место>` / `nmz:tz:<IANA>` | Выключить или включить / выбрать город / сменить свой пояс на пояс места |
+| `nmz:gz:<точка>[:<IANA>]` | Список поясов точки из геолокации / выбрать |
+| `nmz:j:<место>:<намаз>[:<±минуты>\|start\|off]` | Джамаат намаза: экран / сдвинуть / в начале намаза / убрать |
+| `nmz:c:<место>:<намаз>:<±минуты>` / `nmz:rem:<намаз>:<0\|1>` / `nmz:pause:<0\|1\|3\|7>` | Поправка / напоминание / пауза на дни, `0` — снять |
 | `set:rebase` / `set:rebase:<pending_id>` | Спросить, создать ли заново удалённые базы Notion / создать; `pending_id` — 32 hex-цифры. Отказ — `reject:<pending_id>` |
 
 **Кнопки карточки (F-38c).** Обработчик — `app/bot/handlers/card.py`. После действия карточка перерисовывается, «Отменить» отменяет последнее изменение.
