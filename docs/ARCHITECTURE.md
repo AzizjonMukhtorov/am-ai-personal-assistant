@@ -188,7 +188,7 @@ APScheduler с `SQLAlchemyJobStore` в той же базе. Задания:
 │   │   ├── messages/        # черновики, получатели
 │   │   ├── settings/
 │   │   ├── reports/
-│   │   ├── prayer/          # таблица намазов: загрузка, места, границы дня
+│   │   ├── prayer/          # намаз: таблица и расчёт по солнцу, места, границы дня
 │   │   └── undo/
 │   ├── ai/
 │   │   ├── client.py        # Groq + fallback Gemini
