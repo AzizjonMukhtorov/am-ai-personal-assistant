@@ -1,4 +1,4 @@
-"""The clean chat (F-38e, ADR-051): a new message takes the place of the previous ones.
+"""The clean chat (F-38e, ADR-052): a new message takes the place of the previous ones.
 
 `install` puts one object on both sides of the bot. It sees every message the bot sends, from
 the handlers and the jobs alike, and every update of the owner. Handling one update is a turn:

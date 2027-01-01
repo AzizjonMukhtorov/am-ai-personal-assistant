@@ -376,8 +376,8 @@ def render_prayer_reminder(reminder: PrayerReminder, timezone: str) -> str:
             jamaat = f"{reminder.jamaat.astimezone(zone):%H:%M}"
             lines.append(texts.PRAYER_REMINDER_JAMAAT.format(time=jamaat))
     if reminder.second and (reminder.streak or not reminder.first):
-        juma = reminder.key == "juma"
-        line = texts.PRAYER_NOT_MARKED_JUMA if juma else texts.PRAYER_NOT_MARKED
+        feminine = reminder.key in texts.FEMININE_PRAYERS
+        line = texts.PRAYER_NOT_MARKED_FEMININE if feminine else texts.PRAYER_NOT_MARKED
         line = line.format(name=name)
         if reminder.streak:
             rest = line[0].lower() + line[1:]

@@ -160,7 +160,7 @@ async def test_the_second_reminder_comes_by_the_table(
 
     assert message is not None and message.chat_id == OWNER_ID
     assert NAMES[prayer] in message.text
-    assert f"Не отмечен {NAMES[prayer]}" in message.text  # noqa: RUF001
+    assert f"Не отмечен{'а' * (prayer == 'isha')} {NAMES[prayer]}" in message.text  # noqa: RUF001
     assert "Начало" not in message.text and "Серия" not in message.text
     assert "редварительн" not in message.text
     assert callback_data(message) == [data(prayer)]
