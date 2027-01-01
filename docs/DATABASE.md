@@ -80,7 +80,7 @@ erDiagram
 | `notion_last_sync_at` | `timestamptz` | |
 | `prayer_enabled` | `boolean` | `false` |
 | `prayer_enabled_at` | `timestamptz` | когда включили в последний раз |
-| `prayer_counted_from` | `date` NULL | первый день счёта: день после идущего в момент включения (F-63) |
+| `prayer_counted_from` | `date` NULL | первый день счёта: день после идущего в момент включения (F-63); пуст у включивших раньше до первого изменения настроек намаза или отметки |
 | `prayer_place` | `text` | `dushanbe`; ключ из `PLACES` или `geo<id>` из `prayer_places` |
 | `prayer_muted` | `text[]` | `{}` — намазы без напоминаний |
 
