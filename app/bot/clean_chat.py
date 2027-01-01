@@ -242,7 +242,10 @@ class CleanChat(BaseRequestMiddleware):
         with _quietly("message not released"):
             user_id = await self._user_id() if turn is None else turn.user_id
             if user_id is not None:
-                await self._release(user_id, message_id, turn)
+                # Alone: a newer message about the same may still wait for a press.
+                async with self._uow(user_id) as uow:
+                    await uow.chat.release(message_id)
+                    await uow.commit()
 
     # --- what the owner does ---
 
