@@ -12,8 +12,12 @@ Stages: `finished` (start the tester) -> `testing` (wait for the report) ->
 builder with the next feature) -> the chain is closed. A clean report leads
 straight to `reviewed`. With a server set (`deploy USER@HOST`) a reviewed chain is deployed
 before the builder: `reviewed` -> `deploying` -> `deployed`. A failed deploy leaves the chain
-in `deploying`: the loop waits for the owner. The builder's commit opens the next chain; if he stops
-with a question instead, no chain is open and the loop waits for the owner.
+in `deploying`: the loop waits for the owner.
+
+The builder and the tester work in new sessions, never as subagents: PreToolUse refuses those.
+A started builder leaves a `building` chain of the session that started him, so that his commit
+returns the chain to it (`finished`) and not to his own session. If he stops with a question
+instead, the chain stays in `building` and the loop waits for the owner.
 
 `plan_review.py skip F-NN` closes a chain by hand; `pause` and `resume` stop
 and continue the loop, reviews already open are finished anyway. `deploy off` stops the
@@ -48,6 +52,12 @@ SERVER = re.compile(r"\w[\w.-]*(@[A-Za-z0-9][A-Za-z0-9.-]*)?", re.ASCII)
 MODEL = (
     " Перед запуском сам определи сложность задачи по AGENTS.md («Выбор модели»), передай "
     "подходящую модель параметром model и назови владельцу уровень, модель и причину одной фразой."
+)
+
+# The owner wants a clean session for every feature and every review.
+NEW_SESSION = (
+    "Субагентом не заменяй. Если start_session отказал из-за model — повтори без model; если по "
+    "другой причине или недоступен — назови её владельцу и жди его решения."
 )
 
 Chain = dict[str, Any]
@@ -100,9 +110,8 @@ def tester_request(chain: Chain, main_checkout: Path) -> str:
         f"«user_asked», context «fresh», use_worktree true, title «Ревью {features}». В prompt: "
         f"прочитать {main_checkout}/.claude/agents/tester.md и действовать по нему; функции "
         f"{features}; в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
-        f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен "
-        "или отказал — запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, "
-        "сразу передай его исправителю (AGENTS.md, «Исправление находок»)." + MODEL
+        f"{main_checkout}/.venv/bin/python; закончить отчётом. {NEW_SESSION} Когда придёт отчёт "
+        "с находками, сразу передай его исправителю (AGENTS.md, «Исправление находок»)." + MODEL
     )
 
 
@@ -129,15 +138,34 @@ def deployer_request(features: str) -> str:
     )
 
 
-def builder_request(feature: str) -> str:
+def builder_request(feature: str, main_checkout: Path) -> str:
     return (
         f"Ревью закончено, следующая функция плана — {feature}. По правилу владельца из "
         "AGENTS.md («Цикл по плану») передай владельцу итог ревью и сразу, без вопроса, запусти "
-        f"исполнителя: субагент builder, description «Выполнить {feature}», в prompt — номер "
-        "функции и ответы владельца, которые её касаются. Если тип builder недоступен — обычный "
-        "субагент, который прочитает .claude/agents/builder.md и будет действовать по нему. "
-        "Если владелец просил остановиться: `python3 .claude/hooks/plan_review.py pause`." + MODEL
+        "исполнителя (builder) в новой сессии: mcp__ccd_session__start_session, initiation "
+        "«user_asked», context «fresh», use_worktree false, wake_when_done true, title "
+        f"«Выполнить {feature}». В prompt: прочитать {main_checkout}/.claude/agents/builder.md и "
+        f"действовать по нему; работать в {main_checkout} на ветке main; функция {feature}; ответы "
+        f"владельца, которые её касаются. {NEW_SESSION} Если владелец просил остановиться: "
+        "`python3 .claude/hooks/plan_review.py pause`." + MODEL
     )
+
+
+def refuse_subagent(data: dict[str, Any]) -> dict[str, Any]:
+    kind = (data.get("tool_input") or {}).get("subagent_type")
+    if kind not in ("builder", "tester"):
+        return {}
+    return {
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"По правилу владельца {kind} работает только в новой сессии: запусти его через "
+                f"mcp__ccd_session__start_session, в prompt — прочитать .claude/agents/{kind}.md "
+                "и действовать по нему (AGENTS.md, «Новая сессия на каждую функцию»)."
+            ),
+        }
+    }
 
 
 def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> dict[str, Any]:
@@ -146,18 +174,27 @@ def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
         if not new:
             return {}
         by_subagent = bool(data.get("agent_id"))
+        building = next(
+            (c for c in chains.items if c["stage"] == "building" and set(new) & set(c["features"])),
+            None,
+        )
+        # The chain belongs to the session that started the builder.
+        owner = building["session"] if building else data.get("session_id")
+        elsewhere = by_subagent or owner != data.get("session_id")
+        if building:
+            chains.items.remove(building)
         chain = {
             "features": new,
             "sha": git(root, "rev-parse", "HEAD").strip(),
-            "session": data.get("session_id"),
+            "session": owner,
             "stage": "finished",
             # The stage whose request the working session has already seen.
-            "asked": None if by_subagent else "finished",
+            "asked": None if elsewhere else "finished",
         }
         chains.items.append(chain)
         chains.save()
-        if by_subagent:
-            return {}  # the main session starts the tester when the builder ends
+        if elsewhere:
+            return {}  # the working session starts the tester when the builder ends
         return {
             "hookSpecificOutput": {
                 "hookEventName": "PostToolUse",
@@ -181,9 +218,21 @@ def on_tool(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
         chains.items = [
             chain
             for chain in chains.items
-            if chain["stage"] not in ("reviewed", "deployed")
+            if chain["stage"] not in ("reviewed", "deployed", "building")
             or chain["session"] != data.get("session_id")
         ]
+        if data.get("tool_name") != "Agent":  # a new session, not a subagent
+            named = FEATURE.findall(str(call.get("title", ""))) or FEATURE.findall(prompt)
+            feature = named[0] if named else next_feature(root)
+            if feature:
+                chains.items.append(
+                    {
+                        "features": [feature],
+                        "session": data.get("session_id"),
+                        "stage": "building",
+                        "asked": None,
+                    }
+                )
         chains.save()
         return {}
     if not (is_fixer or is_tester):
@@ -291,7 +340,7 @@ def on_stop(data: dict[str, Any], root: str, common: Path, chains: Chains) -> di
             chains.items = [chain for chain in chains.items if chain not in own]
             chains.save()
         elif not (common / PAUSED).exists():
-            requests.append(builder_request(feature))
+            requests.append(builder_request(feature, common.parent))
     if not requests:
         return {}
     for chain in asking:
@@ -329,7 +378,9 @@ def main() -> None:
         data = json.load(sys.stdin)
         event = data.get("hook_event_name")
         output: dict[str, Any] = {}
-        if event == "PostToolUse":
+        if event == "PreToolUse":
+            output = refuse_subagent(data)
+        elif event == "PostToolUse":
             output = on_tool(data, root, common, chains)
         elif event in ("Stop", "SubagentStop"):
             if not SUMMARY.match(str(data.get("last_assistant_message") or "")):
