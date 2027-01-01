@@ -330,6 +330,23 @@ PRAYER_UNMARKED = "Отметка снята."
 PRAYER_NOT_STARTED = "Время ещё не наступило"
 PRAYER_TOO_OLD = "Отметить или снять отметку можно только за последние {days} дней."
 PRAYER_DISABLED = "Намаз выключен в настройках."
+# The answer to `/namaz`.
+PRAYER_DAY_TITLE = "🕌 <b>Намаз · {place}</b>\n{day}"
+PRAYER_DAY_ICONS = {"on_time": "✅", "qaza": "☑️", None: "▫️"}
+PRAYER_DAY_LINE = "{icon} {name}: {start}"
+PRAYER_DAY_JAMAAT = ", джамаат {time}"
+PRAYER_DAY_QAZA = " (каза)"
+PRAYER_DAY_COUNT = "Отмечено: {count} из 5"
+PRAYER_DAY_STREAK = "Серия: {days}"
+PRAYER_DAY_PAUSED = "Пауза: этот день не входит в счёт и не прерывает серию."
+PRAYER_DAY_BEFORE_COUNT = "Этот день в серию не входит: счёт идёт со следующего Фаджра."
+PRAYER_DAY_NO_TIMES = "На этот день для этого места нет времени намазов."
+PRAYER_OFF_OFFER = (
+    "🕌 Намаз выключен. Включите, и я буду показывать время, напоминать и вести счёт."
+)
+BUTTON_PRAYER_DAY_READ = "Прочитал: {name}"
+BUTTON_PRAYER_DAY_UNDO = "Отменить: {name}"
+BUTTON_PRAYER_DAY_ON_TIME = "{name}: вовремя"
 SETTINGS_LANGUAGE = "Язык хранения задач: русский"
 SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
 SETTINGS_NOTION_ON = "Notion: подключён"

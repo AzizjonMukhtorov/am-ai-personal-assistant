@@ -1,4 +1,4 @@
-"""The prayers: the `nmz:` buttons under `/settings`, a shared location, a reminder's buttons.
+"""The prayers: `/namaz`, the `nmz:` buttons under `/settings`, a location, a reminder's buttons.
 
 The buttons keep their state in the callback data:
 `nmz:home|places|jamaat|fix|rem|pause`, `nmz:on:<0|1>`, `nmz:city:<key>`, `nmz:tz:<zone>`,
@@ -9,7 +9,8 @@ A button that changes the jamaat or a correction names its place: an old message
 change the place chosen since. `nmz:tz` is likewise taken only while its zone is the zone of
 the place. A location is never logged, so of an error only its type is.
 
-The buttons of a reminder are `pray:` ones, see `on_mark_button`.
+The buttons of a reminder are `pray:` ones, see `on_mark_button`; the ones of `/namaz` are
+`namaz:`, see `on_day_button`.
 """
 
 import logging
@@ -19,6 +20,8 @@ from datetime import date
 from functools import partial
 
 from aiogram import F, Router
+from aiogram.enums import ParseMode
+from aiogram.filters import Command
 from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -39,6 +42,8 @@ from app.bot.keyboards import (
     prayer_places_keyboard,
     prayer_reminder_keyboard,
     prayer_reminders_keyboard,
+    prayers_off_keyboard,
+    prayers_today_keyboard,
 )
 from app.bot.render import (
     render_corrections,
@@ -47,10 +52,11 @@ from app.bot.render import (
     render_prayer,
     render_prayer_pause,
     render_prayer_reminders,
+    render_prayers_today,
 )
 from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PRAYER_MARK_DAYS, PRAYER_PAUSE_DAYS
-from app.db.models import User
+from app.db.models import MarkStatus, User
 from app.services.errors import (
     JamaatOutOfBounds,
     MaghribBeforeSunset,
@@ -60,7 +66,7 @@ from app.services.errors import (
     ServiceError,
     TooOldToMark,
 )
-from app.services.prayer.marks import day_summary, mark_prayer, unmark_prayer
+from app.services.prayer.marks import correct_mark, day_summary, mark_prayer, unmark_prayer
 from app.services.prayer.places import GEO_PREFIX, PLACES
 from app.services.prayer.preferences import (
     JAMAAT_KEYS,
@@ -80,6 +86,7 @@ from app.services.prayer.preferences import (
     shift_correction,
     shift_jamaat,
 )
+from app.services.prayer.today import prayers_today
 from app.services.settings.service import UpdateSettingsData, update_settings
 from app.services.uow import UnitOfWork
 
@@ -105,11 +112,31 @@ class Press:
 def create_router() -> Router:
     """A fresh router per call: aiogram lets a router join only one parent."""
     router = Router(name="prayer")
+    router.message.register(on_namaz, ~F.forward_origin, Command("namaz", ignore_case=True))
     # A venue is a place on the map, not where the owner is; a forwarded point is data.
     router.message.register(on_location, F.location, ~F.venue, ~F.forward_origin)
     router.callback_query.register(on_prayer_button, F.data.startswith("nmz:"))
     router.callback_query.register(on_mark_button, F.data.startswith("pray:"))
+    router.callback_query.register(on_day_button, F.data.startswith("namaz:"))
     return router
+
+
+async def on_namaz(
+    message: Message, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            today = await prayers_today(uow)
+    except PrayersDisabled:
+        await message.answer(
+            texts.PRAYER_OFF_OFFER, reply_markup=prayers_off_keyboard(), parse_mode=None
+        )
+        return
+    await message.answer(
+        render_prayers_today(today),
+        reply_markup=prayers_today_keyboard(today),
+        parse_mode=ParseMode.HTML,
+    )
 
 
 async def on_location(
@@ -219,6 +246,43 @@ async def on_mark_button(
         keyboard = prayer_marked_keyboard(day, prayer, name, summary.count)
     await answer_button(callback, said)
     await redraw(callback, keyboard)
+
+
+async def on_day_button(
+    callback: CallbackQuery, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """`namaz:m|u|t:<day>:<prayer>`: mark, take the mark back, correct qaza to on time.
+
+    The message goes on showing the day it was made for.
+    """
+    match (callback.data or "").split(":"):
+        case ["namaz", "m" | "u" | "t" as action, text, prayer] if prayer in PRAYERS:
+            day = _day(text)
+        case _:
+            day = None
+    if day is None:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            if action == "m":
+                result = await mark_prayer(uow, prayer, day)
+            elif action == "u":
+                result = await unmark_prayer(uow, prayer, day)
+            else:
+                result = await correct_mark(uow, prayer, MarkStatus.ON_TIME, day)
+            today = await prayers_today(uow, day)
+            await uow.commit()
+    except ServiceError as exc:
+        await _refuse(callback, exc)
+        return
+    if result.status is None:
+        said = texts.PRAYER_UNMARKED
+    else:
+        name = texts.PRAYER_NAMES["juma" if result.day.juma and prayer == "zuhr" else prayer]
+        said = texts.BUTTON_PRAYER_MARKED.format(name=name, count=result.day.count)
+    await answer_button(callback, said)
+    await redraw(callback, prayers_today_keyboard(today), render_prayers_today(today))
 
 
 def _day(text: str) -> date | None:

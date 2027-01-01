@@ -15,9 +15,10 @@ from aiogram.types import (
 
 from app.bot import texts
 from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT, recipient_label
-from app.db.models import Category, Project, TaskPriority, TaskStatus
+from app.db.models import Category, MarkStatus, Project, TaskPriority, TaskStatus
 from app.services.prayer.places import PLACES
 from app.services.prayer.preferences import JAMAAT_KEYS, PrayerView
+from app.services.prayer.today import PrayerToday
 from app.services.results import (
     Draft,
     MessageSchedule,
@@ -578,6 +579,28 @@ def prayer_marked_keyboard(day: date, prayer: str, name: str, count: int) -> Inl
     marked = _button(texts.BUTTON_PRAYER_MARKED.format(name=name, count=count), f"pray:s:{of}")
     undo = _button(texts.BUTTON_UNDO, f"pray:u:{of}")
     return InlineKeyboardMarkup(inline_keyboard=[[marked, undo]])
+
+
+def prayers_today_keyboard(today: PrayerToday) -> InlineKeyboardMarkup | None:
+    """A row for every prayer that has begun; `namaz:` buttons name the day they are of."""
+    rows = []
+    for line in today.lines:
+        name = texts.PRAYER_NAMES[line.key]
+        of = f"{today.summary.on.isoformat()}:{line.prayer}"
+        if line.status is not None:
+            row = [_button(texts.BUTTON_PRAYER_DAY_UNDO.format(name=name), f"namaz:u:{of}")]
+            if line.status == MarkStatus.QAZA:
+                label = texts.BUTTON_PRAYER_DAY_ON_TIME.format(name=name)
+                row.append(_button(label, f"namaz:t:{of}"))
+            rows.append(row)
+        elif line.begun:
+            rows.append([_button(texts.BUTTON_PRAYER_DAY_READ.format(name=name), f"namaz:m:{of}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def prayers_off_keyboard() -> InlineKeyboardMarkup:
+    """«Включить» opens the settings of the prayers, switched on."""
+    return InlineKeyboardMarkup(inline_keyboard=[[_button(texts.BUTTON_PRAYER_ON, "nmz:on:1")]])
 
 
 def _button(text: str, data: str) -> InlineKeyboardButton:

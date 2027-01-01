@@ -8,11 +8,12 @@ from zoneinfo import ZoneInfo
 
 from app.bot import texts
 from app.config import TITLE_SHOWN_MAX
-from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
+from app.db.models import MarkStatus, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.prayer.preferences import PrayerView
 from app.services.prayer.reminders import PrayerReminder
+from app.services.prayer.today import PrayerToday
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
     MISSING_PAGE,
@@ -385,6 +386,43 @@ def render_prayer_reminder(reminder: PrayerReminder, timezone: str) -> str:
         lines.append(line)
     if reminder.preliminary:
         lines.append(texts.PRAYER_PRELIMINARY)
+    return "\n".join(lines)
+
+
+def render_prayers_today(today: PrayerToday) -> str:
+    """The answer to `/namaz` (HTML), the times on the clocks of the owner."""
+    zone = ZoneInfo(today.user_timezone)
+    on = today.summary.on
+    day = f"{WEEKDAYS[on.weekday()]}, {on.day} {MONTHS[on.month - 1]}"
+    lines = [texts.PRAYER_DAY_TITLE.format(place=escape(today.place_name), day=day), ""]
+    for prayer in today.lines:
+        start = "—" if prayer.start is None else f"{prayer.start.astimezone(zone):%H:%M}"
+        line = texts.PRAYER_DAY_LINE.format(
+            icon=texts.PRAYER_DAY_ICONS[prayer.status],
+            name=texts.PRAYER_NAMES[prayer.key],
+            start=start,
+        )
+        if prayer.jamaat is not None:
+            line += texts.PRAYER_DAY_JAMAAT.format(time=f"{prayer.jamaat.astimezone(zone):%H:%M}")
+        if prayer.status == MarkStatus.QAZA:
+            line += texts.PRAYER_DAY_QAZA
+        lines.append(line)
+    lines += [
+        "",
+        texts.PRAYER_DAY_COUNT.format(count=today.summary.count),
+        texts.PRAYER_DAY_STREAK.format(days=days_in_words(today.streak)),
+    ]
+    if today.summary.paused:
+        lines.append(texts.PRAYER_DAY_PAUSED)
+    elif today.before_count:
+        lines.append(texts.PRAYER_DAY_BEFORE_COUNT)
+    if not today.has_times:
+        lines.append(texts.PRAYER_DAY_NO_TIMES)
+    else:
+        if today.preliminary:
+            lines.append(texts.PRAYER_PRELIMINARY)
+        if today.place_timezone != today.user_timezone:
+            lines.append(texts.PRAYER_ZONE_SHOWN.format(zone=escape(today.user_timezone)))
     return "\n".join(lines)
 
 

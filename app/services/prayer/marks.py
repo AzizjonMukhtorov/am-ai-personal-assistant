@@ -143,6 +143,16 @@ async def mark_prayer(
     return MarkResult(prayer, summary.marks[prayer], changed, summary)
 
 
+async def correct_mark(
+    uow: UnitOfWork, prayer: str, status: str, on: date | None = None
+) -> MarkResult:
+    """Change the status of a mark that is there; nothing happens if there is none."""
+    _, day, today, mark = await _checked(uow, prayer, on)
+    if mark is None:
+        return MarkResult(prayer, None, False, await _summary(uow, day, today))
+    return await mark_prayer(uow, prayer, day, status)
+
+
 async def unmark_prayer(uow: UnitOfWork, prayer: str, on: date | None = None) -> MarkResult:
     """Take a mark back; nothing happens if there is none."""
     prayer, on, today, mark = await _checked(uow, prayer, on)
