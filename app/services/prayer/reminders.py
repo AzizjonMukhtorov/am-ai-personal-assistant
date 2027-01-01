@@ -5,7 +5,7 @@ zone, jamaat, correction, pause or month of the table takes effect at once, and 
 loses nothing. Only what was sent is stored, so that it does not come again (ADR-049).
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 
 from app.config import PRAYER_PRELIMINARY_MARGIN_MINUTES, PRAYER_REMINDER_LEAD_MINUTES
@@ -30,7 +30,7 @@ class PrayerReminder:
     prayer: str  # of `PRAYERS`
     key: str  # of `JAMAAT_KEYS`: Juma for the Zuhr of a Friday
     start: datetime
-    jamaat: datetime | None
+    jamaat: datetime | None  # None also if it is not before the end of the prayer
     preliminary: bool
 
 
@@ -82,8 +82,12 @@ async def due_prayer_reminders(uow: UnitOfWork) -> list[PrayerReminder]:
                 continue
             start, end = bounds
             reminder = PrayerReminder(day, prayer, key, start, jamaat[key], times.preliminary)
-            if _moment(reminder, end) <= now < end:
-                due.append(reminder)
+            if not _moment(reminder, end) <= now < end:
+                continue
+            # Waiting for such a jamaat would miss the prayer. The moment still counts from it.
+            if reminder.jamaat is not None and reminder.jamaat >= end:
+                reminder = replace(reminder, jamaat=None)
+            due.append(reminder)
     return due
 
 
