@@ -15,7 +15,8 @@ every attempt to send checks that the message is still switched on.
 
 import logging
 from asyncio import sleep
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from functools import partial
@@ -76,6 +77,7 @@ from app.services.messages.draft import (
 )
 from app.services.notion import reports as notion_reports
 from app.services.prayer.reminders import (
+    PrayerReminder,
     due_prayer_reminders,
     note_prayer_message,
     take_prayer_reminder,
@@ -840,6 +842,24 @@ async def _last_month_time(uow: UnitOfWork, day: int, at: time) -> datetime:
     return datetime.combine(previous, at, tzinfo=zone)
 
 
+@contextmanager
+def _stops_no_other(user: User, action: str) -> Iterator[None]:
+    """Log a failure of one user or one reminder, so that the others are still sent.
+
+    Put it around the unit of work: left without a commit, the reminder stays unsent and the
+    next run tries it again.
+    """
+    try:
+        yield
+    except Exception as exc:  # noqa: BLE001 - the text may quote a task or hold a place
+        logger.warning(
+            "%s not sent: %s",
+            action.replace("_", " "),
+            type(exc).__name__,
+            extra={"user_id": user.id, "action": action},
+        )
+
+
 async def send_due_reminders(
     bot: Bot, session_factory: async_sessionmaker[AsyncSession], *, clock: Clock | None = None
 ) -> None:
@@ -847,18 +867,15 @@ async def send_due_reminders(
     async with session_factory() as session:
         users = await list_users(session)
     for user in users:
-        async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
-            reminder_ids = await due_reminders(uow)
+        unit = partial(UnitOfWork, session_factory, user.id, origin="scheduler", clock=clock)
+        reminder_ids: list[int] = []
+        with _stops_no_other(user, "reminder"):
+            async with unit() as uow:
+                reminder_ids = await due_reminders(uow)
         for reminder_id in reminder_ids:
-            async with UnitOfWork(session_factory, user.id, origin="scheduler", clock=clock) as uow:
-                try:
+            with _stops_no_other(user, "reminder"):
+                async with unit() as uow:
                     await _send(bot, uow, user, reminder_id)
-                except UNSENT as exc:  # leaving without a commit keeps it unsent
-                    logger.warning(
-                        "reminder not sent: %s",
-                        type(exc).__name__,
-                        extra={"user_id": user.id, "action": "reminder"},
-                    )
 
 
 async def _send(bot: Bot, uow: UnitOfWork, user: User, reminder_id: int) -> None:
@@ -898,18 +915,14 @@ async def send_prayer_reminders(
         users = await list_users(session)
     for user in users:
         unit = partial(UnitOfWork, session_factory, user.id, origin="scheduler", clock=clock)
-        async with unit() as uow:
-            due = await due_prayer_reminders(uow)
-        for found in due:
+        due: list[PrayerReminder] = []
+        with _stops_no_other(user, "prayer_reminder"):
             async with unit() as uow:
-                try:
+                due = await due_prayer_reminders(uow)
+        for found in due:
+            with _stops_no_other(user, "prayer_reminder"):
+                async with unit() as uow:
                     await _send_prayer(bot, uow, user, found.day, found.prayer)
-                except UNSENT as exc:  # leaving without a commit keeps it unsent
-                    logger.warning(
-                        "prayer reminder not sent: %s",
-                        type(exc).__name__,
-                        extra={"user_id": user.id, "action": "prayer_reminder"},
-                    )
 
 
 async def _send_prayer(bot: Bot, uow: UnitOfWork, user: User, day: date, prayer: str) -> None:
