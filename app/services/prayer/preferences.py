@@ -79,7 +79,7 @@ def is_geo(place_key: str) -> bool:
 
 
 async def _current(uow: UnitOfWork, *, lock: bool = False) -> _Current:
-    row = await (uow.settings.lock() if lock else uow.settings.row())
+    row = await (lock_settings(uow) if lock else uow.settings.row())
     place = PLACES.get(row.prayer_place)
     zone_chosen = True
     if place is None:
@@ -126,20 +126,31 @@ async def current_day(uow: UnitOfWork, on: date) -> PrayerDay | None:
     return await _day(uow, (await _current(uow)).place, on)
 
 
+def _expected_fajr(day: PrayerDay) -> datetime:
+    """The Fajr after the day when the next one has no times."""
+    return day.fajr + timedelta(days=1)
+
+
 async def _date_at(uow: UnitOfWork, place: Place, moment: datetime) -> date:
     """The day of the prayers the moment is in: from its Fajr to the next one.
 
-    With no times for the date there is no Fajr to go by, so it is the date at the place.
+    With no times for the date the day before lasts as its Isha does. With none for that day
+    either there is no Fajr to go by, so it is the date at the place.
     """
     today = moment.astimezone(ZoneInfo(place.timezone)).date()
-    day = await _day(uow, place, today)
-    if day is None:
-        return today
     # Far in the north Fajr may be calculated before midnight.
     following = await _day(uow, place, today + timedelta(days=1))
     if following and moment >= following.fajr:
         return following.on
-    return today if moment >= day.fajr else today - timedelta(days=1)
+    day = await _day(uow, place, today)
+    if day:
+        fajr = day.fajr
+    else:
+        before = await _day(uow, place, today - timedelta(days=1))
+        if before is None:
+            return today
+        fajr = _expected_fajr(before)
+    return today if moment >= fajr else today - timedelta(days=1)
 
 
 async def current_date(uow: UnitOfWork) -> date:
@@ -154,9 +165,22 @@ async def counted_from(uow: UnitOfWork) -> date | None:
         return None
     if row.prayer_counted_from is not None:
         return row.prayer_counted_from
-    # Switched on before the day was stored.
+    # Switched on before the day was stored; `lock_settings` stores it at the first change.
     place = (await _current(uow)).place
     return await _date_at(uow, place, row.prayer_enabled_at) + timedelta(days=1)
+
+
+async def lock_settings(uow: UnitOfWork) -> UserSettings:
+    """The settings row, locked for a change of the prayers or of a mark.
+
+    The first counted day is stored if it was not yet: worked out after a change of the place
+    or of a correction, it could be another one.
+    """
+    row = await uow.settings.lock()
+    if row.prayer_counted_from is None:
+        row.prayer_counted_from = await counted_from(uow)
+        await uow.session.flush()
+    return row
 
 
 def _start(day: PrayerDay, key: str) -> datetime:
@@ -168,7 +192,7 @@ async def _bounds(uow: UnitOfWork, place: Place, day: PrayerDay, key: str) -> da
     """When the prayer is over."""
     if key == "isha":
         following = await _day(uow, place, day.on + timedelta(days=1))
-        return following.fajr if following else day.fajr + timedelta(days=1)
+        return following.fajr if following else _expected_fajr(day)
     ends = {
         "fajr": day.sunrise,
         "zuhr": day.asr,
@@ -254,7 +278,7 @@ async def prayer_view(uow: UnitOfWork) -> PrayerView:
 
 
 async def set_enabled(uow: UnitOfWork, enabled: bool) -> Result:
-    row = await uow.settings.lock()
+    row = await lock_settings(uow)
     if enabled and not row.prayer_enabled:
         row.prayer_enabled_at = uow.clock.now()
         row.prayer_counted_from = await current_date(uow) + timedelta(days=1)
@@ -267,7 +291,7 @@ async def set_city(uow: UnitOfWork, key: str) -> Result:
     """Choose a place of the list. The owner's time zone is not touched."""
     if key not in PLACES:
         raise InvalidInput("unknown place")
-    row = await uow.settings.lock()
+    row = await lock_settings(uow)
     row.prayer_place = key
     await uow.session.flush()
     return _saved()
@@ -289,7 +313,7 @@ async def set_location(uow: UnitOfWork, latitude: float, longitude: float) -> in
         raise InvalidInput("coordinates are out of range")
     # About a hundred metres: the times need no more.
     point = (round(latitude, 3), round(longitude, 3))
-    row = await uow.settings.lock()
+    row = await lock_settings(uow)
     near = [
         (distance, place.id, place)
         for place in await uow.prayer.places()
@@ -311,7 +335,7 @@ async def set_place_zone(uow: UnitOfWork, place_id: int, zone: str) -> Result:
 
     The jamaat stays at the same moments.
     """
-    await uow.settings.lock()
+    await lock_settings(uow)
     point = await uow.prayer.place(place_id)
     if point is None:
         raise NotFound("prayer place")
@@ -419,7 +443,7 @@ async def shift_correction(uow: UnitOfWork, prayer: str, minutes: int) -> Result
 async def set_prayer_reminder(uow: UnitOfWork, prayer: str, enabled: bool) -> Result:
     if prayer not in PRAYERS:
         raise InvalidInput("unknown prayer")
-    row = await uow.settings.lock()
+    row = await lock_settings(uow)
     muted = set(row.prayer_muted) - {prayer}
     if not enabled:
         muted.add(prayer)

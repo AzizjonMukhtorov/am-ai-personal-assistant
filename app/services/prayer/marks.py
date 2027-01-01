@@ -24,6 +24,7 @@ from app.services.prayer.preferences import (
     PRAYERS,
     counted_from,
     current_date,
+    lock_settings,
     paused_days,
     prayer_bounds,
 )
@@ -81,12 +82,16 @@ class MarkResult:
     day: DaySummary
 
 
-async def _checked(uow: UnitOfWork, prayer: str, on: date | None) -> tuple[str, date, date]:
-    """The prayer, its day and the current one, if the mark may be touched at all.
+async def _checked(
+    uow: UnitOfWork, prayer: str, on: date | None
+) -> tuple[str, date, date, PrayerMark | None]:
+    """The prayer, its day, the current one and the mark, if it may be touched at all.
 
+    A mark that is there may be touched even if its day is still to come by the times of now:
+    the place or a correction was changed after it was made.
     Locks the settings row, so that two presses at once go one after the other.
     """
-    row = await uow.settings.lock()
+    row = await lock_settings(uow)
     if not row.prayer_enabled:
         raise PrayersDisabled("the prayers are switched off")
     today = await current_date(uow)
@@ -97,11 +102,12 @@ async def _checked(uow: UnitOfWork, prayer: str, on: date | None) -> tuple[str, 
         prayer = "zuhr"
     if prayer not in PRAYERS:
         raise InvalidInput("unknown prayer")
-    if on > today:
-        raise PrayerNotStarted("the day has not come")
     if (today - on).days > PRAYER_MARK_DAYS:
         raise TooOldToMark("the day is too far back")
-    return prayer, on, today
+    mark = await uow.prayer_marks.get(on, prayer)
+    if mark is None and on > today:
+        raise PrayerNotStarted("the day has not come")
+    return prayer, on, today, mark
 
 
 async def mark_prayer(
@@ -117,15 +123,14 @@ async def mark_prayer(
         if status not in MarkStatus:
             raise InvalidInput("unknown status")
         chosen = MarkStatus(status)
-    prayer, on, today = await _checked(uow, prayer, on)
-    now = uow.clock.now()
-    # None when the day has no times: then its start and end cannot be checked.
-    bounds = await prayer_bounds(uow, on, prayer)
-    if bounds and now < bounds[0]:
-        raise PrayerNotStarted("the time of the prayer has not come")
-    mark = await uow.prayer_marks.get(on, prayer)
+    prayer, on, today, mark = await _checked(uow, prayer, on)
     changed = mark is None
     if mark is None:
+        now = uow.clock.now()
+        # None when the day has no times: then its start and end cannot be checked.
+        bounds = await prayer_bounds(uow, on, prayer)
+        if bounds and now < bounds[0]:
+            raise PrayerNotStarted("the time of the prayer has not come")
         if chosen is None:
             in_time = now < bounds[1] if bounds else on == today
             chosen = MarkStatus.ON_TIME if in_time else MarkStatus.QAZA
@@ -140,8 +145,7 @@ async def mark_prayer(
 
 async def unmark_prayer(uow: UnitOfWork, prayer: str, on: date | None = None) -> MarkResult:
     """Take a mark back; nothing happens if there is none."""
-    prayer, on, today = await _checked(uow, prayer, on)
-    mark = await uow.prayer_marks.get(on, prayer)
+    prayer, on, today, mark = await _checked(uow, prayer, on)
     if mark is not None:
         await uow.prayer_marks.delete(mark)
     return MarkResult(prayer, None, mark is not None, await _summary(uow, on, today))
