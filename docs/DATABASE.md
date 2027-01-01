@@ -239,15 +239,16 @@ PK (`user_id`, `day`, `prayer`).
 
 ### prayer_reminders
 
-Миграция `0013` (F-64, [ADR-049](DECISIONS.md#adr-049-первое-напоминание--проверка-раз-в-минуту-и-запас-для-предварительного-времени)). Отправленные первые напоминания: второй раз о том же намазе дня напоминание не приходит.
+Миграция `0013` (F-64, [ADR-049](DECISIONS.md#adr-049-первое-напоминание--проверка-раз-в-минуту-и-запас-для-предварительного-времени)), `second_sent_at` — `0014` (F-65, [ADR-050](DECISIONS.md#adr-050-второе-напоминание--одно-сообщение-когда-пора-обоим)). Отправленные напоминания: первое и второе о намазе дня не повторяются.
 
 | Колонка | Тип | Примечание |
 | --- | --- | --- |
 | `user_id` | `bigint` NOT NULL | FK → users, `ON DELETE CASCADE` |
 | `day` | `date` NOT NULL | День намазов, как в `prayer_marks` |
 | `prayer` | `text` NOT NULL | `fajr`, `zuhr` (в пятницу — Джума), `asr`, `maghrib`, `isha` (CHECK `prayer_reminders_prayer`) |
-| `sent_at` | `timestamptz` NOT NULL | Когда отправлено |
-| `message_id` | `bigint` NULL | Сообщение в чате: F-65 уберёт у него кнопки |
+| `sent_at` | `timestamptz` NOT NULL | Когда отправлено первое |
+| `message_id` | `bigint` NULL | Сообщение первого напоминания: второе убирает у него кнопки |
+| `second_sent_at` | `timestamptz` NULL | Когда отправлено второе; равно `sent_at`, если одно сообщение заменило оба |
 
 PK (`user_id`, `day`, `prayer`).
 
