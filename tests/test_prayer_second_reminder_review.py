@@ -101,6 +101,19 @@ def test_the_limit_of_the_removal_is_short() -> None:
     assert 0 < jobs.TAKE_BUTTONS_OFF_TIMEOUT_S <= 10
 
 
+# --- Isha is feminine, as Juma is --------------------------------------------------------------
+
+
+async def test_the_streak_with_isha(factory: Factory) -> None:
+    await streak_of(factory, 2)
+    chat = Chat(factory)
+    await chat.at("18:55")
+
+    message = await chat.of("isha", "20:50")
+
+    assert message is not None and "Серия 2 дня, не отмечена Иша" in message.text
+
+
 # --- requirements that had no test ------------------------------------------------------------
 
 
