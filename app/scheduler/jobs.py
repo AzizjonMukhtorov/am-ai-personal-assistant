@@ -105,6 +105,9 @@ RETRY_FOR = timedelta(hours=1)
 # after the first hour it is tried this often.
 MONTHLY_LATE = timedelta(days=1)
 RETRY_LATER_EVERY = timedelta(minutes=15)
+# The settings are locked while the buttons of a reminder are taken off, so Telegram is not
+# waited for as long as it is by default (60 seconds).
+TAKE_BUTTONS_OFF_TIMEOUT_S = 5
 # Telegram did not take the message, or answered with something else, as an error page.
 UNSENT = (TelegramAPIError, ClientDecodeError)
 # Longer than the time between two runs of any job here.
@@ -956,7 +959,8 @@ async def _take_buttons_off(
 
     The second is sent and noted by now, so a failure here is only logged and not tried again.
     A marked prayer keeps «✅» and «Отменить»: which message they are under is not known.
-    A press waits until the buttons are off and then draws its own.
+    A press waits until the buttons are off and then draws its own; a Telegram that hangs holds
+    it no longer than `TAKE_BUTTONS_OFF_TIMEOUT_S`.
     """
     try:
         async with unit() as uow:
@@ -965,6 +969,7 @@ async def _take_buttons_off(
                     chat_id=user.telegram_id,
                     message_id=reminder.first_message_id,
                     reply_markup=None,
+                    request_timeout=TAKE_BUTTONS_OFF_TIMEOUT_S,
                 )
     except Exception as exc:  # noqa: BLE001 - deleted, too old, no network: nothing to redo
         logger.info(

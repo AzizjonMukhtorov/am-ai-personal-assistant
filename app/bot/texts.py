@@ -311,9 +311,10 @@ BUTTON_PRAYER_SETTINGS = "Настройки намаза"
 PRAYER_REMINDER_TITLE = "🕌 <b>{name}</b>"
 PRAYER_REMINDER_START = "Начало: {time}"
 PRAYER_REMINDER_JAMAAT = "Джамаат: {time}"
-# The line of the second reminder; Juma is feminine.
+# The line of the second reminder; Juma and Isha are feminine.
 PRAYER_NOT_MARKED = "Не отмечен {name}"
-PRAYER_NOT_MARKED_JUMA = "Не отмечена {name}"
+PRAYER_NOT_MARKED_FEMININE = "Не отмечена {name}"
+FEMININE_PRAYERS = ("juma", "isha")
 PRAYER_STREAK = "Серия {days}, {rest}"
 DAY_FORMS = ("день", "дня", "дней")
 BUTTON_PRAYER_READ = "Прочитал"
