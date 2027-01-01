@@ -237,6 +237,9 @@ async def test_first_start_after_the_update_sends_the_missed_report(
     sent: int,
 ) -> None:
     monkeypatch.setattr(jobs, "_context", None)
+    # A report planned for today or yesterday would be due by itself.
+    day = 15 if datetime.now(UTC).day < 8 else 1
+    await change_settings(session_factory, monthly_report_day=day)
     before = create_scheduler(database_url)
     before.start(paused=True)
     await stored_by_the_old_version(session_factory, before, datetime.now(UTC) - late)
