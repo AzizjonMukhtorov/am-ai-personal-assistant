@@ -80,6 +80,7 @@ from app.services.notion import reports as notion_reports
 from app.services.prayer.reminders import (
     PrayerReminder,
     due_prayer_reminders,
+    hold_unmarked,
     note_prayer_message,
     take_prayer_reminder,
 )
@@ -922,25 +923,60 @@ async def send_prayer_reminders(
             async with unit() as uow:
                 due = await due_prayer_reminders(uow)
         for found in due:
+            reminder = None
             with _stops_no_other(user, "prayer_reminder"):
                 async with unit() as uow:
-                    await _send_prayer(bot, uow, user, found.day, found.prayer)
+                    reminder = await _send_prayer(bot, uow, user, found.day, found.prayer)
+            if reminder is not None and reminder.first_message_id is not None:
+                await _take_buttons_off(bot, unit, user, reminder)
 
 
-async def _send_prayer(bot: Bot, uow: UnitOfWork, user: User, day: date, prayer: str) -> None:
+async def _send_prayer(
+    bot: Bot, uow: UnitOfWork, user: User, day: date, prayer: str
+) -> PrayerReminder | None:
+    """What was sent and noted; None if it is not due any more."""
     reminder = await take_prayer_reminder(uow, day, prayer)
     if reminder is None:
-        return
-    with waiting(f"prayer:{day.isoformat()}:{prayer}"):
+        return None
+    # The second one comes instead of the first.
+    subject = f"prayer:{day.isoformat()}:{prayer}"
+    with waiting(subject, replaces=subject):
         message = await bot.send_message(
             chat_id=user.telegram_id,
             text=render_prayer_reminder(reminder, (await user_timezone(uow)).key),
             reply_markup=prayer_reminder_keyboard(day, prayer),
             parse_mode=ParseMode.HTML,
         )
-    await note_prayer_message(uow, day, prayer, message.message_id)
+    if reminder.first:
+        await note_prayer_message(uow, day, prayer, message.message_id)
     await uow.commit()
     logger.info("prayer reminder sent", extra={"user_id": user.id, "action": "prayer_reminder"})
+    return reminder
+
+
+async def _take_buttons_off(
+    bot: Bot, unit: Callable[[], UnitOfWork], user: User, reminder: PrayerReminder
+) -> None:
+    """Leave «Прочитал» under the second reminder only.
+
+    The second is sent and noted by now, so a failure here is only logged and not tried again.
+    A marked prayer keeps «✅» and «Отменить»: which message they are under is not known.
+    A press waits until the buttons are off and then draws its own.
+    """
+    try:
+        async with unit() as uow:
+            if await hold_unmarked(uow, reminder.day, reminder.prayer):
+                await bot.edit_message_reply_markup(
+                    chat_id=user.telegram_id,
+                    message_id=reminder.first_message_id,
+                    reply_markup=None,
+                )
+    except Exception as exc:  # noqa: BLE001 - deleted, too old, no network: nothing to redo
+        logger.info(
+            "buttons of the first reminder not removed: %s",
+            type(exc).__name__,
+            extra={"user_id": user.id, "action": "prayer_reminder"},
+        )
 
 
 async def delayed_job() -> None:

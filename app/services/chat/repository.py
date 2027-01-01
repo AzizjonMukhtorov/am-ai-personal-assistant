@@ -38,6 +38,11 @@ class ChatRepository:
     async def release_menus(self) -> None:
         await self._release(ChatMessage.kind == ChatMessageKind.MENU.value)
 
+    async def release(self, message_id: int) -> None:
+        await self._release(
+            ChatMessage.kind == ChatMessageKind.WAITING.value, ChatMessage.message_id == message_id
+        )
+
     async def release_subject(self, subject: str, *, but_turn: str = "") -> None:
         await self._release(
             ChatMessage.kind == ChatMessageKind.WAITING.value,

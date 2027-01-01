@@ -185,6 +185,13 @@ PRAYER_REMINDER_LEAD_MINUTES = {
     "maghrib": 5,
     "isha": 5,
 }
+# The second reminder (F-65) comes this many minutes before the end the table of the specification
+# names: sunrise for Fajr, Asr for Zuhr and Juma, makruh for Asr, the end of Maghrib by the table.
+PRAYER_SECOND_BEFORE_MINUTES = {"fajr": 30, "zuhr": 30, "juma": 30, "asr": 30, "maghrib": 15}
+# For Isha it comes this long after the start, but not later than this on the clocks of the place.
+# An Isha that begins after it has no second reminder.
+PRAYER_SECOND_ISHA_AFTER_MINUTES = 120
+PRAYER_SECOND_ISHA_LATEST = time(23, 30)
 # On a day with preliminary times (the same day of last year) a reminder does not come earlier
 # than this after the start, so that it does not come before the real start (the owner's
 # decision, ADR-049). The largest difference of the same days of the tables of 2025 and 2026,

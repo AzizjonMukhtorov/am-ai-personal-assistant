@@ -121,6 +121,11 @@ async def _day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | None:
     return replace(corrected, maghrib_end=min(corrected.maghrib_end, corrected.isha))
 
 
+async def place_zone(uow: UnitOfWork) -> ZoneInfo:
+    """The zone of the clocks of the owner's place."""
+    return ZoneInfo((await _current(uow)).place.timezone)
+
+
 async def current_day(uow: UnitOfWork, on: date) -> PrayerDay | None:
     """The bounds of a day at the owner's place, corrected."""
     return await _day(uow, (await _current(uow)).place, on)
