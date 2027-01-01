@@ -339,16 +339,38 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
     return "\n".join(lines)
 
 
+def days_in_words(number: int) -> str:
+    """«1 день», «2 дня», «5 дней»."""
+    one, few, many = texts.DAY_FORMS
+    if number % 100 in range(11, 15):
+        return f"{number} {many}"
+    last = number % 10
+    return f"{number} {one if last == 1 else few if last in (2, 3, 4) else many}"
+
+
 def render_prayer_reminder(reminder: PrayerReminder, timezone: str) -> str:
-    """The first reminder of a prayer (HTML), the times on the clocks of the owner."""
+    """A reminder of a prayer (HTML), the times on the clocks of the owner.
+
+    The first names the start and the jamaat, the second that the prayer is not marked and the
+    streak; one that stands for both names the times and, if there is a streak, the second's line.
+    """
     zone = ZoneInfo(timezone)
-    lines = [
-        texts.PRAYER_REMINDER_TITLE.format(name=texts.PRAYER_NAMES[reminder.key]),
-        texts.PRAYER_REMINDER_START.format(time=f"{reminder.start.astimezone(zone):%H:%M}"),
-    ]
-    if reminder.jamaat is not None:
-        jamaat = f"{reminder.jamaat.astimezone(zone):%H:%M}"
-        lines.append(texts.PRAYER_REMINDER_JAMAAT.format(time=jamaat))
+    name = texts.PRAYER_NAMES[reminder.key]
+    lines = [texts.PRAYER_REMINDER_TITLE.format(name=name)]
+    if reminder.first:
+        start = f"{reminder.start.astimezone(zone):%H:%M}"
+        lines.append(texts.PRAYER_REMINDER_START.format(time=start))
+        if reminder.jamaat is not None:
+            jamaat = f"{reminder.jamaat.astimezone(zone):%H:%M}"
+            lines.append(texts.PRAYER_REMINDER_JAMAAT.format(time=jamaat))
+    if reminder.second and (reminder.streak or not reminder.first):
+        juma = reminder.key == "juma"
+        line = texts.PRAYER_NOT_MARKED_JUMA if juma else texts.PRAYER_NOT_MARKED
+        line = line.format(name=name)
+        if reminder.streak:
+            rest = line[0].lower() + line[1:]
+            line = texts.PRAYER_STREAK.format(days=days_in_words(reminder.streak), rest=rest)
+        lines.append(line)
     if reminder.preliminary:
         lines.append(texts.PRAYER_PRELIMINARY)
     return "\n".join(lines)

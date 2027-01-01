@@ -482,7 +482,7 @@ class PrayerMark(Base):
 
 
 class PrayerReminder(Base):
-    """The first reminder of a prayer of a day that was sent (F-64): it does not come again."""
+    """The reminders of a prayer of a day that were sent (F-64, F-65): they do not come again."""
 
     __tablename__ = "prayer_reminders"
     __table_args__ = (
@@ -499,6 +499,8 @@ class PrayerReminder(Base):
     sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # The message in the chat of the owner: the second reminder takes its buttons off.
     message_id: Mapped[int | None] = mapped_column(BigInteger)
+    # When the second reminder was sent, or the one message that stood for both.
+    second_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class ScheduledEvent(Base):
