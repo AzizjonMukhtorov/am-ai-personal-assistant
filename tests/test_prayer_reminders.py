@@ -278,7 +278,8 @@ async def test_a_pause_stops_the_reminders_for_its_days(factory: Factory) -> Non
     for clock in ("06:25", "12:50", "15:35", "17:15", "18:55"):
         assert await chat.at(clock) == []
 
-    assert await chat.of("fajr", "06:25", TOMORROW) is not None
+    assert await chat.of("fajr", "06:25", TOMORROW) is None  # Fajr of that day is 06:07
+    assert await chat.of("fajr", "06:26", TOMORROW) is not None
 
 
 async def test_a_pause_taken_off_in_the_day_brings_the_reminders_back(factory: Factory) -> None:
