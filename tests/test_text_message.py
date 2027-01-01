@@ -222,7 +222,7 @@ async def test_one_create_task_call_creates_task_and_sends_card(
     assert any(data.startswith("undo:") for data in callback_data(cards[0]))
 
 
-async def test_three_calls_create_three_tasks_and_three_cards(
+async def test_three_calls_create_three_tasks_in_one_message(
     session_factory: async_sessionmaker[AsyncSession],
 ) -> None:
     ai = FakeAI(calls_reply(create("Купить хлеб"), create("Оплатить интернет"), create("Сон")))
@@ -232,10 +232,8 @@ async def test_three_calls_create_three_tasks_and_three_cards(
 
     titles = [task.title for task in await all_tasks(session_factory)]
     assert titles == ["Купить хлеб", "Оплатить интернет", "Сон"]
-    cards = harness.cards()
-    assert len(cards) == 3
-    for title, card in zip(titles, cards, strict=True):
-        assert title in card.text
+    [message] = harness.sent()
+    assert all(title in message.text for title in titles)
 
 
 @pytest.mark.parametrize(
