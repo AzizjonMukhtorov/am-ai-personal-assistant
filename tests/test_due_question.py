@@ -158,7 +158,8 @@ async def test_several_tasks_without_due_get_no_question(
 
     await harness.say("купить хлеб и позвонить маме")
 
-    assert len(harness.cards()) == 2
+    [message] = harness.sent()
+    assert "Купить хлеб" in message.text and "Позвонить маме" in message.text
     assert questions(harness) == []
     assert all(task.due_asked_at is None for task in await all_tasks(session_factory))
 

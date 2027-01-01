@@ -512,6 +512,22 @@ async def test_a_delayed_message_stays_and_its_plan_goes(
     assert chat.seen() == [answer]
 
 
+async def test_the_plan_made_by_a_press_stays(session_factory: Factory) -> None:  # noqa: F811
+    await add(session_factory, name="Азиз Каримов", username="aziz_k")
+    await add(session_factory, name="Азиз Рахимов", username="aziz_r")
+    chat = Chat(session_factory, draft("Азиз", "Отчёт готов", send_at="2030-01-01T09:00"))
+    await chat.write("в девять напиши Азизу, что отчёт готов")
+
+    await chat.press("to:")
+    await chat.write("/projects")
+
+    plan, _ = chat.seen()
+    assert "aziz_k" in plan
+    await chat.press("unsched:")
+    await chat.write("/week")
+    assert chat.seen() == [texts.LIST_EMPTY["week"]]
+
+
 # --- buttons ----------------------------------------------------------------------------------
 
 
@@ -579,7 +595,9 @@ async def test_start_brings_the_menu_anew(session_factory: Factory) -> None:  # 
 
 
 async def test_several_tasks_are_one_message(session_factory: Factory) -> None:  # noqa: F811
-    chat = Chat(session_factory, create("Купить хлеб", due="2030-01-01"), create("Сон"))
+    chat = Chat(
+        session_factory, create("Купить хлеб", due="2030-01-01"), create("Сон", due="2030-01-02")
+    )
 
     await chat.write("купить хлеб и лечь спать")
 

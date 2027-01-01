@@ -259,9 +259,9 @@ async def test_invalid_call_is_skipped_others_run_and_owner_is_told(
 
     titles = [task.title for task in await all_tasks(session_factory)]
     assert titles == ["Первая", "Вторая"]
-    assert len(harness.cards()) == 2
-    texts = [message.text for message in harness.sent() if message not in harness.cards()]
-    assert any("не получилось" in text.lower() for text in texts)
+    listed, *others = [message.text for message in harness.sent()]
+    assert all(title in listed for title in titles)
+    assert any("не получилось" in text.lower() for text in others)
 
 
 async def test_model_gets_context_prompt_message_and_tool_definitions(
