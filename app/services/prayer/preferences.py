@@ -18,7 +18,13 @@ from app.config import (
 )
 from app.db.models import UserSettings
 from app.services.dates import user_timezone
-from app.services.errors import InvalidInput, JamaatOutOfBounds, NoPrayerTimes, NotFound
+from app.services.errors import (
+    InvalidInput,
+    JamaatOutOfBounds,
+    MaghribBeforeSunset,
+    NoPrayerTimes,
+    NotFound,
+)
 from app.services.prayer.places import GEO_PREFIX, PLACES, Place
 from app.services.prayer.times import PrayerDay, jamaat_date, prayer_day
 from app.services.prayer.zone_change import keep_jamaat
@@ -92,6 +98,11 @@ async def _current(uow: UnitOfWork, *, lock: bool = False) -> _Current:
     return _Current(row, place, zone_chosen, today)
 
 
+def _earliest_maghrib(day: PrayerDay) -> datetime:
+    """No correction moves Maghrib before this. The table has it before its sunset at times."""
+    return min(day.sunset, day.maghrib)
+
+
 async def _day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | None:
     """`prayer_day` with the owner's corrections of the place."""
     day = await prayer_day(uow, place, on)
@@ -103,8 +114,9 @@ async def _day(uow: UnitOfWork, place: Place, on: date) -> PrayerDay | None:
         for prayer, minutes in corrections.items()
         if minutes
     }
-    if corrections.get("maghrib"):
-        changes["maghrib_end"] = day.maghrib_end + timedelta(minutes=corrections["maghrib"])
+    if "maghrib" in changes:
+        changes["maghrib"] = max(changes["maghrib"], _earliest_maghrib(day))
+        changes["maghrib_end"] = day.maghrib_end + (changes["maghrib"] - day.maghrib)
     corrected = replace(day, **changes)
     return replace(corrected, maghrib_end=min(corrected.maghrib_end, corrected.isha))
 
@@ -376,10 +388,24 @@ async def clear_jamaat(uow: UnitOfWork, key: str) -> Result:
     return _saved()
 
 
+async def _check_maghrib(uow: UnitOfWork, current: _Current, minutes: int) -> None:
+    """By the day of today; on days with a later sunset `_day` holds Maghrib at it.
+
+    A correction saved before this rule may still be reduced step by step.
+    """
+    day = await prayer_day(uow, current.place, current.today)
+    if day is None or day.maghrib + timedelta(minutes=minutes) >= _earliest_maghrib(day):
+        return
+    if minutes <= (await uow.prayer.corrections(current.place.key)).get("maghrib", 0):
+        raise MaghribBeforeSunset("Maghrib before sunset")
+
+
 async def set_correction(uow: UnitOfWork, prayer: str, minutes: int) -> Result:
     if prayer not in PRAYERS or abs(minutes) > PRAYER_CORRECTION_MAX_MINUTES:
         raise InvalidInput("unknown prayer or too large a correction")
     current = await _current(uow, lock=True)
+    if prayer == "maghrib" and minutes < 0:
+        await _check_maghrib(uow, current, minutes)
     await uow.prayer.set_correction(current.place.key, prayer, minutes)
     return _saved()
 

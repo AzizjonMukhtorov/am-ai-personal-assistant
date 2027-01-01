@@ -45,7 +45,12 @@ from app.bot.render import (
 from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PRAYER_PAUSE_DAYS
 from app.db.models import User
-from app.services.errors import JamaatOutOfBounds, NoPrayerTimes, ServiceError
+from app.services.errors import (
+    JamaatOutOfBounds,
+    MaghribBeforeSunset,
+    NoPrayerTimes,
+    ServiceError,
+)
 from app.services.prayer.places import GEO_PREFIX, PLACES
 from app.services.prayer.preferences import (
     JAMAAT_KEYS,
@@ -169,6 +174,7 @@ async def on_prayer_button(
 async def _refuse(callback: CallbackQuery, exc: ServiceError) -> None:
     alerts: dict[type[ServiceError], str] = {
         JamaatOutOfBounds: texts.PRAYER_OUT_OF_BOUNDS,
+        MaghribBeforeSunset: texts.PRAYER_MAGHRIB_BEFORE_SUNSET,
         NoPrayerTimes: texts.PRAYER_NO_TIMES_ALERT,
     }
     logger.info("button nmz: rejected: %s", type(exc).__name__, extra={"action": "button_rejected"})

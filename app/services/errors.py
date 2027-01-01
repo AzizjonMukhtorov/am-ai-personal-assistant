@@ -29,6 +29,10 @@ class JamaatOutOfBounds(InvalidInput):
     """A jamaat is put before its prayer begins or after its time is over."""
 
 
+class MaghribBeforeSunset(InvalidInput):
+    """A correction would put Maghrib before sunset."""
+
+
 class NoPrayerTimes(InvalidInput):
     """The day has no prayer times at the place, so a jamaat cannot be checked."""
 

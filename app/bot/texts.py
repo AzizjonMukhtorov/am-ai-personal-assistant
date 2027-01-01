@@ -288,6 +288,9 @@ PRAYER_PICK_ZONE = (
 )
 PRAYER_LOCATION_FAILED = "Не получилось сохранить место. Отправьте геолокацию ещё раз."
 PRAYER_OUT_OF_BOUNDS = "Это время вне границ намаза."
+PRAYER_MAGHRIB_BEFORE_SUNSET = (
+    "Магриб не может начаться раньше заката, поэтому поправку я не сохранил."
+)
 PRAYER_NO_TIMES_ALERT = "Нет времени намазов на этот день, джамаат не проверить."
 BUTTON_PRAYER_ON = "Включить"
 BUTTON_PRAYER_OFF = "Выключить"
