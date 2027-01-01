@@ -44,6 +44,12 @@ PAUSED = "plan-loop-paused"
 TARGET = "deploy-target"
 SERVER = re.compile(r"\w[\w.-]*(@[A-Za-z0-9][A-Za-z0-9.-]*)?", re.ASCII)
 
+# The difficulty is judged by the working session: the hook only reminds it of the rule.
+MODEL = (
+    " Перед запуском сам определи сложность задачи по AGENTS.md («Выбор модели»), передай "
+    "подходящую модель параметром model и назови владельцу уровень, модель и причину одной фразой."
+)
+
 Chain = dict[str, Any]
 
 
@@ -96,7 +102,7 @@ def tester_request(chain: Chain, main_checkout: Path) -> str:
         f"{features}; в своём worktree выполнить `git checkout --detach {sha}`; интерпретатор "
         f"{main_checkout}/.venv/bin/python; закончить отчётом. Если start_session недоступен "
         "или отказал — запусти субагента tester с тем же заданием. Когда придёт отчёт с находками, "
-        "сразу передай его исправителю (AGENTS.md, «Исправление находок»)."
+        "сразу передай его исправителю (AGENTS.md, «Исправление находок»)." + MODEL
     )
 
 
@@ -107,7 +113,7 @@ def fixer_request(chain: Chain) -> str:
         "владельца из AGENTS.md («Исправление находок») запусти исправителя сейчас и без вопроса "
         f"владельцу: субагент fixer, description «Исправить {features}», в prompt — полный текст "
         "отчёта. Сначала закоммить свою работу. Если в основной папке уже работает другой "
-        "исправитель, дождись его и запусти этого следом."
+        "исправитель, дождись его и запусти этого следом." + MODEL
     )
 
 
@@ -119,6 +125,7 @@ def deployer_request(features: str) -> str:
         "deployer недоступен — обычный субагент, который прочитает .claude/agents/deployer.md и "
         "будет действовать по нему. Не запускай, если main остался с падающим тестом: спроси "
         "владельца. Если он отказался от деплоя: `python3 .claude/hooks/plan_review.py deploy off`."
+        + MODEL
     )
 
 
@@ -129,7 +136,7 @@ def builder_request(feature: str) -> str:
         f"исполнителя: субагент builder, description «Выполнить {feature}», в prompt — номер "
         "функции и ответы владельца, которые её касаются. Если тип builder недоступен — обычный "
         "субагент, который прочитает .claude/agents/builder.md и будет действовать по нему. "
-        "Если владелец просил остановиться: `python3 .claude/hooks/plan_review.py pause`."
+        "Если владелец просил остановиться: `python3 .claude/hooks/plan_review.py pause`." + MODEL
     )
 
 
