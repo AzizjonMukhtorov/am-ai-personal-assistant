@@ -17,6 +17,7 @@ erDiagram
     users ||--o{ prayer_corrections : sets
     users ||--o{ prayer_pauses : sets
     users ||--o{ prayer_marks : marks
+    users ||--o{ prayer_reminders : gets
     users ||--o{ tasks : owns
     users ||--o{ projects : owns
     users ||--o{ recipients : owns
@@ -233,6 +234,20 @@ PK: `(task_id, project_id)`. Составные ключи не дают свя�
 | `prayer` | `text` NOT NULL | `fajr`, `zuhr` (в пятницу — Джума), `asr`, `maghrib`, `isha` (CHECK `prayer_marks_prayer`) |
 | `status` | `text` NOT NULL | `on_time`, `qaza` (CHECK `prayer_marks_status`) |
 | `marked_at` | `timestamptz` NOT NULL | Когда отмечен |
+
+PK (`user_id`, `day`, `prayer`).
+
+### prayer_reminders
+
+Миграция `0013` (F-64, [ADR-049](DECISIONS.md#adr-049-первое-напоминание--проверка-раз-в-минуту-и-запас-для-предварительного-времени)). Отправленные первые напоминания: второй раз о том же намазе дня напоминание не приходит.
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `user_id` | `bigint` NOT NULL | FK → users, `ON DELETE CASCADE` |
+| `day` | `date` NOT NULL | День намазов, как в `prayer_marks` |
+| `prayer` | `text` NOT NULL | `fajr`, `zuhr` (в пятницу — Джума), `asr`, `maghrib`, `isha` (CHECK `prayer_reminders_prayer`) |
+| `sent_at` | `timestamptz` NOT NULL | Когда отправлено |
+| `message_id` | `bigint` NULL | Сообщение в чате: F-65 уберёт у него кнопки |
 
 PK (`user_id`, `day`, `prayer`).
 
