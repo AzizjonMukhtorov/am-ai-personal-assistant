@@ -231,7 +231,7 @@ async def test_a_reminder_time_past_the_end_falls_back_to_the_start(factory: Fac
 async def test_a_reminder_comes_once(factory: Factory) -> None:
     assert await Chat(factory).of("asr", "15:35") is not None
 
-    for clock in ("15:35", "15:36", "16:30"):  # a new `Chat` is a restarted bot
+    for clock in ("15:35", "15:36", "16:14"):  # a new `Chat` is a restarted bot
         assert await Chat(factory).at(clock) == []
     assert await Chat(factory).of("asr", "15:35", TOMORROW) is not None
 
@@ -395,7 +395,8 @@ async def test_a_jamaat_moved_after_the_reminder_brings_no_second_one(factory: F
 
     await set_to(factory, preferences.set_jamaat, "asr", time(16, 30), clock="15:36")
 
-    assert await Chat(factory).at("16:25") == []
+    [message] = await Chat(factory).at("16:25")  # the second reminder, due at 16:15
+    assert "Начало" not in message.text
 
 
 async def test_a_correction_moves_the_reminder(factory: Factory) -> None:
