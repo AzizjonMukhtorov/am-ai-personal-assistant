@@ -1,4 +1,4 @@
-"""The settings of the prayers: the `nmz:` buttons under `/settings` and a shared location.
+"""The prayers: the `nmz:` buttons under `/settings`, a shared location, a reminder's buttons.
 
 The buttons keep their state in the callback data:
 `nmz:home|places|jamaat|fix|rem|pause`, `nmz:on:<0|1>`, `nmz:city:<key>`, `nmz:tz:<zone>`,
@@ -8,11 +8,14 @@ The buttons keep their state in the callback data:
 A button that changes the jamaat or a correction names its place: an old message must not
 change the place chosen since. `nmz:tz` is likewise taken only while its zone is the zone of
 the place. A location is never logged, so of an error only its type is.
+
+The buttons of a reminder are `pray:` ones, see `on_mark_button`.
 """
 
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from datetime import date
 from functools import partial
 
 from aiogram import F, Router
@@ -30,8 +33,10 @@ from app.bot.keyboards import (
     jamaat_prayer_keyboard,
     point_zones_keyboard,
     prayer_keyboard,
+    prayer_marked_keyboard,
     prayer_pause_keyboard,
     prayer_places_keyboard,
+    prayer_reminder_keyboard,
     prayer_reminders_keyboard,
 )
 from app.bot.render import (
@@ -43,14 +48,18 @@ from app.bot.render import (
     render_prayer_reminders,
 )
 from app.bot.schedule import Reschedule, apply_schedule
-from app.config import PRAYER_PAUSE_DAYS
+from app.config import PRAYER_MARK_DAYS, PRAYER_PAUSE_DAYS
 from app.db.models import User
 from app.services.errors import (
     JamaatOutOfBounds,
     MaghribBeforeSunset,
     NoPrayerTimes,
+    PrayerNotStarted,
+    PrayersDisabled,
     ServiceError,
+    TooOldToMark,
 )
+from app.services.prayer.marks import day_summary, mark_prayer, unmark_prayer
 from app.services.prayer.places import GEO_PREFIX, PLACES
 from app.services.prayer.preferences import (
     JAMAAT_KEYS,
@@ -98,6 +107,7 @@ def create_router() -> Router:
     # A venue is a place on the map, not where the owner is; a forwarded point is data.
     router.message.register(on_location, F.location, ~F.venue, ~F.forward_origin)
     router.callback_query.register(on_prayer_button, F.data.startswith("nmz:"))
+    router.callback_query.register(on_mark_button, F.data.startswith("pray:"))
     return router
 
 
@@ -171,13 +181,63 @@ async def on_prayer_button(
     await redraw(callback, keyboard, text)
 
 
+async def on_mark_button(
+    callback: CallbackQuery, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """`pray:m|u|s:<day>:<prayer>`: mark, take the mark back, show how it is now.
+
+    The prayer and its day are the ones the button was made for, whenever it is pressed.
+    """
+    match (callback.data or "").split(":"):
+        case ["pray", "m" | "u" | "s" as action, text, prayer] if prayer in PRAYERS:
+            day = _day(text)
+        case _:
+            day = None
+    if day is None:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            if action == "m":
+                summary = (await mark_prayer(uow, prayer, day)).day
+            elif action == "u":
+                summary = (await unmark_prayer(uow, prayer, day)).day
+            else:
+                summary = await day_summary(uow, day)
+            await uow.commit()
+    except ServiceError as exc:
+        await _refuse(callback, exc)
+        return
+    if summary.marks[prayer] is None:
+        said = texts.PRAYER_UNMARKED
+        keyboard = prayer_reminder_keyboard(day, prayer)
+    else:
+        name = texts.PRAYER_NAMES["juma" if summary.juma and prayer == "zuhr" else prayer]
+        said = texts.BUTTON_PRAYER_MARKED.format(name=name, count=summary.count)
+        keyboard = prayer_marked_keyboard(day, prayer, name, summary.count)
+    await answer_button(callback, said)
+    await redraw(callback, keyboard)
+
+
+def _day(text: str) -> date | None:
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        return None
+
+
 async def _refuse(callback: CallbackQuery, exc: ServiceError) -> None:
     alerts: dict[type[ServiceError], str] = {
         JamaatOutOfBounds: texts.PRAYER_OUT_OF_BOUNDS,
         MaghribBeforeSunset: texts.PRAYER_MAGHRIB_BEFORE_SUNSET,
         NoPrayerTimes: texts.PRAYER_NO_TIMES_ALERT,
+        PrayerNotStarted: texts.PRAYER_NOT_STARTED,
+        TooOldToMark: texts.PRAYER_TOO_OLD.format(days=PRAYER_MARK_DAYS),
+        PrayersDisabled: texts.PRAYER_DISABLED,
     }
-    logger.info("button nmz: rejected: %s", type(exc).__name__, extra={"action": "button_rejected"})
+    logger.info(
+        "prayer button rejected: %s", type(exc).__name__, extra={"action": "button_rejected"}
+    )
     alert = alerts.get(type(exc))
     if alert is None:
         await answer_button(callback, texts.BUTTON_FAILED)

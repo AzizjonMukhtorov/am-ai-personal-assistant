@@ -544,6 +544,20 @@ def prayer_pause_keyboard(view: PrayerView) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
+def prayer_reminder_keyboard(day: date, prayer: str) -> InlineKeyboardMarkup:
+    """«Прочитал» under a reminder; `pray:` buttons name the day of the prayers."""
+    data = f"pray:m:{day.isoformat()}:{prayer}"
+    return InlineKeyboardMarkup(inline_keyboard=[[_button(texts.BUTTON_PRAYER_READ, data)]])
+
+
+def prayer_marked_keyboard(day: date, prayer: str, name: str, count: int) -> InlineKeyboardMarkup:
+    """The count of the day and «Отменить» in place of «Прочитал»."""
+    of = f"{day.isoformat()}:{prayer}"
+    marked = _button(texts.BUTTON_PRAYER_MARKED.format(name=name, count=count), f"pray:s:{of}")
+    undo = _button(texts.BUTTON_UNDO, f"pray:u:{of}")
+    return InlineKeyboardMarkup(inline_keyboard=[[marked, undo]])
+
+
 def _button(text: str, data: str) -> InlineKeyboardButton:
     return InlineKeyboardButton(text=text, callback_data=data)
 

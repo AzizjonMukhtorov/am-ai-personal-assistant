@@ -41,6 +41,7 @@ from app.scheduler.jobs import (
     schedule_delayed,
     schedule_evening_briefings,
     schedule_monthly_reports,
+    schedule_prayers,
     schedule_reminders,
     schedule_user_jobs,
     schedule_weekly_reports,
@@ -189,6 +190,7 @@ async def start_scheduler(components: Components, settings: Settings) -> None:
     components.scheduler.start(paused=True)
     schedule_reminders(components.scheduler)
     schedule_delayed(components.scheduler)
+    schedule_prayers(components.scheduler)
     # On an empty database the owner is not there yet, and the daily jobs are per user.
     async with components.session_factory() as session:
         await get_or_create_user(session, settings.owner_telegram_id, settings.default_timezone)

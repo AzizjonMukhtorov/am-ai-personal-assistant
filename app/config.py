@@ -172,6 +172,24 @@ PRAYER_CORRECTION_MAX_MINUTES = 30
 PRAYER_PAUSE_DAYS = (1, 3, 7)
 # A prayer of a day this many days back can still be marked or made up.
 PRAYER_MARK_DAYS = 7
+# The first reminder comes this many minutes before the jamaat (F-64). With no jamaat it comes
+# at the start of the prayer, and for Juma this long before the start of Zuhr.
+PRAYER_REMINDER_LEAD_MINUTES = {
+    "fajr": 5,
+    "zuhr": 10,
+    "juma": 30,
+    "asr": 5,
+    "maghrib": 5,
+    "isha": 5,
+}
+# On a day with preliminary times (the same day of last year) a reminder does not come earlier
+# than this after the start, so that it does not come before the real start (the owner's
+# decision, ADR-049). The largest difference of the same days of the tables of 2025 and 2026,
+# a day to either side included: Fajr 16 (November), Asr 19 (November), Maghrib and Isha 7
+# (December). Zuhr is 12:40 on all 730 days. One value of the site, Maghrib of 4 July 2025
+# (20:22 between 20:02 and 20:02), is a misprint and is left out. Juma has no margin: it is
+# meant to come before the prayer begins.
+PRAYER_PRELIMINARY_MARGIN_MINUTES = {"fajr": 16, "zuhr": 0, "asr": 19, "maghrib": 7, "isha": 7}
 # A geolocation this close to a stored one is the same place and keeps its jamaat.
 PRAYER_SAME_PLACE_KM = 5.0
 

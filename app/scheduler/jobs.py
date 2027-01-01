@@ -42,6 +42,7 @@ from app.bot import texts
 from app.bot.keyboards import (
     draft_keyboard,
     evening_keyboard,
+    prayer_reminder_keyboard,
     task_card_keyboard,
     task_list_keyboard,
 )
@@ -50,6 +51,7 @@ from app.bot.render import (
     render_day_review,
     render_draft,
     render_monthly_report,
+    render_prayer_reminder,
     render_task_card,
     render_task_list,
     render_weekly_report,
@@ -73,6 +75,11 @@ from app.services.messages.draft import (
     take_message,
 )
 from app.services.notion import reports as notion_reports
+from app.services.prayer.reminders import (
+    due_prayer_reminders,
+    note_prayer_message,
+    take_prayer_reminder,
+)
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.reports.service import conclusion, monthly_report, weekly_report
 from app.services.results import MonthlyReport, PeriodReport, WeeklyReport
@@ -81,6 +88,7 @@ from app.services.users import get_user, list_users
 
 REMINDERS_JOB_ID = "reminders"
 DELAYED_JOB_ID = "delayed_messages"
+PRAYERS_JOB_ID = "prayers"
 DEADLINE_JOB_PREFIX = "deadline_eve:"
 MORNING_JOB_PREFIX = "morning_briefing:"
 EVENING_JOB_PREFIX = "evening_briefing:"
@@ -129,6 +137,10 @@ def schedule_reminders(scheduler: AsyncIOScheduler) -> None:
 
 def schedule_delayed(scheduler: AsyncIOScheduler) -> None:
     scheduler.add_job(delayed_job, CronTrigger(second=0), id=DELAYED_JOB_ID, replace_existing=True)
+
+
+def schedule_prayers(scheduler: AsyncIOScheduler) -> None:
+    scheduler.add_job(prayers_job, CronTrigger(second=0), id=PRAYERS_JOB_ID, replace_existing=True)
 
 
 async def schedule_user_jobs(
@@ -867,6 +879,52 @@ async def _send(bot: Bot, uow: UnitOfWork, user: User, reminder_id: int) -> None
     )
     await uow.commit()
     logger.info("reminder sent", extra={"user_id": user.id, "action": "reminder"})
+
+
+async def prayers_job() -> None:
+    context = _configured()
+    await send_prayer_reminders(context.bot, context.session_factory)
+
+
+async def send_prayer_reminders(
+    bot: Bot, session_factory: async_sessionmaker[AsyncSession], *, clock: Clock | None = None
+) -> None:
+    """Send the reminders of the prayers that are due; a failed one waits for the next run.
+
+    Nothing is planned ahead: every run reads the settings, the times and the marks anew, so a
+    change of any of them moves what is still to come.
+    """
+    async with session_factory() as session:
+        users = await list_users(session)
+    for user in users:
+        unit = partial(UnitOfWork, session_factory, user.id, origin="scheduler", clock=clock)
+        async with unit() as uow:
+            due = await due_prayer_reminders(uow)
+        for found in due:
+            async with unit() as uow:
+                try:
+                    await _send_prayer(bot, uow, user, found.day, found.prayer)
+                except UNSENT as exc:  # leaving without a commit keeps it unsent
+                    logger.warning(
+                        "prayer reminder not sent: %s",
+                        type(exc).__name__,
+                        extra={"user_id": user.id, "action": "prayer_reminder"},
+                    )
+
+
+async def _send_prayer(bot: Bot, uow: UnitOfWork, user: User, day: date, prayer: str) -> None:
+    reminder = await take_prayer_reminder(uow, day, prayer)
+    if reminder is None:
+        return
+    message = await bot.send_message(
+        chat_id=user.telegram_id,
+        text=render_prayer_reminder(reminder, (await user_timezone(uow)).key),
+        reply_markup=prayer_reminder_keyboard(day, prayer),
+        parse_mode=ParseMode.HTML,
+    )
+    await note_prayer_message(uow, day, prayer, message.message_id)
+    await uow.commit()
+    logger.info("prayer reminder sent", extra={"user_id": user.id, "action": "prayer_reminder"})
 
 
 async def delayed_job() -> None:

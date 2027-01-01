@@ -481,6 +481,26 @@ class PrayerMark(Base):
     marked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class PrayerReminder(Base):
+    """The first reminder of a prayer of a day that was sent (F-64): it does not come again."""
+
+    __tablename__ = "prayer_reminders"
+    __table_args__ = (
+        CheckConstraint(
+            "prayer IN ('fajr', 'zuhr', 'asr', 'maghrib', 'isha')",
+            name="prayer_reminders_prayer",
+        ),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk(), primary_key=True)
+    # The day of the prayers, as in `prayer_marks`.
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    prayer: Mapped[str] = mapped_column(Text, primary_key=True)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    # The message in the chat of the owner: the second reminder takes its buttons off.
+    message_id: Mapped[int | None] = mapped_column(BigInteger)
+
+
 class ScheduledEvent(Base):
     """One thing to be done at a moment: so far only a delayed message (F-57)."""
 

@@ -12,6 +12,7 @@ from app.db.models import Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
 from app.services.prayer.preferences import PrayerView
+from app.services.prayer.reminders import PrayerReminder
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
     MISSING_PAGE,
@@ -335,6 +336,21 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
         connected = view.notion_connected
         lines.append(texts.SETTINGS_NOTION_ON if connected else texts.SETTINGS_NOTION_NOT_YET)
     lines.append(f"\n{texts.SETTINGS_HINT}")
+    return "\n".join(lines)
+
+
+def render_prayer_reminder(reminder: PrayerReminder, timezone: str) -> str:
+    """The first reminder of a prayer (HTML), the times on the clocks of the owner."""
+    zone = ZoneInfo(timezone)
+    lines = [
+        texts.PRAYER_REMINDER_TITLE.format(name=texts.PRAYER_NAMES[reminder.key]),
+        texts.PRAYER_REMINDER_START.format(time=f"{reminder.start.astimezone(zone):%H:%M}"),
+    ]
+    if reminder.jamaat is not None:
+        jamaat = f"{reminder.jamaat.astimezone(zone):%H:%M}"
+        lines.append(texts.PRAYER_REMINDER_JAMAAT.format(time=jamaat))
+    if reminder.preliminary:
+        lines.append(texts.PRAYER_PRELIMINARY)
     return "\n".join(lines)
 
 

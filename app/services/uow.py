@@ -23,6 +23,7 @@ from app.services.notion.repository import OutboxRepository
 from app.services.pending.repository import PendingRepository
 from app.services.prayer.marks_repository import PrayerMarkRepository
 from app.services.prayer.preferences_repository import PrayerSettingsRepository
+from app.services.prayer.reminders_repository import PrayerReminderRepository
 from app.services.prayer.repository import PrayerTableRepository
 from app.services.projects.repository import ProjectRepository
 from app.services.reminders.repository import ReminderRepository
@@ -72,6 +73,7 @@ class UnitOfWork:
         self.prayer_table = PrayerTableRepository(self.session)
         self.prayer = PrayerSettingsRepository(self.session, self.user_id)
         self.prayer_marks = PrayerMarkRepository(self.session, self.user_id)
+        self.prayer_reminders = PrayerReminderRepository(self.session, self.user_id)
         self.outbox = OutboxRepository(self.session, self.user_id, self.clock)
         return self
 
