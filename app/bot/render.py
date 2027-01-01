@@ -159,6 +159,18 @@ def render_task_list(found: TaskList) -> str:
     return "\n\n".join([header.format(count=count), *items])
 
 
+def render_done_tasks(
+    items: Sequence[tuple[TaskBrief, Sequence[str]]], timezone: str, *, total: int, first: int = 1
+) -> str:
+    """Tasks made or changed by one message, each with its notes (HTML)."""
+    lines = [
+        "\n".join([_list_item(number, task, timezone), *notes])
+        for number, (task, notes) in enumerate(items, start=first)
+    ]
+    header = [texts.TASKS_DONE.format(count=total)] if first == 1 else []
+    return "\n\n".join([*header, *lines])
+
+
 def render_day_plan(plan: DayPlan) -> str:
     """The morning briefing; the numbers run through all groups and match the buttons."""
     if not plan.tasks:

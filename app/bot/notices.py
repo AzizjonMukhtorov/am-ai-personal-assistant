@@ -5,6 +5,7 @@ import logging
 from aiogram import Bot
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.bot.clean_chat import waiting
 from app.bot.keyboards import confirm_keyboard
 from app.bot.render import render_deletion, render_refusals, render_schema_break
 from app.services.results import NotionDeletion, NotionRefusal, NotionSchemaBreak
@@ -56,10 +57,11 @@ async def ask_deletion(
         user = await get_user(session, user_id)
     if user is None:
         return
-    await bot.send_message(
-        user.telegram_id,
-        render_deletion(question),
-        parse_mode=None,
-        reply_markup=confirm_keyboard(question.pending_id),
-    )
+    with waiting(f"question:{question.pending_id}"):
+        await bot.send_message(
+            user.telegram_id,
+            render_deletion(question),
+            parse_mode=None,
+            reply_markup=confirm_keyboard(question.pending_id),
+        )
     logger.info("notion deletion asked", extra={"user_id": user_id, "action": "notion"})

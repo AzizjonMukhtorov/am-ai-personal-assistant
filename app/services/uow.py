@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.models import ActionLog, NotionOutbox, Project, Task
 from app.services.categories.repository import CategoryRepository
+from app.services.chat.repository import ChatRepository
 from app.services.clock import Clock, SystemClock
 from app.services.dialog.repository import DialogRepository
 from app.services.messages.events import ScheduledEventRepository
@@ -67,6 +68,7 @@ class UnitOfWork:
         self.action_log = ActionLogRepository(self.session, self.user_id)
         self.recipients = RecipientRepository(self.session, self.user_id)
         self.events = ScheduledEventRepository(self.session, self.user_id)
+        self.chat = ChatRepository(self.session, self.user_id)
         self.dialog = DialogRepository(self.session, self.user_id)
         self.reminders = ReminderRepository(self.session, self.user_id)
         self.settings = SettingsRepository(self.session, self.user_id)

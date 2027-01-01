@@ -46,6 +46,11 @@ async def get_user(session: AsyncSession, user_id: int) -> User | None:
     return await session.get(User, user_id)
 
 
+async def find_user_id(session: AsyncSession, telegram_id: int) -> int | None:
+    found: int | None = await session.scalar(select(User.id).where(User.telegram_id == telegram_id))
+    return found
+
+
 async def list_users(session: AsyncSession) -> Sequence[User]:
     """Everyone the scheduled jobs work for."""
     return (await session.scalars(select(User).order_by(User.id))).all()

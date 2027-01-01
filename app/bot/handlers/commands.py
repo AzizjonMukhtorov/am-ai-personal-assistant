@@ -12,6 +12,7 @@ from aiogram.types import Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.clean_chat import keep_request
 from app.bot.commands import COMMANDS
 from app.bot.keyboards import menu_keyboard, task_list_keyboard
 from app.bot.render import render_projects, render_task_list
@@ -118,4 +119,5 @@ async def on_unknown_command(message: Message) -> None:
 
 
 async def on_unsupported(message: Message) -> None:
+    keep_request()
     await message.answer(texts.UNSUPPORTED_MESSAGE, parse_mode=None)

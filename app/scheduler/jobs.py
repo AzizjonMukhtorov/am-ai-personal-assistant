@@ -40,6 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
 from app.bot import texts
+from app.bot.clean_chat import waiting
 from app.bot.keyboards import (
     draft_keyboard,
     evening_keyboard,
@@ -886,14 +887,15 @@ async def _send(bot: Bot, uow: UnitOfWork, user: User, reminder_id: int) -> None
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
-    await bot.send_message(
-        chat_id=user.telegram_id,
-        text=f"{texts.REMINDER}\n{card}",
-        reply_markup=task_card_keyboard(
-            task_id=task_id, action_log_id=None, can_complete=True, can_delete=True
-        ),
-        parse_mode=ParseMode.HTML,
-    )
+    with waiting(f"task:{task_id}", replaces=f"task:{task_id}"):
+        await bot.send_message(
+            chat_id=user.telegram_id,
+            text=f"{texts.REMINDER}\n{card}",
+            reply_markup=task_card_keyboard(
+                task_id=task_id, action_log_id=None, can_complete=True, can_delete=True
+            ),
+            parse_mode=ParseMode.HTML,
+        )
     await uow.commit()
     logger.info("reminder sent", extra={"user_id": user.id, "action": "reminder"})
 
@@ -929,12 +931,13 @@ async def _send_prayer(bot: Bot, uow: UnitOfWork, user: User, day: date, prayer:
     reminder = await take_prayer_reminder(uow, day, prayer)
     if reminder is None:
         return
-    message = await bot.send_message(
-        chat_id=user.telegram_id,
-        text=render_prayer_reminder(reminder, (await user_timezone(uow)).key),
-        reply_markup=prayer_reminder_keyboard(day, prayer),
-        parse_mode=ParseMode.HTML,
-    )
+    with waiting(f"prayer:{day.isoformat()}:{prayer}"):
+        message = await bot.send_message(
+            chat_id=user.telegram_id,
+            text=render_prayer_reminder(reminder, (await user_timezone(uow)).key),
+            reply_markup=prayer_reminder_keyboard(day, prayer),
+            parse_mode=ParseMode.HTML,
+        )
     await note_prayer_message(uow, day, prayer, message.message_id)
     await uow.commit()
     logger.info("prayer reminder sent", extra={"user_id": user.id, "action": "prayer_reminder"})
@@ -992,7 +995,8 @@ async def _send_delayed(
             parts = render_draft(draft, TELEGRAM_TEXT_MAX, apart=sent > 0)
             last = sent == len(parts) - 1
             keyboard = draft_keyboard(draft) if last else None
-            refused = await _send_part(bot, user, parts[sent], keyboard)
+            with waiting(f"send:{event_id}", replaces=f"plan:{event_id}", close=last):
+                refused = await _send_part(bot, user, parts[sent], keyboard)
             await part_sent(uow, event_id, last=last)
             await uow.commit()
     logger.info("delayed message sent", extra={"user_id": user.id, "action": "delayed_message"})

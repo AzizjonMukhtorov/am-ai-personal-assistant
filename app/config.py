@@ -39,6 +39,9 @@ PROMPT_MAX_ALIASES = 10
 PROMPT_MAX_NAME_LENGTH = 80
 PROMPT_MAX_DESCRIPTION_LENGTH = 200
 
+# A bot may delete a message of a private chat only this long after it was sent.
+TELEGRAM_DELETE_HOURS = 48
+
 # Changing more tasks than this at once needs the confirm button.
 BULK_CONFIRM_THRESHOLD = 5
 

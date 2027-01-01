@@ -5,6 +5,7 @@ the result. Buttons of a task card (edit:, card:, `move:<id>:pick`) are in `card
 """
 
 import logging
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -18,7 +19,7 @@ from app.bot import texts
 from app.bot.handlers import card
 from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import View, card_after_undo, redraw
-from app.bot.handlers.messages import Answer, has_link, outcome_answers
+from app.bot.handlers.messages import Answer, has_link, outcome_answers, send_answers
 from app.bot.keyboards import after_press, project_choice_keyboard
 from app.db.models import Project, User
 from app.services.assistant import CallOutcome, pick_task
@@ -219,8 +220,8 @@ async def on_pick_button(
 
     await answer_button(callback, _toast(outcome.message) if isinstance(outcome, Result) else None)
     await _remove_buttons(callback)
-    for text, markup in answers:
-        await send_to_chat(callback, text, markup, ParseMode.HTML)
+    send = partial(send_to_chat, callback, parse_mode=ParseMode.HTML)
+    await send_answers(send, outcome.result if isinstance(outcome, CallOutcome) else None, answers)
 
 
 async def on_recipient_button(
@@ -245,8 +246,8 @@ async def on_recipient_button(
             if not isinstance(drafted, Result):
                 outcome = CallOutcome(tool="draft_message", result=drafted)
                 await remember_results(uow, [outcome])
-                for text, markup in await outcome_answers(uow, outcome):
-                    await _send_draft(callback, text, markup)
+                answers = await outcome_answers(uow, outcome)
+                await send_answers(partial(_send_draft, callback), drafted, answers)
             await uow.commit()
     except NotFound:
         await answer_button(callback, texts.BUTTON_NOT_FOUND)

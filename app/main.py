@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.ai.client import AIClient
 from app.ai.stt import SpeechToText
+from app.bot.clean_chat import install as install_clean_chat
 from app.bot.commands import set_command_menu
 from app.bot.dispatcher import create_dispatcher
 from app.bot.handlers import callbacks, commands, messages, prayer
@@ -119,6 +120,9 @@ def build(settings: Settings) -> Components:
     dispatcher.include_router(command_router)
     dispatcher.include_router(messages.create_router())
     dispatcher.include_router(commands.create_fallback_router())
+    install_clean_chat(
+        bot, dispatcher, session_factory, owner_telegram_id=settings.owner_telegram_id
+    )
     token = settings.notion_token
     # One pace for the queue and the button: the limit of requests is one, too.
     notion = None if token is None else NotionClient(token, http, pace=Pacer())

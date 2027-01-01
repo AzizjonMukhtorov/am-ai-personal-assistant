@@ -501,6 +501,33 @@ class PrayerReminder(Base):
     message_id: Mapped[int | None] = mapped_column(BigInteger)
 
 
+class ChatMessageKind(StrEnum):
+    SHOWN = "shown"  # goes when the next message is there
+    WAITING = "waiting"  # stays till a button under it is pressed
+    MENU = "menu"  # holds the keyboard under the chat
+
+
+class ChatMessage(Base):
+    """A message in the chat with the bot, the owner's own included (F-38e).
+
+    Only what is needed to delete it: the text is never stored.
+    """
+
+    __tablename__ = "chat_messages"
+    __table_args__ = (
+        CheckConstraint("kind IN ('shown', 'waiting', 'menu')", name="chat_messages_kind"),
+    )
+
+    user_id: Mapped[int] = mapped_column(BigInteger, user_fk(), primary_key=True)
+    message_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    kind: Mapped[str] = mapped_column(Text)
+    # The answers to one message of the owner share it.
+    turn: Mapped[str] = mapped_column(Text)
+    # What a waiting message is about, e.g. "task:5": common to all its parts.
+    subject: Mapped[str | None] = mapped_column(Text)
+    sent_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ScheduledEvent(Base):
     """One thing to be done at a moment: so far only a delayed message (F-57)."""
 

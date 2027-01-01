@@ -211,7 +211,11 @@ def without_task(markup: InlineKeyboardMarkup, task_id: int) -> InlineKeyboardMa
     rows = [
         row
         for row in markup.inline_keyboard
-        if not any((b.callback_data or "").split(":")[1:2] == [str(task_id)] for b in row)
+        if not any(
+            (b.callback_data or "").split(":")[1:2] == [str(task_id)]
+            and not (b.callback_data or "").startswith("undo:")  # the ID of an action
+            for b in row
+        )
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
 
@@ -299,6 +303,24 @@ def task_list_keyboard(
         if task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS)
     ]
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def done_tasks_keyboard(
+    tasks: Sequence[tuple[int, int | None]], *, first: int = 1
+) -> InlineKeyboardMarkup:
+    """«Отменить» and «Изменить» per (task, action to undo), with its number in the message."""
+    rows = []
+    for number, (task_id, undo_id) in enumerate(tasks, start=first):
+        buttons = [(texts.BUTTON_EDIT, f"task:{task_id}")]
+        if undo_id is not None:
+            buttons.insert(0, (texts.BUTTON_UNDO, f"undo:{undo_id}"))
+        rows.append(
+            [
+                InlineKeyboardButton(text=f"{number}. {label}", callback_data=data)
+                for label, data in buttons
+            ]
+        )
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def evening_keyboard(

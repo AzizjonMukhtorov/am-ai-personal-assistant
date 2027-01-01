@@ -1,4 +1,4 @@
-"""Buttons of a task card: `edit:<id>`, `card:<id>:<action>[:<value>]`, `move:<id>:pick`.
+"""Buttons of a task card: `edit:`, `card:<id>:<action>[:<value>]`, `move:<id>:pick`, `task:`.
 
 «Изменить» replaces the card's buttons with a menu; a choice in it calls one service and
 redraws the card. The menu's «Назад» carries the ID of the action «Отменить» reverts,
@@ -78,7 +78,9 @@ class View:
 
 def create_router() -> Router:
     router = Router(name="card")
-    router.callback_query.register(on_card_button, F.data.regexp(r"^(edit:|card:|move:\d+:pick$)"))
+    router.callback_query.register(
+        on_card_button, F.data.regexp(r"^(edit:|task:|card:|move:\d+:pick$)")
+    )
     return router
 
 
@@ -168,6 +170,8 @@ def _parse(data: str) -> tuple[int, str, str | None] | None:
     task_id = int(parts[0])
     if prefix == "edit":
         return (task_id, "menu", None) if len(parts) == 1 else None
+    if prefix == "task":
+        return (task_id, "open", None) if len(parts) == 1 else None
     if prefix == "move":
         return task_id, "pick", None
     if len(parts) not in (2, 3) or parts[1] not in VALUES:
@@ -214,6 +218,10 @@ async def _act(
     if action == "back":
         text, markup = await _card(uow, task.id, int(value) if value else None)
         return View(text=text, markup=markup)
+    if action == "open":
+        # From the list of several tasks, which keeps the buttons of the others.
+        text, markup = await _card(uow, task.id)
+        return View(text=text, markup=markup, new_message=True)
     if action == "pick":
         # The button stands under a list, which stays as it is.
         text, _ = await _card(uow, task.id)

@@ -3,8 +3,8 @@
 The context is read in one Unit of Work, the model is asked with no transaction
 open, and the calls run in a second Unit of Work that is committed once. Every
 successful call gets its own answer (a task card, a list of found tasks, a confirm
-prompt or a choice between tasks named in words), a created task naming unknown projects gets an
-offer per name; failed calls are listed in
+prompt or a choice between tasks named in words), but several cards are one list;
+a created task naming unknown projects gets an offer per name; failed calls are listed in
 one message, and the question about a missing due date, if any, comes last.
 A message the model answered closes the due date question it was asked with
 and is remembered with the results of its calls for the next message.
@@ -34,10 +34,14 @@ Nothing the bot says before that path may stop it: the update does not come agai
 """
 
 import logging
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractContextManager, nullcontext
 from dataclasses import replace
+from functools import partial
 from html import escape
 from pathlib import Path
 from typing import Any, Protocol
+from uuid import uuid4
 
 from aiogram import Bot, F, Router
 from aiogram.enums import ParseMode
@@ -66,9 +70,11 @@ from app.ai.prompts import (
 )
 from app.ai.stt import Download, Transcript
 from app.bot import texts
+from app.bot.clean_chat import keep_request, passing, waiting
 from app.bot.keyboards import (
     cancel_send_keyboard,
     confirm_keyboard,
+    done_tasks_keyboard,
     draft_keyboard,
     recipient_pick_keyboard,
     settings_keyboard,
@@ -80,6 +86,7 @@ from app.bot.keyboards import (
 from app.bot.render import (
     format_due,
     render_delayed_whom,
+    render_done_tasks,
     render_draft,
     render_scheduled,
     render_settings,
@@ -90,7 +97,13 @@ from app.bot.render import (
 from app.bot.schedule import Reschedule, apply_schedule
 from app.config import PROJECT_NAME_MAX, TITLE_SHOWN_MAX
 from app.db.models import User
-from app.services.assistant import CallOutcome, Forwarded, execute_calls, task_view
+from app.services.assistant import (
+    CallOutcome,
+    Forwarded,
+    execute_calls,
+    task_brief,
+    task_view,
+)
 from app.services.context import build_ai_context
 from app.services.dialog.service import remember_turn
 from app.services.due_question import ask_due_question, close_due_question
@@ -134,6 +147,9 @@ CARD_TOOLS = frozenset({"create_task", "update_task", "complete_task"})
 
 # Telegram's limit for a message text.
 TELEGRAM_TEXT_MAX = 4096
+
+# Tasks in one message about several: titles of any length fit it.
+LISTED_MAX = 15
 
 # Longest reference to the origin of a forwarded text.
 SOURCE_REF_MAX = 300
@@ -218,6 +234,7 @@ async def on_voice(
             reschedule=reschedule,
         )
     else:
+        keep_request()
         await message.answer(transcript.error or texts.NOTHING_TO_DO, parse_mode=None)
     if notice:
         await message.answer(notice, parse_mode=None)
@@ -226,8 +243,9 @@ async def on_voice(
 async def _show_heard(message: Message, heard: str) -> None:
     """Show the transcript; a refusal is only logged, so that the task is still made."""
     try:
-        for part in split_text(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX):
-            await message.answer(part, parse_mode=None)
+        with passing():
+            for part in split_text(texts.VOICE_HEARD.format(text=heard), TELEGRAM_TEXT_MAX):
+                await message.answer(part, parse_mode=None)
     except TelegramAPIError as exc:
         logger.warning(
             "transcript not shown: %s", type(exc).__name__, extra={"action": "voice_heard"}
@@ -317,6 +335,7 @@ async def _handle(
     prompt = build_messages(context, text, forwarded=forwarded is not None)
     reply = await ai.complete(prompt, tools)
     if not reply.ok:
+        keep_request()
         await message.answer(reply.error or UNAVAILABLE_MESSAGE)
         return
     if _is_broken(reply, text):
@@ -343,6 +362,8 @@ async def _handle(
                 await close_due_question(uow, awaiting.task_id)
             await remember_turn(uow, text, reply=answer, forwarded=forwarded is not None)
             await uow.commit()
+        if answer in (texts.NOTHING_SAVED, texts.NOTHING_TO_DO):
+            keep_request()
         # The model's text is shown as it is: no HTML parsing, no buttons.
         await message.answer(answer, parse_mode=None)
         return
@@ -351,10 +372,7 @@ async def _handle(
         outcomes = await execute_calls(
             uow, reply.tool_calls, forwarded=forwarded, transcript=transcript, said=text
         )
-        answers = []
-        for outcome in outcomes:
-            if outcome.error is None:
-                answers.extend(await outcome_answers(uow, outcome))
+        answers = await _all_answers(uow, [o for o in outcomes if o.error is None])
         if awaiting is not None:
             await close_due_question(uow, awaiting.task_id)
         asked = await ask_due_question(uow, outcomes)
@@ -367,9 +385,11 @@ async def _handle(
     changed = any(o.tool == "update_settings" and o.error is None for o in outcomes)
     applied = not changed or await apply_schedule(reschedule)
 
-    for answer_text, markup in answers:
-        await _send_answer(message, answer_text, markup)
+    for result, parts in answers:
+        await send_answers(partial(_send_answer, message), result, parts)
     failed = [outcome for outcome in outcomes if outcome.error is not None]
+    if failed or recipient_lost:
+        keep_request()
     if failed:
         await message.answer(_failures(failed))
     if recipient_lost:
@@ -444,6 +464,84 @@ async def _send_answer(message: Message, text: str, markup: InlineKeyboardMarkup
         await message.answer(texts.DRAFT_BUTTON_REFUSED, parse_mode=None)
 
 
+async def send_answers(
+    send: Callable[[str, InlineKeyboardMarkup | None], Awaitable[None]],
+    result: object,
+    answers: list[Answer],
+) -> None:
+    """Send the answers of one call. A draft and a delayed message stay in the chat.
+
+    A draft is only there, and so is the button that cancels a delayed message.
+    """
+    draft = f"draft:{uuid4().hex}"
+    for number, (text, markup) in enumerate(answers, start=1):
+        kept: AbstractContextManager[None] = nullcontext()
+        if isinstance(result, Draft):
+            kept = waiting(draft, close=number == len(answers))
+        elif isinstance(result, Scheduled | RecipientChoice) and result.event_id is not None:
+            kept = waiting(f"plan:{result.event_id}")
+        with kept:
+            await send(text, markup)
+
+
+async def _all_answers(
+    uow: UnitOfWork, outcomes: list[CallOutcome]
+) -> list[tuple[object, list[Answer]]]:
+    """(result, its answers) per call; the cards of several tasks are one list."""
+    cards = [outcome for outcome in outcomes if _is_card(outcome)]
+    answers: list[tuple[object, list[Answer]]] = []
+    for outcome in outcomes:
+        found = await outcome_answers(uow, outcome)
+        if len(cards) > 1 and _is_card(outcome):
+            found = found[1:]  # without the card
+            if outcome is cards[0]:
+                answers.append((None, await _task_list(uow, cards)))
+        answers.append((outcome.result, found))
+    return answers
+
+
+def _is_card(outcome: CallOutcome) -> bool:
+    result = outcome.result
+    return outcome.tool in CARD_TOOLS and isinstance(result, Result) and bool(result.entity_ids)
+
+
+async def _task_list(uow: UnitOfWork, cards: list[CallOutcome]) -> list[Answer]:
+    items = []
+    undo: list[tuple[int, int | None]] = []
+    timezone = ""
+    for outcome in cards:
+        result = outcome.result
+        assert isinstance(result, Result)  # see `_is_card`
+        view = await task_view(uow, result.entity_ids[0])
+        timezone = view.timezone
+        items.append((task_brief(uow, view.task), await _card_notes(uow, result, timezone)))
+        undo.append((view.task.id, result.action_log_id))
+    return [
+        (
+            render_done_tasks(
+                items[start : start + LISTED_MAX], timezone, total=len(items), first=start + 1
+            ),
+            done_tasks_keyboard(undo[start : start + LISTED_MAX], first=start + 1),
+        )
+        for start in range(0, len(items), LISTED_MAX)
+    ]
+
+
+async def _card_notes(uow: UnitOfWork, result: Result, timezone: str) -> list[str]:
+    """The reminders just set and the next task of a recurring one."""
+    notes = []
+    if result.remind_at is not None:
+        moments = [format_due(at, has_time=True, timezone=timezone) for at in result.remind_at]
+        when = "; ".join(moments)
+        notes.append(texts.REMIND_AT.format(when=when) if moments else texts.REMINDERS_OFF)
+    if result.next_task_id is not None:
+        following = (await task_view(uow, result.next_task_id)).task
+        assert following.due_at is not None  # a next task always has a date
+        due = format_due(following.due_at, has_time=following.due_has_time, timezone=timezone)
+        notes.append(texts.NEXT_TASK.format(due=due))
+    return notes
+
+
 def has_link(markup: InlineKeyboardMarkup | None) -> bool:
     return markup is not None and any(
         button.url for row in markup.inline_keyboard for button in row
@@ -494,15 +592,7 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
-    if result.remind_at is not None:
-        moments = [format_due(at, has_time=True, timezone=view.timezone) for at in result.remind_at]
-        when = "; ".join(moments)
-        card += "\n" + (texts.REMIND_AT.format(when=when) if moments else texts.REMINDERS_OFF)
-    if result.next_task_id is not None:
-        following = (await task_view(uow, result.next_task_id)).task
-        assert following.due_at is not None  # a next task always has a date
-        due = format_due(following.due_at, has_time=following.due_has_time, timezone=view.timezone)
-        card += "\n" + texts.NEXT_TASK.format(due=due)
+    card = "\n".join([card, *await _card_notes(uow, result, view.timezone)])
     answers: list[Answer] = [
         (
             card,

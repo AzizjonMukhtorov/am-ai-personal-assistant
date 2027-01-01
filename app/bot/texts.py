@@ -34,6 +34,8 @@ MENU_BUTTONS = {
     "tasks": "📋 Все задачи",
 }
 MENU_PROJECTS = "📁 Проекты"
+# The message that holds the buttons under the chat: it is never deleted.
+MENU_ANCHOR = "👇 Списки и проекты — кнопками внизу"
 LIST_EMPTY = {
     "today": "На сегодня задач нет.",
     "week": "На ближайшие 7 дней задач нет.",
@@ -45,6 +47,9 @@ PROJECTS_MORE = "… и ещё {count}"
 NO_PROJECTS = "Проектов пока нет. Чтобы завести, напишите: «создай проект Школа»."
 
 BUTTON_UNDO = "Отменить"
+# Under a draft: the link button does not tell the bot that it was pressed.
+BUTTON_HIDE = "✅ Готово, убрать"
+HIDE_FAILED = "Не получилось удалить: Telegram удаляет только сообщения не старше 48 часов."
 BUTTON_EDIT = "Изменить"
 
 BUTTON_DELETE = "Удалить"
@@ -118,6 +123,8 @@ BUTTON_DONE = "Выполнено"
 BUTTON_TOMORROW = "На завтра"
 NEXT_TASK = "Следующая: {due}"
 NOTHING_FOUND = "Ничего не нашлось."
+# The tasks made or changed by one message.
+TASKS_DONE = "✅ Готово, задач: {count}"
 TASKS_FOUND = "Нашлось задач: {count}"
 TASKS_FOUND_MORE = "Показаны первые {count}, есть ещё. Уточните запрос, чтобы увидеть остальные."
 ASK_DUE = "«{title}» — к какому сроку?"
