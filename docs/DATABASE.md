@@ -23,6 +23,7 @@ erDiagram
     users ||--o{ recipients : owns
     users ||--o{ scheduled_events : owns
     users ||--o{ dialog_messages : owns
+    users ||--o{ chat_messages : sees
     users ||--o{ action_log : owns
     users ||--o{ pending_actions : owns
     users ||--o{ notion_outbox : owns
@@ -280,6 +281,21 @@ PK (`user_id`, `day`, `prayer`).
 | `created_at` | `timestamptz` NOT NULL default `now()` | |
 
 Индекс: `(user_id, created_at)`. В контекст модели попадают не больше 10 последних сообщений за 30 минут (`DIALOG_HISTORY_LIMIT`, `DIALOG_HISTORY_WINDOW_MINUTES`). Пишет `remember_turn` (F-29); при каждой записи сообщения пользователя старше окна и сверх последних 10 удаляются, так что в таблице у пользователя не больше 10 строк.
+
+### chat_messages
+
+Миграция `0014` (F-38e, [ADR-050](DECISIONS.md#adr-050-чистый-чат--новое-сообщение-занимает-место-предыдущих)). Сообщения, которые сейчас в чате с ботом, в том числе от владельца: по ним бот удаляет устаревшие. Текста здесь нет. Строка удаляется вместе с сообщением.
+
+| Колонка | Тип | Примечание |
+| --- | --- | --- |
+| `user_id` | `bigint` NOT NULL | FK → users, `ON DELETE CASCADE` |
+| `message_id` | `bigint` NOT NULL | ID сообщения в Telegram |
+| `kind` | `text` NOT NULL | `shown` — уйдёт со следующим, `waiting` — ждёт нажатия, `menu` — держит кнопки внизу чата (CHECK `chat_messages_kind`) |
+| `turn` | `text` NOT NULL | Общий у ответов на одно сообщение |
+| `subject` | `text` NULL | О чём ждущее сообщение: `task:<id>`, `prayer:<день>:<намаз>`, `draft:<hex>`, `plan:<event_id>`, `send:<event_id>`, `question:<pending_id>`; общий у частей |
+| `sent_at` | `timestamptz` NOT NULL | Старше 48 часов Telegram не удаляет: такие `shown` просто забываются |
+
+PK (`user_id`, `message_id`).
 
 ### action_log
 
