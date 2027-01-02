@@ -295,6 +295,8 @@ class Ambiguous(BaseModel):
 | `current_day(uow, on)`, `jamaat_times(uow, on)`, `paused_days(uow, first, last)` | Напоминания и счёт (F-63 – F-66) | F-62. Намазы дня в месте владельца с поправками; джамаат по `JAMAAT_KEYS` моментами в UTC (`None` — не задан; Зухр и Джума не раньше начала намаза); дни паузы |
 | `mark_prayer(uow, prayer, on=None, status=None)`, `unmark_prayer(uow, prayer, on=None)` | Кнопки, фразы, брифинг (F-64 – F-68) | F-63, `app/services/prayer/marks.py`, [ADR-048](DECISIONS.md#adr-048-отметки-намаза--только-сами-отметки-и-первый-день-счёта). `prayer` — `fajr`, `zuhr`, `asr`, `maghrib`, `isha`, в пятницу и `juma`; `on` — день намазов, по умолчанию идущий; `status` — `on_time` или `qaza`, без него — по времени отметки. `-> MarkResult(prayer, status, changed, day)`. Ошибки (все `InvalidInput`): `PrayerNotStarted` (только если отметки ещё нет), `TooOldToMark` (старше 7 дней), `PrayersDisabled`. Коммитит точка входа |
 | `day_summary(uow, on=None)`, `period_summary(uow, first, last)`, `streak(uow)` | Напоминания, `/namaz`, брифинг и отчёты (F-64 – F-68) | F-63. `DaySummary(on, marks, juma, counted, paused)` с `count`, `on_time`, `qaza`; `PeriodSummary(first, last, days, count, on_time, qaza)` с `total` — только считаемые дни; `streak -> int` |
+| `prayers_today(uow, on=None) -> PrayerToday` | `/namaz` (F-66) | F-66, `app/services/prayer/today.py`. День намазов целиком: `summary`, `lines` (начало, джамаат, отметка, можно ли отметить), `streak`, место, пояса, предварительное ли время, идёт ли уже счёт. Выключено — `PrayersDisabled` |
+| `correct_mark(uow, prayer, status, on=None)` | Кнопка «вовремя» под `/namaz` | F-66, `marks.py`. Меняет только существующую отметку, новую не ставит |
 | `current_date(uow)`, `prayer_bounds(uow, on, prayer)`, `counted_from(uow)`, `lock_settings(uow)` | Отметки и напоминания | F-63, `preferences.py`. Идущий день намазов (от Фаджра до Фаджра); начало и конец намаза моментами в UTC (`None` — нет времён); первый считаемый день (`None` — намаз выключен). `lock_settings` блокирует строку настроек и записывает первый день счёта, если он ещё пуст: любое изменение настроек намаза и отметок начинается с неё |
 | `due_prayer_reminders(uow)`, `take_prayer_reminder(uow, day, prayer)`, `note_prayer_message(uow, day, prayer, message_id)`, `hold_unmarked(uow, day, prayer)` | Задание `prayers` (`send_prayer_reminders` в `app/scheduler/jobs.py`) | F-64, `app/services/prayer/reminders.py`, [ADR-049](DECISIONS.md#adr-049-первое-напоминание--проверка-раз-в-минуту-и-запас-для-предварительного-времени). Что пора напомнить сейчас: `PrayerReminder(day, prayer, key, start, jamaat, preliminary)`, `key` — `juma` в пятницу вместо `zuhr`, `jamaat` — `None`, если джамаата нет или он не раньше конца намаза. `take_prayer_reminder` проверяет всё заново и записывает напоминание отправленным (`None` — уже не нужно); коммит — после того, как Telegram принял сообщение F-65 ([ADR-050](DECISIONS.md#adr-050-второе-напоминание--одно-сообщение-когда-пора-обоим)): у `PrayerReminder` ещё `first`, `second` (что несёт сообщение: одно из напоминаний или оба), `streak` и `first_message_id` — у первого, отправленного раньше, надо убрать кнопки. `hold_unmarked -> bool`: False, если намаз отмечен, иначе отметить его нельзя до конца транзакции |
 | `PrayerTableLoader(session_factory).run()` | `start_prayer_table` в `app/main.py` | F-60, `app/services/prayer/loader.py`. При запуске и раз в сутки берёт месяцы с shuroiulamo.tj (`app/prayer/shuroiulamo.py`); `load() -> int` — сколько месяцев записано; неудавшиеся месяцы повторяет в тот же день, до шести раз (`PRAYER_RETRY_PAUSES_S`), поэтому при сбое длится до 16 часов |
@@ -342,10 +344,11 @@ class Ambiguous(BaseModel):
 
 ## Команды Telegram (F-38a)
 
-Меню — `COMMANDS` в `app/bot/commands.py`: только `/settings`, `/help`, `/start` (F-38d, решение владельца). Остальные команды открываются кнопками внизу чата, но работают и набранные вручную. Меню регистрируется при запуске (`set_command_menu`; ошибка Telegram только пишется в лог). Модель не вызывается.
+Меню — `COMMANDS` в `app/bot/commands.py`: только `/namaz`, `/settings`, `/help`, `/start` (F-38d и F-66, решения владельца). Остальные команды открываются кнопками внизу чата, но работают и набранные вручную. Меню регистрируется при запуске (`set_command_menu`; ошибка Telegram только пишется в лог). Модель не вызывается.
 
 | Команда | Ответ |
 | --- | --- |
+| `/namaz` | День намазов: время, джамаат, отметки, счёт, серия и кнопки `namaz:`; выключенный намаз предлагает включить (F-66) |
 | `/start`, `/help` | Примеры фраз и список команд меню |
 | `/today` | Открытые задачи со сроком сегодня |
 | `/week` | Открытые задачи со сроком от сегодня на 7 дней |
@@ -401,6 +404,7 @@ class Ambiguous(BaseModel):
 | `nmz:j:<место>:<намаз>[:<±минуты>\|start\|off]` | Джамаат намаза: экран / сдвинуть / в начале намаза / убрать |
 | `nmz:c:<место>:<намаз>:<±минуты>` / `nmz:rem:<намаз>:<0\|1>` / `nmz:pause:<0\|1\|3\|7>` | Поправка / напоминание / пауза на дни, `0` — снять |
 | `pray:<m\|u\|s>:<день ISO>:<намаз>` | Под напоминаниями (F-64, F-65): «Прочитал» / «Отменить» / кнопка «✅ Аср, 3 из 5», перерисовывает как есть. День — день намазов из сообщения. Отказ: время не наступило, старше 7 дней, намаз выключен |
+| `namaz:<m\|u\|t>:<день ISO>:<намаз>` | Под `/namaz` (F-66): «Прочитал» / «Отменить» / каза исправить на «вовремя»; сообщение перерисовывается за тот же день |
 | `set:rebase` / `set:rebase:<pending_id>` | Спросить, создать ли заново удалённые базы Notion / создать; `pending_id` — 32 hex-цифры. Отказ — `reject:<pending_id>` |
 
 **Кнопки карточки (F-38c).** Обработчик — `app/bot/handlers/card.py`. После действия карточка перерисовывается, «Отменить» отменяет последнее изменение.
