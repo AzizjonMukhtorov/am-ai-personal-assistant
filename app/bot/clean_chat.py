@@ -10,7 +10,9 @@ together: the second must not take away the first before it is read.
 
 Messages are deleted only after the new one is in the chat. The ones marked with `waiting` stay
 till a button under them is pressed. The keyboard under the chat lives on a short message of its
-own, as Telegram clients take the keyboard away together with its message.
+own, as Telegram clients take the keyboard away together with its message. Every turn that says
+something brings it anew: the bot is not told when the owner clears the chat or folds the
+keyboard.
 
 A failure here is only logged: keeping the chat clean must not cost the owner an answer.
 """
@@ -213,10 +215,9 @@ class CleanChat(BaseRequestMiddleware):
                 return await make_request(bot, method)
             turn = Turn(user_id, id=self._together())
         assert turn is not None
-        if isinstance(method.reply_markup, ReplyKeyboardMarkup):
-            with _quietly("menu not sent"):
-                if not turn.menu_sent:
-                    await self._send_menu(turn, method.reply_markup)
+        with _quietly("menu not sent"):
+            await self._bring_menu(turn, renew=alone)
+            if isinstance(method.reply_markup, ReplyKeyboardMarkup):
                 method = method.model_copy(update={"reply_markup": None})
         if mark.close:
             method = method.model_copy(update={"reply_markup": _with_close(method.reply_markup)})
@@ -258,13 +259,23 @@ class CleanChat(BaseRequestMiddleware):
             )
             await uow.commit()
 
-    async def _send_menu(self, turn: Turn, keyboard: ReplyKeyboardMarkup) -> None:
-        """A new message that holds the keyboard; the old one goes at the end of the turn."""
+    async def _bring_menu(self, turn: Turn, *, renew: bool) -> None:
+        """A new message that holds the keyboard, once a turn; the old one goes at its end.
+
+        With `renew` only if there was one before: the first comes with an answer to the owner.
+        """
+        if turn.menu_sent:
+            return
+        async with self._uow(turn.user_id) as uow:
+            # Messages of the jobs that come together are one turn, but not one `Turn`.
+            last = await uow.chat.menu_turn()
+        if last == turn.id or (renew and last is None):
+            return
         session = self._bot.session
         method = SendMessage(
             chat_id=self._owner,
             text=texts.MENU_ANCHOR,
-            reply_markup=keyboard,
+            reply_markup=menu_keyboard(),
             disable_notification=True,
         )
         # Past this middleware, which would take it for an answer.
@@ -299,10 +310,7 @@ class CleanChat(BaseRequestMiddleware):
             with _quietly("request not noted"):
                 async with self._uow(user_id) as uow:
                     await note_message(uow, turn.request, kind=ChatMessageKind.SHOWN, turn=turn.id)
-                    has_menu = await uow.chat.has_menu()
                     await uow.commit()
-                if not has_menu:
-                    await self._send_menu(turn, menu_keyboard())
         return turn
 
     async def end(self, turn: Turn, *, handled: bool) -> None:

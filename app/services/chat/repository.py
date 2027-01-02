@@ -38,15 +38,17 @@ class ChatRepository:
     async def get(self, message_id: int) -> ChatMessage | None:
         return await self._session.get(ChatMessage, (self._user_id, message_id))
 
-    async def has_menu(self) -> bool:
-        found = await self._session.scalar(
-            select(ChatMessage.message_id)
+    async def menu_turn(self) -> str | None:
+        """The turn that brought the keyboard under the chat."""
+        found: str | None = await self._session.scalar(
+            select(ChatMessage.turn)
             .where(
                 ChatMessage.user_id == self._user_id, ChatMessage.kind == ChatMessageKind.MENU.value
             )
+            .order_by(ChatMessage.message_id.desc())
             .limit(1)
         )
-        return found is not None
+        return found
 
     async def release_menus(self) -> None:
         await self._release(ChatMessage.kind == ChatMessageKind.MENU.value)
