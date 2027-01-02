@@ -11,9 +11,11 @@ from app.config import TITLE_SHOWN_MAX
 from app.db.models import MarkStatus, Task, TaskKind, TaskPriority, TaskStatus
 from app.services.context import ProjectContext
 from app.services.errors import InvalidInput
+from app.services.prayer.marks import JUMA, MarkResult
 from app.services.prayer.preferences import PrayerView
 from app.services.prayer.reminders import PrayerReminder
 from app.services.prayer.today import PrayerToday
+from app.services.prayer.wait import PrayerStart, PrayerWait
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
     MISSING_PAGE,
@@ -354,7 +356,11 @@ def render_settings(view: SettingsView, *, notion_configured: bool | None = None
 
 def days_in_words(number: int) -> str:
     """«1 день», «2 дня», «5 дней»."""
-    one, few, many = texts.DAY_FORMS
+    return _in_words(number, texts.DAY_FORMS)
+
+
+def _in_words(number: int, forms: tuple[str, str, str]) -> str:
+    one, few, many = forms
     if number % 100 in range(11, 15):
         return f"{number} {many}"
     last = number % 10
@@ -429,6 +435,67 @@ def render_prayers_today(today: PrayerToday) -> str:
         if today.place_timezone != today.user_timezone:
             lines.append(texts.PRAYER_ZONE_SHOWN.format(zone=escape(today.user_timezone)))
     return "\n".join(lines)
+
+
+def prayer_key(result: MarkResult) -> str:
+    """The name a marked prayer goes by: Juma for the Zuhr of a Friday."""
+    return JUMA if result.day.juma and result.prayer == "zuhr" else result.prayer
+
+
+def render_prayer_marked(result: MarkResult) -> str:
+    """The answer to «прочитал аср» (HTML): the prayer, the count and the day it is of."""
+    on = result.day.on
+    name = texts.PRAYER_NAMES[prayer_key(result)]
+    marked = texts.BUTTON_PRAYER_MARKED.format(name=name, count=result.day.count)
+    if result.status == MarkStatus.QAZA:
+        marked = texts.PRAYER_SAID_QAZA.format(marked=marked)
+    return f"{marked}\n{WEEKDAYS[on.weekday()]}, {on.day} {MONTHS[on.month - 1]}"
+
+
+def render_prayer_wait(wait: PrayerWait) -> str:
+    """How long it is until a prayer (HTML), the times on the clocks of the owner."""
+    begun, following = wait.begun, wait.following
+    lines = []
+    if begun is not None:
+        feminine = begun.key in texts.FEMININE_PRAYERS
+        line = texts.PRAYER_BEGUN_FEMININE if feminine else texts.PRAYER_BEGUN
+        lines.append(line.format(name=texts.PRAYER_NAMES[begun.key], at=_start_at(begun, wait)))
+    if following is not None and wait.minutes is not None:
+        name = texts.PRAYER_NAMES_OF[following.key]
+        if begun is not None and begun.key == following.key:
+            feminine = following.key in texts.FEMININE_PRAYERS
+            name = (texts.PRAYER_NEXT_FEMININE if feminine else texts.PRAYER_NEXT).format(name=name)
+        left = _minutes_left(wait.minutes)
+        lines.append(texts.PRAYER_LEFT.format(name=name, left=left, at=_start_at(following, wait)))
+    else:
+        line = texts.PRAYER_LEFT_NO_TIMES if begun is None else texts.PRAYER_LEFT_NO_NEXT
+        lines.append(line.format(place=escape(wait.place_name)))
+    shown = following or begun
+    if shown is not None:
+        if shown.preliminary:
+            lines.append(texts.PRAYER_PRELIMINARY)
+        if wait.place_timezone != wait.user_timezone:
+            lines.append(texts.PRAYER_ZONE_SHOWN.format(zone=escape(wait.user_timezone)))
+    return "\n".join(lines)
+
+
+def _minutes_left(minutes: int) -> str:
+    """«42 минуты», from an hour on «95 минут (1 ч 35 мин)» (the owner's decision)."""
+    text = _in_words(minutes, texts.PRAYER_MINUTE_FORMS)
+    hours, rest = divmod(minutes, 60)
+    if not hours:
+        return text
+    return f"{text} ({hours} ч {rest} мин)" if rest else f"{text} ({hours} ч)"
+
+
+def _start_at(start: PrayerStart, wait: PrayerWait) -> str:
+    """«в 15:23», with the day if it is not today for the owner."""
+    zone = ZoneInfo(wait.user_timezone)
+    local = start.at.astimezone(zone)
+    shift = (local.date() - wait.now.astimezone(zone).date()).days
+    near = {0: texts.PRAYER_AT, 1: texts.PRAYER_AT_TOMORROW, -1: texts.PRAYER_AT_YESTERDAY}
+    day = f"{local.day} {MONTHS[local.month - 1]}"
+    return near.get(shift, texts.PRAYER_AT_DAY).format(time=f"{local:%H:%M}", day=day)
 
 
 def _clock(moment: datetime | None, view: PrayerView) -> str:

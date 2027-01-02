@@ -67,6 +67,14 @@ class PrayerView:
 
 
 @dataclass(frozen=True)
+class JamaatSaved:
+    """A jamaat changed by a phrase and the settings after it."""
+
+    key: str  # of `JAMAAT_KEYS`
+    view: PrayerView
+
+
+@dataclass(frozen=True)
 class _Current:
     row: UserSettings
     place: Place

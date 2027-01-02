@@ -284,6 +284,35 @@ class Ambiguous(BaseModel):
 
 **Реализация (F-47).** `update_settings(uow, UpdateSettingsData) -> Result` (`app/services/settings/service.py`): меняет только переданные поля, все или ни одного. `evening_briefing_time` раньше `EVENING_EARLIEST = 05:00` → `NightEveningTime` (наследник `InvalidInput`, бот объясняет причину и просит другое время); проверка в сервисе, поэтому действует и для фразы, и для кнопки. Пояс — из `zoneinfo.available_timezones()`, кроме `localtime` и `Factory`. `settings_view(uow) -> SettingsView` — для `/settings`; `notion_broken` — поля, из-за которых синхронизация с Notion приостановлена, по последней проверке (F-53), их же показывает «Проверить Notion». При новом поясе задачи без времени, включая закрытые и архивные, сохраняют местную дату: `keep_local_dates(uow, old, new)` (`app/services/tasks/zone_change.py`) в той же транзакции пересчитывает `due_at`, неотправленные автоматические напоминания накануне и сроки в `action_log` ([ADR-029](DECISIONS.md#adr-029-смена-пояса-сохраняет-дату-задач-без-времени)). В `action_log` настройки не пишутся, «Отменить» у них нет. Планировщик сервис не трогает: точка входа после коммита вызывает `reschedule(scheduler, session_factory)` (`app/scheduler/jobs.py`) через `apply_schedule` (`app/bot/schedule.py`); при его сбое настройки остаются сохранёнными, бот пишет, что расписание обновится после перезапуска. На фразу бот отвечает списком настроек с кнопками. Подключение Notion из настроек — F-49 ([ADR-026](DECISIONS.md#adr-026-настройки-перепланирование-после-записи-отметки-об-отправленном)).
 
+### `mark_prayer`
+
+| Аргумент | Тип | |
+| --- | --- | --- |
+| `prayer` | `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha` | обязательный |
+| `day` | `YYYY-MM-DD` | день намазов; нет — идущий день |
+| `status` | `on_time`, `qaza` | только если владелец сам сказал «вовремя» или «каза»; нет — по времени отметки |
+
+**Реализация (F-67).** `mark_prayer` из `app/services/prayer/marks.py` со всеми его проверками (ниже). Ответ — отметка, счёт и день, кнопки `namaz:`: нажатие превращает сообщение в `/namaz` этого дня. Идущий день намазов модель видит в контексте («День намазов: …», `AIContext.prayer_day`), пока намаз включён.
+
+### `set_jamaat`
+
+| Аргумент | Тип |
+| --- | --- |
+| `prayer` | как у `mark_prayer`; `zuhr` и `juma` — разные времена |
+| `time` | `HH:MM`, часы пояса владельца |
+
+**Реализация (F-67).** `set_jamaat` из `app/services/prayer/preferences.py`: вне границ намаза — `JamaatOutOfBounds`, нет времени на день — `NoPrayerTimes`. `-> JamaatSaved(key, view)`, ответ — карточка джамаата с кнопками `nmz:j:`. Работает и при выключенном намазе.
+
+### `time_to_prayer`
+
+| Аргумент | Тип |
+| --- | --- |
+| `prayer` | как у `mark_prayer` |
+
+**Реализация (F-67).** `time_to_prayer(uow, prayer) -> PrayerWait` (`app/services/prayer/wait.py`), только чтение. `following` — ближайшее будущее начало (`None` — на нужный день нет времени), `begun` — сегодняшнее начало, если оно уже было, или намаз, который ещё идёт после полуночи. `minutes` — до начала, начатая минута считается целой. Зухр пятницы — `juma`; `juma` ищется по пятницам.
+
+Если намаз выключен, `mark_prayer` и `time_to_prayer` дают `PrayersDisabled`, и бот предлагает включить его кнопкой. Ответ модели о намазе без вызова функции владельцу не показывается (`leaves_prayer` в `app/ai/prompts.py`).
+
 ## Внутренние функции (не для ИИ)
 
 **Очередь Notion (F-50).** `NotionSync(session_factory, client)` (`app/services/notion/sync.py`): `run()` — бесконечный цикл, его запускает `start_sync` в `app/main.py` при заданном `NOTION_TOKEN` и отменяет `close`; `run_once() -> int` — отправить всё, чему пришло время, и вернуть число отправленных записей. Запросы — `app/notion/pages.py`, очередь в базе — `uow.outbox` (`app/services/notion/repository.py`). Правила — [ADR-030](DECISIONS.md#adr-030-очередь-notion-отправляет-запись-как-она-есть-изменённые-поля-берёт-из-журнала).

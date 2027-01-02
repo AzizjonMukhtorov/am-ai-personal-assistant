@@ -140,6 +140,9 @@ TOOL_LABELS = {
     "add_recipient": "добавить получателя",
     "draft_message": "подготовить сообщение",
     "update_settings": "изменить настройки",
+    "mark_prayer": "отметить намаз",
+    "set_jamaat": "изменить джамаат",
+    "time_to_prayer": "узнать время намаза",
 }
 TOOL_UNKNOWN_LABEL = "действие"
 
@@ -349,6 +352,42 @@ PRAYER_OFF_OFFER = (
 BUTTON_PRAYER_DAY_READ = "Прочитал: {name}"
 BUTTON_PRAYER_DAY_UNDO = "Отменить: {name}"
 BUTTON_PRAYER_DAY_ON_TIME = "{name}: вовремя"
+# The prayers by a phrase (F-67).
+PRAYER_SAID_QAZA = "{marked} (каза)"
+PRAYER_JAMAAT_SAVED = "Время джамаата сохранено."
+PRAYER_SAID_OFF = "Намаз сейчас выключен: напоминаний не будет."
+PRAYER_NAMES_OF = {
+    "fajr": "Фаджра",
+    "zuhr": "Зухра",
+    "juma": "Джумы",
+    "asr": "Асра",
+    "maghrib": "Магриба",
+    "isha": "Иши",
+}
+PRAYER_BEGUN = "{name} уже начался {at}."
+PRAYER_BEGUN_FEMININE = "{name} уже началась {at}."
+PRAYER_LEFT = "До {name} {left}, начало {at}."
+PRAYER_NEXT = "следующего {name}"
+PRAYER_NEXT_FEMININE = "следующей {name}"
+PRAYER_MINUTE_FORMS = ("минута", "минуты", "минут")
+PRAYER_AT = "в {time}"
+PRAYER_AT_TOMORROW = "завтра в {time}"
+PRAYER_AT_YESTERDAY = "вчера в {time}"
+PRAYER_AT_DAY = "{day} в {time}"
+PRAYER_LEFT_NO_TIMES = "Для места «{place}» нет времени намазов на этот день."
+PRAYER_LEFT_NO_NEXT = "Когда следующий, не знаю: для места «{place}» нет времени намазов."
+PRAYER_NOT_UNDERSTOOD = (
+    "🕌 Не понял про намаз, поэтому ничего не отметил и не посчитал. "
+    "Напишите ещё раз, например «прочитал аср», или откройте /namaz."
+)
+REASON_PRAYER_NOT_STARTED = (
+    "время ещё не наступило. Если намаз за вчера, так и напишите: «прочитал вчерашнюю ишу»"
+)
+REASON_PRAYER_TOO_OLD = "отметить можно только за последние {days} дней"
+REASON_JAMAAT_BOUNDS = (
+    "это время вне границ намаза. Границы показаны в /settings → «Намаз» → «Джамаат»"
+)
+REASON_NO_PRAYER_TIMES = "нет времени намазов на этот день, джамаат не проверить"
 SETTINGS_LANGUAGE = "Язык хранения задач: русский"
 SETTINGS_HINT = "Другое время или пояс можно написать словами: «перенеси утренний брифинг на 7:30»."
 SETTINGS_NOTION_ON = "Notion: подключён"
