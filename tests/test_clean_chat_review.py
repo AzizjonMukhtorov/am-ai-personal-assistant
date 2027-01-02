@@ -490,7 +490,7 @@ async def test_a_failure_halfway_keeps_what_came_before(session_factory: Factory
     cards: list[str] = []
 
     def only_the_card(method: TelegramMethod[Any]) -> Exception | None:
-        if isinstance(method, SendMessage):
+        if isinstance(method, SendMessage) and method.text != texts.MENU_ANCHOR:
             if cards:
                 return TelegramNetworkError(method=method, message="no network")
             cards.append(method.text)
