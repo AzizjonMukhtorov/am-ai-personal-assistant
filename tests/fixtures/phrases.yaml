@@ -222,6 +222,58 @@ cases:
         args:
           task_ref: {query: {contains: логотип}}
 
+  # --- prayers (F-67) --------------------------------------------------------------------------
+  - id: prayer_read
+    now: 2026-03-06T16:30
+    text: прочитал аср
+    expect:
+      - tool: mark_prayer
+        args:
+          prayer: asr
+          day: {absent: true}
+
+  - id: prayer_made_up
+    now: 2026-03-06T14:30
+    text: восполнил вчерашний фаджр
+    expect:
+      - tool: mark_prayer
+        args:
+          prayer: fajr
+          day: "2026-03-05"
+
+  - id: prayer_jamaat
+    now: 2026-03-06T14:30
+    text: джамаат Фаджра теперь в 5:30
+    expect:
+      - tool: set_jamaat
+        args:
+          prayer: fajr
+          time: "05:30"
+
+  - id: prayer_how_long
+    now: 2026-03-06T14:30
+    text: сколько осталось до асра
+    expect:
+      - tool: time_to_prayer
+        args:
+          prayer: asr
+
+  - id: prayer_in_how_long
+    now: 2026-03-06T14:30
+    text: через сколько магриб
+    expect:
+      - tool: time_to_prayer
+        args:
+          prayer: maghrib
+
+  - id: read_a_book_is_a_task
+    now: 2026-03-06T14:30
+    text: напомни прочитать книгу
+    expect:
+      - tool: create_task
+        args:
+          title: {contains: книг}
+
   # --- not about tasks --------------------------------------------------------------------------
   - id: small_talk
     now: 2026-03-06T14:30
