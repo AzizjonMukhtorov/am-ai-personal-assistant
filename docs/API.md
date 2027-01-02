@@ -47,7 +47,7 @@ class Ambiguous(BaseModel):
 
 ## Функции для ИИ (function calling)
 
-**Реестр (F-21).** `app/services/tools.py`: `TOOLS` — имя → Pydantic-схема аргументов (8 функций этого раздела, лишние поля запрещены); `tool_definitions()` — описания в формате OpenAI для `AIClient.complete`; `parse_call(name, arguments) -> ParsedCall` проверяет форму: неизвестная функция → `UnknownTool` (наследник `InvalidInput`), лишнее поле, неверный enum, дата не в ISO 8601, пустая строка, `task_ref` без ровно одного из `id` / `query`, `limit` вне 1–100 → `InvalidInput`. Текст ошибки не повторяет присланное: значения не выводятся, каждая часть пути (в том числе имя лишнего поля) обрезается до 40 символов, ошибок — не больше трёх. Явный `null` в `update_task.changes` разрешён только для `description`, `due`, `recurrence` (очищает поле), в `update_settings` запрещён везде. Схемы для модели плоские: без `$ref`/`$defs`, `title` и вариантов с `null`, у каждого поля есть описание на русском. `user_id` из аргументов модели (и из `changes`) молча отбрасывается — пользователь берётся из UoW. `await check_call(uow, call)` сверяет с данными пользователя: `task_ref.id` — своя неархивная задача, иначе `NotFound`; названия категорий (`category`, `categories`, `default_category`) — системные или свои без учёта регистра, иначе `InvalidInput`. `task_ref.query` и имена проектов здесь не разбираются (поиск — F-27/F-28, неизвестный проект — F-26). Даты остаются строками — перевод в UTC и проверка окна — `normalize_due` (F-22, см. «Внутренние функции»).
+**Реестр (F-21).** `app/services/tools.py`: `TOOLS` — имя → Pydantic-схема аргументов (12 функций этого раздела, лишние поля запрещены); `tool_definitions()` — описания в формате OpenAI для `AIClient.complete`; `parse_call(name, arguments) -> ParsedCall` проверяет форму: неизвестная функция → `UnknownTool` (наследник `InvalidInput`), лишнее поле, неверный enum, дата не в ISO 8601, пустая строка, `task_ref` без ровно одного из `id` / `query`, `limit` вне 1–100 → `InvalidInput`. Текст ошибки не повторяет присланное: значения не выводятся, каждая часть пути (в том числе имя лишнего поля) обрезается до 40 символов, ошибок — не больше трёх. Явный `null` в `update_task.changes` разрешён только для `description`, `due`, `recurrence` (очищает поле), в `update_settings` запрещён везде. Схемы для модели плоские: без `$ref`/`$defs`, `title` и вариантов с `null`, у каждого поля есть описание на русском. `user_id` из аргументов модели (и из `changes`) молча отбрасывается — пользователь берётся из UoW. `await check_call(uow, call)` сверяет с данными пользователя: `task_ref.id` — своя неархивная задача, иначе `NotFound`; названия категорий (`category`, `categories`, `default_category`) — системные или свои без учёта регистра, иначе `InvalidInput`. `task_ref.query` и имена проектов здесь не разбираются (поиск — F-27/F-28, неизвестный проект — F-26). Даты остаются строками — перевод в UTC и проверка окна — `normalize_due` (F-22, см. «Внутренние функции»).
 
 **Выполнение (F-24).** `app/services/assistant.py`: `execute_calls(uow, calls, *, forwarded=None, transcript=None, said=None) -> list[CallOutcome]` — по одному итогу на вызов в том же порядке: `CallOutcome(tool, result: Result | PendingAction | Ambiguous | TaskList | Draft | RecipientChoice | None, error: ServiceError | None, unknown_projects)`. Вызов: `parse_call` → `check_call` → разбор имён и дат → сервис; у каждого вызова свой savepoint, ошибка (`ServiceError`, в том числе ошибка схемы как `InvalidInput`) откатывает только его. `create_task`: категория по имени без учёта регистра (`CategoryRepository.get_by_name`), проекты — активные по имени или псевдониму, неизвестные не мешают задаче и попадают в `unknown_projects` (кнопки — F-26, ниже); нет категории и нет проекта с категорией по умолчанию → `FALLBACK_CATEGORY` (`Personal`). `update_task` / `complete_task` / `delete_task` — по `task_ref.id` или `task_ref.query` (F-28): запрос ищется `search_text` (свои неархивные задачи, для `complete_task` — только `todo` / `in_progress`); одно совпадение → вызов выполняется; ни одного → `NoMatch`; несколько → `CallOutcome.result = Ambiguous`, ничего не меняется, вызов без `task_ref` сохраняется ожидающим действием `pick_task` `{tool, arguments, candidates}` (не больше `TASK_PICK_LIMIT = 5` кандидатов, лучшие по `ts_rank`). `pick_task(uow, pending_id, task_id) -> CallOutcome | Result` выполняет сохранённый вызов с `task_ref.id` заново через `parse_call` / `check_call`: задача не из кандидатов или чужое действие → `NotFound`, истёкшее → `PendingExpired`, повторный выбор → `Result` «Действие уже выполнено» без изменений. Кнопка `confirm:` с ID выбора ничего не выполняет (`InvalidInput`). `search_tasks` → `TaskList` (F-36). `create_project` → `PendingAction` (F-37). `draft_message` — F-56, ниже; `update_settings` — F-47, ниже. `task_view(uow, task_id) -> TaskView(task, category, projects, timezone)` — данные для карточки. Коммитит точка входа.
 
@@ -283,6 +283,35 @@ class Ambiguous(BaseModel):
 | `storage_language` | `ru` (MVP) |
 
 **Реализация (F-47).** `update_settings(uow, UpdateSettingsData) -> Result` (`app/services/settings/service.py`): меняет только переданные поля, все или ни одного. `evening_briefing_time` раньше `EVENING_EARLIEST = 05:00` → `NightEveningTime` (наследник `InvalidInput`, бот объясняет причину и просит другое время); проверка в сервисе, поэтому действует и для фразы, и для кнопки. Пояс — из `zoneinfo.available_timezones()`, кроме `localtime` и `Factory`. `settings_view(uow) -> SettingsView` — для `/settings`; `notion_broken` — поля, из-за которых синхронизация с Notion приостановлена, по последней проверке (F-53), их же показывает «Проверить Notion». При новом поясе задачи без времени, включая закрытые и архивные, сохраняют местную дату: `keep_local_dates(uow, old, new)` (`app/services/tasks/zone_change.py`) в той же транзакции пересчитывает `due_at`, неотправленные автоматические напоминания накануне и сроки в `action_log` ([ADR-029](DECISIONS.md#adr-029-смена-пояса-сохраняет-дату-задач-без-времени)). В `action_log` настройки не пишутся, «Отменить» у них нет. Планировщик сервис не трогает: точка входа после коммита вызывает `reschedule(scheduler, session_factory)` (`app/scheduler/jobs.py`) через `apply_schedule` (`app/bot/schedule.py`); при его сбое настройки остаются сохранёнными, бот пишет, что расписание обновится после перезапуска. На фразу бот отвечает списком настроек с кнопками. Подключение Notion из настроек — F-49 ([ADR-026](DECISIONS.md#adr-026-настройки-перепланирование-после-записи-отметки-об-отправленном)).
+
+### `mark_prayer`
+
+| Аргумент | Тип | |
+| --- | --- | --- |
+| `prayer` | `fajr`, `zuhr`, `juma`, `asr`, `maghrib`, `isha` | обязательный |
+| `day` | `YYYY-MM-DD` | день намазов; нет — идущий день |
+| `status` | `on_time`, `qaza` | только если владелец сам сказал «вовремя» или «каза»; нет — по времени отметки |
+
+**Реализация (F-67).** `mark_prayer` из `app/services/prayer/marks.py` со всеми его проверками (ниже). Ответ — отметка, счёт и день, кнопки `namaz:`: нажатие превращает сообщение в `/namaz` этого дня. Идущий день намазов модель видит в контексте («День намазов: …», `AIContext.prayer_day`), пока намаз включён.
+
+### `set_jamaat`
+
+| Аргумент | Тип |
+| --- | --- |
+| `prayer` | как у `mark_prayer`; `zuhr` и `juma` — разные времена |
+| `time` | `HH:MM`, часы пояса владельца |
+
+**Реализация (F-67).** `set_jamaat` из `app/services/prayer/preferences.py`: вне границ намаза — `JamaatOutOfBounds`, нет времени на день — `NoPrayerTimes`. `-> JamaatSaved(key, view)`, ответ — карточка джамаата с кнопками `nmz:j:`. Работает и при выключенном намазе.
+
+### `time_to_prayer`
+
+| Аргумент | Тип |
+| --- | --- |
+| `prayer` | как у `mark_prayer` |
+
+**Реализация (F-67).** `time_to_prayer(uow, prayer) -> PrayerWait` (`app/services/prayer/wait.py`), только чтение. `following` — ближайшее будущее начало (`None` — на нужный день нет времени), `begun` — сегодняшнее начало, если оно уже было, или намаз, который ещё идёт после полуночи. `minutes` — до начала, начатая минута считается целой. Зухр пятницы — `juma`; `juma` ищется по пятницам.
+
+Если намаз выключен, `mark_prayer` и `time_to_prayer` дают `PrayersDisabled`, и бот предлагает включить его кнопкой. Ответ модели о намазе без вызова функции владельцу не показывается (`leaves_prayer` в `app/ai/prompts.py`).
 
 ## Внутренние функции (не для ИИ)
 

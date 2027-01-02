@@ -14,6 +14,9 @@ from zoneinfo import ZoneInfo
 from app.config import DIALOG_HISTORY_LIMIT, DIALOG_HISTORY_WINDOW_MINUTES
 from app.db.models import DialogMessage
 from app.services.assistant import CallOutcome
+from app.services.prayer.marks import MarkResult
+from app.services.prayer.preferences import JamaatSaved
+from app.services.prayer.wait import PrayerWait
 from app.services.results import (
     Ambiguous,
     Draft,
@@ -119,6 +122,15 @@ async def _describe(uow: UnitOfWork, outcome: CallOutcome) -> str:
         summary = " ".join(result.summary.split())
         line = f"{outcome.tool}: ждёт подтверждения кнопкой — {summary}"
         return line + await _tasks_suffix(uow, task_ids)
+    if isinstance(result, MarkResult):
+        return (
+            f"{outcome.tool}: отмечен намаз {result.prayer} за {result.day.on.isoformat()} "
+            f"({result.status}), {result.day.count} из 5"
+        )
+    if isinstance(result, JamaatSaved):
+        return f"{outcome.tool}: сохранено время джамаата, намаз {result.key}"
+    if isinstance(result, PrayerWait):
+        return f"{outcome.tool}: показано, сколько осталось до намаза {result.prayer}"
     assert isinstance(result, Result)
     return f"{outcome.tool}: {result.message}" + await _tasks_suffix(uow, result.entity_ids)
 

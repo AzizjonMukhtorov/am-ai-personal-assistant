@@ -588,14 +588,25 @@ def prayers_today_keyboard(today: PrayerToday) -> InlineKeyboardMarkup | None:
         name = texts.PRAYER_NAMES[line.key]
         of = f"{today.summary.on.isoformat()}:{line.prayer}"
         if line.status is not None:
-            row = [_button(texts.BUTTON_PRAYER_DAY_UNDO.format(name=name), f"namaz:u:{of}")]
-            if line.status == MarkStatus.QAZA:
-                label = texts.BUTTON_PRAYER_DAY_ON_TIME.format(name=name)
-                row.append(_button(label, f"namaz:t:{of}"))
-            rows.append(row)
+            rows.append(_marked_row(name, of, line.status))
         elif line.begun:
             rows.append([_button(texts.BUTTON_PRAYER_DAY_READ.format(name=name), f"namaz:m:{of}")])
     return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _marked_row(name: str, of: str, status: MarkStatus) -> list[InlineKeyboardButton]:
+    row = [_button(texts.BUTTON_PRAYER_DAY_UNDO.format(name=name), f"namaz:u:{of}")]
+    if status == MarkStatus.QAZA:
+        row.append(_button(texts.BUTTON_PRAYER_DAY_ON_TIME.format(name=name), f"namaz:t:{of}"))
+    return row
+
+
+def prayer_said_keyboard(
+    day: date, prayer: str, name: str, status: MarkStatus
+) -> InlineKeyboardMarkup:
+    """Under a mark made by a phrase; a press turns the message into the day of `/namaz`."""
+    row = _marked_row(name, f"{day.isoformat()}:{prayer}", status)
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 def prayers_off_keyboard() -> InlineKeyboardMarkup:

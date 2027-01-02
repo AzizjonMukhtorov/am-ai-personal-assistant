@@ -8,7 +8,7 @@ Turning this into prompt text is `app.ai.prompts`.
 """
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 from app.config import (
     DIALOG_HISTORY_LIMIT,
@@ -17,6 +17,7 @@ from app.config import (
 )
 from app.db.models import RecipientKind
 from app.services.dates import user_timezone
+from app.services.prayer.preferences import current_date
 from app.services.uow import UnitOfWork
 
 
@@ -65,6 +66,8 @@ class AIContext:
     recipients: tuple[RecipientContext, ...]
     history: tuple[HistoryMessage, ...]
     awaiting_due: AwaitingDue | None = None
+    # The day of the prayers that is going on; None while they are switched off.
+    prayer_day: date | None = None
 
 
 async def list_projects(uow: UnitOfWork) -> list[ProjectContext]:
@@ -98,6 +101,8 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
     history = await uow.dialog.recent(since, DIALOG_HISTORY_LIMIT)
     asked = await uow.tasks.awaiting_due(now - timedelta(minutes=DUE_QUESTION_WINDOW_MINUTES))
 
+    prayers_on = (await uow.settings.row()).prayer_enabled
+
     return AIContext(
         now=now.astimezone(zone),
         timezone=zone.key,
@@ -120,4 +125,5 @@ async def build_ai_context(uow: UnitOfWork) -> AIContext:
             for message in history
         ),
         awaiting_due=AwaitingDue(task_id=asked.id, title=asked.title) if asked else None,
+        prayer_day=await current_date(uow) if prayers_on else None,
     )

@@ -73,6 +73,15 @@ def _check(parse: Callable[[str], object], value: str, message: str) -> None:
         raise ValueError(message) from None
 
 
+def _iso_day(value: str) -> str:
+    """`YYYY-MM-DD` only."""
+    if not DATE_ONLY.fullmatch(value):
+        raise ValueError("must be YYYY-MM-DD")
+    _check(date.fromisoformat, value, "must be YYYY-MM-DD")
+    return value
+
+
+IsoDay = Annotated[str, AfterValidator(_iso_day)]
 IsoDate = Annotated[str, AfterValidator(_iso_date_or_datetime)]
 IsoDateTime = Annotated[str, AfterValidator(_iso_datetime)]
 
@@ -366,6 +375,45 @@ class UpdateSettingsArgs(_Args):
         return self
 
 
+# The prayers of `app.services.prayer.preferences.JAMAAT_KEYS`.
+PrayerName = Literal["fajr", "zuhr", "juma", "asr", "maghrib", "isha"]
+PRAYER_HELP = (
+    "Намаз: fajr — Фаджр, zuhr — Зухр, juma — Джума (пятничный), asr — Аср, "  # noqa: RUF001
+    "maghrib — Магриб, isha — Иша"
+)
+
+
+class MarkPrayerArgs(_NewArgs):
+    """Mark a prayer the user says they have read or made up."""
+
+    prayer: PrayerName = Field(description=PRAYER_HELP)
+    day: IsoDay | None = Field(
+        default=None,
+        description="День намазов, YYYY-MM-DD, только если назван другой день («вчерашний»); "
+        "без него — идущий день",
+    )
+    status: Literal["on_time", "qaza"] | None = Field(
+        default=None,
+        description="Только если пользователь сам сказал «вовремя» (on_time) или «каза» (qaza); "
+        "иначе не указывай, система определит по времени",
+    )
+
+
+class SetJamaatArgs(_Args):
+    """Change the time of the jamaat (congregational prayer) of a prayer."""
+
+    prayer: PrayerName = Field(description=PRAYER_HELP)
+    time: ClockTime = Field(
+        description="Время джамаата, HH:MM, 24 часа: «иша в 8» — 20:00, «фаджр в 5:30» — 05:30"
+    )
+
+
+class TimeToPrayerArgs(_Args):
+    """Tell how many minutes are left until a prayer and when it begins; changes nothing."""
+
+    prayer: PrayerName = Field(description=PRAYER_HELP)
+
+
 TOOLS: dict[str, type[_Args]] = {
     "create_task": CreateTaskArgs,
     "update_task": UpdateTaskArgs,
@@ -376,6 +424,9 @@ TOOLS: dict[str, type[_Args]] = {
     "add_recipient": AddRecipientArgs,
     "draft_message": DraftMessageArgs,
     "update_settings": UpdateSettingsArgs,
+    "mark_prayer": MarkPrayerArgs,
+    "set_jamaat": SetJamaatArgs,
+    "time_to_prayer": TimeToPrayerArgs,
 }
 
 

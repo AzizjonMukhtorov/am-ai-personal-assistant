@@ -19,6 +19,9 @@ A broken answer (`app.ai.broken`: an error text, a recipient without a name or w
 @username of the message) is asked for once more, from the other provider first. If it is
 broken again, the sound calls run and the owner is told what was not saved.
 
+A prayer said to be read or asked about is answered by the services only: a reply without a
+call, with minutes the model made up or praise for a mark nobody made, is not shown.
+
 A forwarded text goes to the model as data with `create_task` as the only tool,
 and the services refuse any other call it proposes. The person a message is
 forwarded from is added to the recipients before the model is asked, and the owner
@@ -65,6 +68,7 @@ from app.ai.prompts import (
     explains_refusal,
     ignores_command,
     is_small_talk,
+    leaves_prayer,
     names_time,
     retry_messages,
 )
@@ -76,6 +80,9 @@ from app.bot.keyboards import (
     confirm_keyboard,
     done_tasks_keyboard,
     draft_keyboard,
+    jamaat_prayer_keyboard,
+    prayer_said_keyboard,
+    prayers_off_keyboard,
     recipient_pick_keyboard,
     settings_keyboard,
     task_card_keyboard,
@@ -85,9 +92,13 @@ from app.bot.keyboards import (
 )
 from app.bot.render import (
     format_due,
+    prayer_key,
     render_delayed_whom,
     render_done_tasks,
     render_draft,
+    render_jamaat_card,
+    render_prayer_marked,
+    render_prayer_wait,
     render_scheduled,
     render_settings,
     render_task_card,
@@ -95,7 +106,7 @@ from app.bot.render import (
     split_text,
 )
 from app.bot.schedule import Reschedule, apply_schedule
-from app.config import PROJECT_NAME_MAX, TITLE_SHOWN_MAX
+from app.config import PRAYER_MARK_DAYS, PROJECT_NAME_MAX, TITLE_SHOWN_MAX
 from app.db.models import User
 from app.services.assistant import (
     CallOutcome,
@@ -111,20 +122,28 @@ from app.services.errors import (
     BadUsername,
     DraftTooLong,
     ForwardedOnly,
+    JamaatOutOfBounds,
     NightEveningTime,
     NoMatch,
+    NoPrayerTimes,
     NotFound,
     NotSupported,
     NotVerbatim,
+    PrayerNotStarted,
+    PrayersDisabled,
     ProjectArchived,
     ProjectExists,
     RecipientExists,
     ServiceError,
     TaskClosed,
+    TooOldToMark,
     UnknownProject,
     UnknownRecipient,
 )
 from app.services.messages.service import add_forwarded_sender
+from app.services.prayer.marks import MarkResult
+from app.services.prayer.preferences import JamaatSaved
+from app.services.prayer.wait import PrayerWait
 from app.services.projects.service import can_create, offer_project
 from app.services.results import (
     Ambiguous,
@@ -350,19 +369,25 @@ async def _handle(
         and ignores_command(text, reply.text or "")
     ):
         reply = await _insist(ai, prompt, tools, text, reply, user)
-    elif not reply.tool_calls and (claims_action(reply.text or "") or names_time(text)):
+    elif not reply.tool_calls and (
+        claims_action(reply.text or "")
+        or names_time(text)
+        or (forwarded is None and leaves_prayer(text, reply.text or ""))
+    ):
         again = await ai.complete(retry_messages(prompt, reply.text or ""), tools)
         reply = again if again.ok else reply
     reply, recipient_lost = _sound(reply, text)
     awaiting = context.awaiting_due
     if not reply.tool_calls:
         answer = _shorten((reply.text or "").strip() or texts.NOTHING_TO_DO, TELEGRAM_TEXT_MAX)
+        if forwarded is None and leaves_prayer(text, answer):
+            answer = texts.PRAYER_NOT_UNDERSTOOD
         async with UnitOfWork(session_factory, user.id) as uow:
             if awaiting is not None:
                 await close_due_question(uow, awaiting.task_id)
             await remember_turn(uow, text, reply=answer, forwarded=forwarded is not None)
             await uow.commit()
-        if answer in (texts.NOTHING_SAVED, texts.NOTHING_TO_DO):
+        if answer in (texts.NOTHING_SAVED, texts.NOTHING_TO_DO, texts.PRAYER_NOT_UNDERSTOOD):
             keep_request()
         # The model's text is shown as it is: no HTML parsing, no buttons.
         await message.answer(answer, parse_mode=None)
@@ -390,6 +415,11 @@ async def _handle(
     failed = [outcome for outcome in outcomes if outcome.error is not None]
     if failed or recipient_lost:
         keep_request()
+    if any(isinstance(outcome.error, PrayersDisabled) for outcome in failed):
+        failed = [o for o in failed if not isinstance(o.error, PrayersDisabled)]
+        await message.answer(
+            texts.PRAYER_OFF_OFFER, reply_markup=prayers_off_keyboard(), parse_mode=None
+        )
     if failed:
         await message.answer(_failures(failed))
     if recipient_lost:
@@ -583,6 +613,18 @@ async def outcome_answers(uow: UnitOfWork, outcome: CallOutcome) -> list[Answer]
         question = texts.SIMILAR_TASK if result.similar else texts.AMBIGUOUS_TASK
         text = question.format(query=escape(_shorten(result.query, PROJECT_NAME_MAX)))
         return [(text, task_pick_keyboard(result.pending_id, result.candidates))]
+    if isinstance(result, MarkResult):
+        assert result.status is not None  # just marked
+        name = texts.PRAYER_NAMES[prayer_key(result)]
+        keyboard = prayer_said_keyboard(result.day.on, result.prayer, name, result.status)
+        return [(render_prayer_marked(result), keyboard)]
+    if isinstance(result, JamaatSaved):
+        lines = [texts.PRAYER_JAMAAT_SAVED, "", render_jamaat_card(result.view, result.key)]
+        if not result.view.enabled:
+            lines.append(texts.PRAYER_SAID_OFF)
+        return [("\n".join(lines), jamaat_prayer_keyboard(result.view, result.key))]
+    if isinstance(result, PrayerWait):
+        return [(render_prayer_wait(result), None)]
     assert isinstance(result, Result)
     if outcome.tool == "update_settings":
         current = await settings_view(uow)
@@ -680,6 +722,14 @@ def _reason(error: ServiceError | None) -> str:
         return texts.REASON_TASK_CLOSED
     if isinstance(error, NightEveningTime):
         return texts.NIGHT_EVENING
+    if isinstance(error, PrayerNotStarted):
+        return texts.REASON_PRAYER_NOT_STARTED
+    if isinstance(error, TooOldToMark):
+        return texts.REASON_PRAYER_TOO_OLD.format(days=PRAYER_MARK_DAYS)
+    if isinstance(error, JamaatOutOfBounds):
+        return texts.REASON_JAMAAT_BOUNDS
+    if isinstance(error, NoPrayerTimes):
+        return texts.REASON_NO_PRAYER_TIMES
     if error is not None:
         return texts.REASON_INVALID
     return texts.REASON_OTHER

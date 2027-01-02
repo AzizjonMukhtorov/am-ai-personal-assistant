@@ -23,7 +23,7 @@ transcript is kept in the description after the model's own one.
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import time
+from datetime import date, time
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -44,6 +44,9 @@ from app.services.errors import (
 from app.services.messages.draft import draft_message, forget_expired_texts
 from app.services.messages.service import add_recipient
 from app.services.pending.service import create_pending, register_tool
+from app.services.prayer.marks import MarkResult, mark_prayer
+from app.services.prayer.preferences import JamaatSaved, prayer_view, set_jamaat
+from app.services.prayer.wait import PrayerWait, time_to_prayer
 from app.services.projects.service import match_projects, propose_project
 from app.services.results import (
     Ambiguous,
@@ -67,9 +70,12 @@ from app.services.tools import (
     CreateTaskArgs,
     DeleteTaskArgs,
     DraftMessageArgs,
+    MarkPrayerArgs,
     ParsedCall,
     SearchTasksArgs,
+    SetJamaatArgs,
     TaskRef,
+    TimeToPrayerArgs,
     UpdateSettingsArgs,
     UpdateTaskArgs,
     check_call,
@@ -114,7 +120,17 @@ class SavedCall:
 class CallOutcome:
     tool: str
     result: (
-        Result | PendingAction | Ambiguous | TaskList | Draft | RecipientChoice | Scheduled | None
+        Result
+        | PendingAction
+        | Ambiguous
+        | TaskList
+        | Draft
+        | RecipientChoice
+        | Scheduled
+        | MarkResult
+        | JamaatSaved
+        | PrayerWait
+        | None
     ) = None
     error: ServiceError | None = None
     # Project names the model gave that match no active project (buttons: F-26).
@@ -274,6 +290,16 @@ async def _execute(
         return CallOutcome(tool=parsed.name, result=drafted)
     if isinstance(args, UpdateSettingsArgs):
         return _outcome(parsed, await update_settings(uow, _settings_data(args)))
+    if isinstance(args, MarkPrayerArgs):
+        day = date.fromisoformat(args.day) if args.day else None
+        marked = await mark_prayer(uow, args.prayer, day, args.status)
+        return CallOutcome(tool=parsed.name, result=marked)
+    if isinstance(args, SetJamaatArgs):
+        await set_jamaat(uow, args.prayer, time.fromisoformat(args.time))
+        saved = JamaatSaved(args.prayer, await prayer_view(uow))
+        return CallOutcome(tool=parsed.name, result=saved)
+    if isinstance(args, TimeToPrayerArgs):
+        return CallOutcome(tool=parsed.name, result=await time_to_prayer(uow, args.prayer))
     if not isinstance(args, UpdateTaskArgs | CompleteTaskArgs | DeleteTaskArgs):
         raise NotSupported(parsed.name)
     task_id = args.task_ref.id
