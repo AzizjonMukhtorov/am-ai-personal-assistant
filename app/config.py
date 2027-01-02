@@ -47,6 +47,8 @@ BULK_CONFIRM_THRESHOLD = 5
 
 # How long a pending action waits for the confirm button.
 PENDING_TTL_MINUTES = 15
+# The question who a draft is for stays in the chat till it is answered, so it waits longer.
+RECIPIENT_CHOICE_TTL_HOURS = 24
 # Drafts of messages: the longest text (one Telegram message), the longest link of a
 # button (Telegram names no limit) and the most recipients offered to choose from.
 DRAFT_TEXT_MAX = 4096

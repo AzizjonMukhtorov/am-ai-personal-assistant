@@ -172,7 +172,7 @@ class Ambiguous(BaseModel):
 
 | Функция | Поведение |
 | --- | --- |
-| `create_pending(uow, tool_name, arguments, *, summary)` | Сохраняет действие в `pending_actions` с TTL `PENDING_TTL_MINUTES` (15 мин) и возвращает `PendingAction`. Неизвестный `tool_name` → `InvalidInput`. Ничего не выполняется. `summary` не хранится, он нужен только для текста кнопки |
+| `create_pending(uow, tool_name, arguments, *, summary, ttl=...)` | Сохраняет действие в `pending_actions` с TTL `PENDING_TTL_MINUTES` (15 мин; выбор получателя черновика — `RECIPIENT_CHOICE_TTL_HOURS`, сутки) и возвращает `PendingAction`. Неизвестный `tool_name` → `InvalidInput`. Ничего не выполняется. `summary` не хранится, он нужен только для текста кнопки |
 | `confirm_pending(uow, pending_id) -> Result` | Выполняет сохранённое действие в той же транзакции и ставит `resolved_at`. Повторно — `Result(ok=True, "Действие уже выполнено")` без запуска. Просроченное (`expires_at <= now`) → `PendingExpired`. Чужое, несуществующее или отклонённое → `NotFound`. Ошибка исполнителя откатывает всё, запись остаётся неразрешённой |
 | `reject_pending(uow, pending_id) -> Result` | Удаляет невыполненную запись без запуска (в том числе просроченную). Действие, зарегистрированное с `keep_declined=True`, остаётся с отметкой `declined` в `arguments`: повторное нажатие отвечает «Действие уже отклонено». Уже выполненную не трогает. Чужое или несуществующее → `NotFound` |
 

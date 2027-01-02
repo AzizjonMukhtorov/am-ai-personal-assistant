@@ -30,6 +30,7 @@ from app.config import (
     DRAFT_TEXT_MAX,
     DRAFT_URL_MAX,
     DUE_MAX_FUTURE_DAYS,
+    RECIPIENT_CHOICE_TTL_HOURS,
 )
 from app.db.models import EventKind, EventStatus, Recipient, ScheduledEvent
 from app.services.dates import parse_iso_moment, user_timezone
@@ -138,6 +139,7 @@ async def draft_message(
             "candidates": ids,
         },
         summary=summary,
+        ttl=timedelta(hours=RECIPIENT_CHOICE_TTL_HOURS),
     )
     return RecipientChoice(
         pending_id=pending.id,

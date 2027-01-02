@@ -28,7 +28,12 @@ def register_tool(tool_name: str, executor: Executor, *, keep_declined: bool = F
 
 
 async def create_pending(
-    uow: UnitOfWork, tool_name: str, arguments: dict[str, Any], *, summary: str
+    uow: UnitOfWork,
+    tool_name: str,
+    arguments: dict[str, Any],
+    *,
+    summary: str,
+    ttl: timedelta = timedelta(minutes=PENDING_TTL_MINUTES),
 ) -> PendingAction:
     """Save an action for confirmation; nothing is executed."""
     if tool_name not in EXECUTORS:
@@ -37,7 +42,7 @@ async def create_pending(
         user_id=uow.user_id,
         tool_name=tool_name,
         arguments=arguments,
-        expires_at=uow.clock.now() + timedelta(minutes=PENDING_TTL_MINUTES),
+        expires_at=uow.clock.now() + ttl,
     )
     uow.pending.add(row)
     await uow.session.flush()
