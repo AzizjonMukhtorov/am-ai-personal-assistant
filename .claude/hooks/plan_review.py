@@ -56,8 +56,9 @@ MODEL = (
 
 # The owner wants a clean session for every feature and every review.
 NEW_SESSION = (
-    "Субагентом не заменяй. Если start_session отказал из-за model — повтори без model; если по "
-    "другой причине или недоступен — назови её владельцу и жди его решения."
+    "Субагентом не заменяй. Если start_session отказал, потому что ход начал не владелец — повтори "
+    "с initiation «own_initiative» без wake_when_done: владелец запустит карточку сам. Если из-за "
+    "model — повтори без model. Если по другой причине или недоступен — назови её владельцу и жди."
 )
 
 Chain = dict[str, Any]
