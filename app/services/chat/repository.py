@@ -56,6 +56,20 @@ class ChatRepository:
             ChatMessage.kind == ChatMessageKind.WAITING.value, ChatMessage.message_id == message_id
         )
 
+    async def hold(self, message_id: int) -> None:
+        """A message that waited for a press and was released waits again."""
+        await self._session.execute(
+            update(ChatMessage)
+            .where(
+                ChatMessage.user_id == self._user_id,
+                ChatMessage.message_id == message_id,
+                ChatMessage.kind == ChatMessageKind.SHOWN.value,
+                ChatMessage.subject.is_not(None),
+            )
+            .values(kind=ChatMessageKind.WAITING.value)
+            .execution_options(synchronize_session=False)
+        )
+
     async def release_subject(self, subject: str, *, but_turn: str = "") -> None:
         await self._release(
             ChatMessage.kind == ChatMessageKind.WAITING.value,

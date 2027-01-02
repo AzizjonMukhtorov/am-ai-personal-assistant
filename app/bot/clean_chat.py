@@ -97,6 +97,8 @@ class Turn:
     pressed: int | None = None
     # The press came to nothing: the message goes on waiting for it.
     press_failed: bool = False
+    # The press took an earlier one back: the message waits as before it.
+    wait_again: bool = False
     # The pressed message has lost its buttons: nothing more can be done with it.
     used_up: bool = False
     answered: bool = False
@@ -147,6 +149,13 @@ def press_failed() -> None:
     turn = _turn.get()
     if turn is not None:
         turn.press_failed = True
+
+
+def wait_again() -> None:
+    """The press undid what was done under the message: it waits for a press once more."""
+    turn = _turn.get()
+    if turn is not None:
+        turn.wait_again = True
 
 
 @contextmanager
@@ -302,7 +311,11 @@ class CleanChat(BaseRequestMiddleware):
         if not handled:  # what came before stays: the owner may need it to try again
             return
         with _quietly("chat not cleaned"):
-            if turn.pressed is not None and not turn.press_failed:
+            if turn.pressed is not None and turn.wait_again:
+                async with self._uow(turn.user_id) as uow:
+                    await uow.chat.hold(turn.pressed)
+                    await uow.commit()
+            elif turn.pressed is not None and not turn.press_failed:
                 await self._release(turn.user_id, turn.pressed, turn)
             if turn.answered:
                 await self._sweep(turn)

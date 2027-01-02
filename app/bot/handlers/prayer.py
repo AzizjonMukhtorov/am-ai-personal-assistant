@@ -23,7 +23,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
-from app.bot.clean_chat import press_failed
+from app.bot.clean_chat import press_failed, wait_again
 from app.bot.handlers.buttons import answer_button
 from app.bot.handlers.card import redraw
 from app.bot.keyboards import (
@@ -210,6 +210,7 @@ async def on_mark_button(
         await _refuse(callback, exc)
         return
     if summary.marks[prayer] is None:
+        wait_again()  # «Прочитал» is back (the owner's decision)
         said = texts.PRAYER_UNMARKED
         keyboard = prayer_reminder_keyboard(day, prayer)
     else:
