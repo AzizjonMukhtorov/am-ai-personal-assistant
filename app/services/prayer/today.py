@@ -39,14 +39,16 @@ class PrayerToday:
     user_timezone: str
     has_times: bool
     preliminary: bool
-    before_count: bool  # the count begins after this day
+    current: bool  # the day is the one going on
+    count_from: date | None  # the first day counted, if it is after this one
 
 
 async def prayers_today(uow: UnitOfWork, on: date | None = None) -> PrayerToday:
     """The day of the prayers, the one going on at the owner's place if not named."""
     if not (await uow.settings.row()).prayer_enabled:
         raise PrayersDisabled("the prayers are switched off")
-    day = await current_date(uow) if on is None else on
+    going_on = await current_date(uow)
+    day = going_on if on is None else on
     summary = await day_summary(uow, day)
     times = await current_day(uow, day)
     jamaat = await jamaat_times(uow, day)
@@ -80,5 +82,6 @@ async def prayers_today(uow: UnitOfWork, on: date | None = None) -> PrayerToday:
         user_timezone=(await user_timezone(uow)).key,
         has_times=times is not None,
         preliminary=times is not None and times.preliminary,
-        before_count=start is not None and day < start,
+        current=day == going_on,
+        count_from=start if start is not None and day < start else None,
     )

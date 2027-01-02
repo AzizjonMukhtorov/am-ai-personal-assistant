@@ -2,7 +2,7 @@
 
 import unicodedata
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timedelta
 from html import escape
 from zoneinfo import ZoneInfo
 
@@ -414,8 +414,13 @@ def render_prayers_today(today: PrayerToday) -> str:
     ]
     if today.summary.paused:
         lines.append(texts.PRAYER_DAY_PAUSED)
-    elif today.before_count:
-        lines.append(texts.PRAYER_DAY_BEFORE_COUNT)
+    elif today.count_from is not None:
+        if today.current and today.count_from == on + timedelta(days=1):
+            begins = texts.PRAYER_COUNT_FROM_NEXT_FAJR
+        else:  # from another day «the next Fajr» would be a wrong one
+            first = today.count_from
+            begins = texts.PRAYER_COUNT_FROM.format(day=f"{first.day} {MONTHS[first.month - 1]}")
+        lines.append(texts.PRAYER_DAY_BEFORE_COUNT.format(begins=begins))
     if not today.has_times:
         lines.append(texts.PRAYER_DAY_NO_TIMES)
     else:
