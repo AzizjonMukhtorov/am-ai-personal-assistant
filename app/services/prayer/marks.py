@@ -16,6 +16,7 @@ from app.config import PRAYER_MARK_DAYS
 from app.db.models import MarkStatus, PrayerMark
 from app.services.errors import (
     InvalidInput,
+    JumaNotFriday,
     PrayerNotStarted,
     PrayersDisabled,
     TooOldToMark,
@@ -98,7 +99,7 @@ async def _checked(
     on = today if on is None else on
     if prayer == JUMA:
         if on.weekday() != FRIDAY:
-            raise InvalidInput("Juma is on a Friday only")
+            raise JumaNotFriday("Juma is on a Friday only")
         prayer = "zuhr"
     if prayer not in PRAYERS:
         raise InvalidInput("unknown prayer")

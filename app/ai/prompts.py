@@ -305,17 +305,6 @@ _SMALL_TALK = re.compile(
     r"|хорошо|понял[аи]?|понятно|принято|конечно|ладно|ок|окей)\b",
     re.IGNORECASE,
 )
-# A prayer said to be read, or a question about its time: only the services can answer.
-_PRAYER = re.compile(
-    r"\b(?:намаз(?:а|у|ом|е|ы|ов)?|фаджр(?:а|у|ом|е)?|зухр(?:а|у|ом|е)?|джум[аыуе]|аср(?:а|у|ом|е)?"
-    r"|магриб(?:а|у|ом|е)?|иш[аиуе])\b",
-    re.IGNORECASE,
-)
-_PRAYER_REQUEST = re.compile(
-    r"(?<!не )\b(?:прочита(?:л|ла)|проч(?:[её]л|ла)|восполнила?|джамаат\w*|(?:через|во) сколько"
-    r"|сколько (?:\w+ ){0,3}(?:до|осталось)|когда)\b",
-    re.IGNORECASE,
-)
 NO_ANSWER = "(нет ответа)"
 RETRY_NOTE = (
     "Ты не вызвал ни одной функции, поэтому ничего не сохранено. Вызови нужную функцию "
@@ -353,25 +342,13 @@ def names_time(text: str) -> bool:
 def ignores_command(said: str, answer: str) -> bool:
     """Whether the owner gave an order and the reply without a tool call is no answer to it."""
     ordered = "?" not in said and _COMMAND.search(said) is not None
-    return ordered and _ASKS.search(answer) is None and not _names_button(answer)
+    return ordered and _ASKS.search(answer) is None and not names_button(answer)
 
 
-def _names_button(answer: str) -> bool:
+def names_button(answer: str) -> bool:
     """«Нажмите «Отменить отправку»…»: a delayed message is cancelled only by its button."""
     advised = any(_advises(sentence) for sentence in _SENTENCE.findall(answer))
     return advised and not claims_action(answer)
-
-
-def leaves_prayer(said: str, answer: str) -> bool:
-    """Whether the owner spoke of a prayer and the reply without a tool call is no answer.
-
-    A time in it is made up: the model is not told the times.
-    """
-    if _PRAYER.search(said) is None or _PRAYER_REQUEST.search(said) is None:
-        return False
-    if re.search(r"\d", answer):
-        return True
-    return not (_ASKS.search(answer) or _names_button(answer) or explains_refusal(answer))
 
 
 def explains_refusal(answer: str) -> bool:
@@ -387,7 +364,7 @@ def is_small_talk(answer: str) -> bool:
         _TELLS.search(sentence) and not _IF.search(sentence)
         for sentence in _SENTENCE.findall(answer)
     )
-    useful = _ASKS.search(answer) or tells or _names_button(answer) or explains_refusal(answer)
+    useful = _ASKS.search(answer) or tells or names_button(answer) or explains_refusal(answer)
     return not useful and _SMALL_TALK.search(answer) is not None
 
 

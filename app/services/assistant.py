@@ -21,6 +21,7 @@ transcript is kept in the description after the model's own one.
 """
 
 import logging
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import date, time
@@ -88,6 +89,14 @@ logger = logging.getLogger(__name__)
 PICK_TOOL = "pick_task"
 DRAFT_TOOL = "draft_message"
 OPEN_STATUSES = frozenset({TaskStatus.TODO, TaskStatus.IN_PROGRESS})
+# How the owner names the status of a mark; speech recognition writes «во время».
+STATUS_WORDS = {
+    "on_time": re.compile(r"(?<!не )\b(?:во\s?время|в\s+срок)\b", re.IGNORECASE),
+    "qaza": re.compile(
+        r"\bказ[аеоуы]\b|\bвосполн|\bне\s+во\s?время\b",  # noqa: RUF001
+        re.IGNORECASE,
+    ),
+}
 TRANSCRIPT_LABEL = "Расшифровка голосового: "
 
 
@@ -292,7 +301,7 @@ async def _execute(
         return _outcome(parsed, await update_settings(uow, _settings_data(args)))
     if isinstance(args, MarkPrayerArgs):
         day = date.fromisoformat(args.day) if args.day else None
-        marked = await mark_prayer(uow, args.prayer, day, args.status)
+        marked = await mark_prayer(uow, args.prayer, day, _said_status(args.status, said))
         return CallOutcome(tool=parsed.name, result=marked)
     if isinstance(args, SetJamaatArgs):
         await set_jamaat(uow, args.prayer, time.fromisoformat(args.time))
@@ -315,6 +324,16 @@ async def _execute(
     if isinstance(args, CompleteTaskArgs):
         return _outcome(parsed, await complete_task(uow, task_id))
     return _outcome(parsed, await delete_task(uow, task_id))
+
+
+def _said_status(status: str | None, said: str | None) -> str | None:
+    """The status of a mark if the owner named it; otherwise the time of the mark decides.
+
+    A status overrides the clock and an earlier mark, so the model may not add one by itself.
+    """
+    if status is None or said is None or STATUS_WORDS[status].search(said):
+        return status
+    return None
 
 
 def _split_send_at(arguments: dict[str, Any]) -> tuple[dict[str, Any], str]:

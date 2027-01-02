@@ -62,13 +62,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.ai.broken import broken_calls, is_error_text
 from app.ai.client import UNAVAILABLE_MESSAGE, AIClient, AIReply
+from app.ai.prayers import leaves_prayer
 from app.ai.prompts import (
     build_messages,
     claims_action,
     explains_refusal,
     ignores_command,
     is_small_talk,
-    leaves_prayer,
     names_time,
     retry_messages,
 )
@@ -123,6 +123,7 @@ from app.services.errors import (
     DraftTooLong,
     ForwardedOnly,
     JamaatOutOfBounds,
+    JumaNotFriday,
     NightEveningTime,
     NoMatch,
     NoPrayerTimes,
@@ -724,6 +725,8 @@ def _reason(error: ServiceError | None) -> str:
         return texts.NIGHT_EVENING
     if isinstance(error, PrayerNotStarted):
         return texts.REASON_PRAYER_NOT_STARTED
+    if isinstance(error, JumaNotFriday):
+        return texts.REASON_JUMA_NOT_FRIDAY
     if isinstance(error, TooOldToMark):
         return texts.REASON_PRAYER_TOO_OLD.format(days=PRAYER_MARK_DAYS)
     if isinstance(error, JamaatOutOfBounds):
