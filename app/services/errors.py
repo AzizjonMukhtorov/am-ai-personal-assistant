@@ -41,6 +41,10 @@ class PrayerNotStarted(InvalidInput):
     """A prayer is marked before its time has begun."""
 
 
+class JumaNotFriday(InvalidInput):
+    """Juma is marked on another day than a Friday."""
+
+
 class TooOldToMark(InvalidInput):
     """The day is too far back for its prayers to be marked or unmarked."""
 
