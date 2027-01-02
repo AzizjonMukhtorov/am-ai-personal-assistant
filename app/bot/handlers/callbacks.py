@@ -16,6 +16,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.clean_chat import press_failed
 from app.bot.handlers import card
 from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.card import View, card_after_undo, redraw
@@ -125,6 +126,7 @@ async def on_action_button(
         return
     except ServiceError as exc:
         _log_failure(prefix, exc)
+        press_failed()
         await answer_button(callback, texts.BUTTON_FAILED)
         return
 
@@ -249,7 +251,8 @@ async def on_recipient_button(
                 answers = await outcome_answers(uow, outcome)
                 await send_answers(partial(_send_draft, callback), drafted, answers)
             await uow.commit()
-    except NotFound:
+    except NotFound:  # e.g. this recipient: another one may be chosen, or the sending cancelled
+        press_failed()
         await answer_button(callback, texts.BUTTON_NOT_FOUND)
         return
     except PendingExpired:
@@ -257,10 +260,12 @@ async def on_recipient_button(
         return
     except ServiceError as exc:
         _log_failure("to", exc)
+        press_failed()
         await answer_button(callback, texts.BUTTON_FAILED)
         return
     except TelegramAPIError as exc:
         logger.warning("draft not shown: %s", type(exc).__name__, extra={"action": "draft_failed"})
+        press_failed()
         await answer_button(callback, texts.DRAFT_NOT_SHOWN)
         return
 

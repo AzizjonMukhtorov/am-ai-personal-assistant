@@ -66,6 +66,7 @@ from app.scheduler.service import (
     schedule_weekly,
 )
 from app.services.assistant import task_view
+from app.services.chat.repository import DEADLINES_SUBJECT, TASK_SUBJECT
 from app.services.clock import Clock, SystemClock
 from app.services.dates import user_timezone
 from app.services.lists import day_plan, day_review, deadlines_after
@@ -801,13 +802,16 @@ async def send_deadline_eve(
                 return
             in_time = evening == uow.clock.now().astimezone(await user_timezone(uow)).date()
             title = texts.DEADLINE_EVE if in_time else texts.DEADLINE_TODAY
-            await _send_message(
-                bot,
-                user,
-                f"{title}\n{render_task_list(found)}",
-                task_list_keyboard(found.tasks, due_tomorrow=in_time),
-                action="deadline_eve",
-            )
+            # A reminder: it waits for a press, or for the one of the next evening.
+            subject = DEADLINES_SUBJECT + ",".join(str(task.id) for task in found.tasks)
+            with waiting(subject, replaces=DEADLINES_SUBJECT):
+                await _send_message(
+                    bot,
+                    user,
+                    f"{title}\n{render_task_list(found)}",
+                    task_list_keyboard(found.tasks, due_tomorrow=in_time),
+                    action="deadline_eve",
+                )
             told = True
             await uow.commit()
 
@@ -891,7 +895,8 @@ async def _send(bot: Bot, uow: UnitOfWork, user: User, reminder_id: int) -> None
     card = render_task_card(
         view.task, category=view.category, projects=view.projects, timezone=view.timezone
     )
-    with waiting(f"task:{task_id}", replaces=f"task:{task_id}"):
+    subject = f"{TASK_SUBJECT}{task_id}"
+    with waiting(subject, replaces=subject):
         await bot.send_message(
             chat_id=user.telegram_id,
             text=f"{texts.REMINDER}\n{card}",

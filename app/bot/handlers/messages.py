@@ -471,7 +471,8 @@ async def send_answers(
 ) -> None:
     """Send the answers of one call. A draft and a delayed message stay in the chat.
 
-    A draft is only there, and so is the button that cancels a delayed message.
+    A draft is only there, and so are the buttons that choose its recipient and the one that
+    cancels a delayed message.
     """
     draft = f"draft:{uuid4().hex}"
     for number, (text, markup) in enumerate(answers, start=1):
@@ -480,6 +481,8 @@ async def send_answers(
             kept = waiting(draft, close=number == len(answers))
         elif isinstance(result, Scheduled | RecipientChoice) and result.event_id is not None:
             kept = waiting(f"plan:{result.event_id}")
+        elif isinstance(result, RecipientChoice):
+            kept = waiting(f"whom:{result.pending_id}")
         with kept:
             await send(text, markup)
 

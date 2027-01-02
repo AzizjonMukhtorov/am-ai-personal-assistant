@@ -19,6 +19,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.clean_chat import press_failed
 from app.bot.handlers.buttons import answer_button, send_to_chat
 from app.bot.handlers.messages import Answer, outcome_answers
 from app.bot.keyboards import (
@@ -115,6 +116,7 @@ async def on_card_button(
             type(exc).__name__,
             extra={"action": "button_rejected"},
         )
+        press_failed()
         await answer_button(callback, texts.BUTTON_FAILED)
         return
 

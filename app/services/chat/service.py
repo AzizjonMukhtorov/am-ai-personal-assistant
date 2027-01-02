@@ -17,9 +17,12 @@ async def note_message(
     subject: str | None = None,
     replaces: str | None = None,
 ) -> None:
-    """Remember a message; what waited for a press about `replaces` waits no more."""
+    """Remember a message; what waited for a press about `replaces` waits no more.
+
+    A `replaces` that ends with ":" stands for every subject that begins with it.
+    """
     if replaces is not None:
-        await uow.chat.release_subject(replaces)
+        await uow.chat.replace_subject(replaces)
     if kind == ChatMessageKind.MENU:
         await uow.chat.release_menus()
     await uow.chat.add(

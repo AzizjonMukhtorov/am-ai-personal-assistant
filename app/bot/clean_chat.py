@@ -5,6 +5,9 @@ the handlers and the jobs alike, and every update of the owner. Handling one upd
 its answers stay together, and when it ends, the messages of the earlier turns are deleted.
 A message sent outside of a turn (a briefing, a reminder) is a turn of its own.
 
+Messages sent outside of a turn that come together, e.g. both messages of the evening, stay
+together: the second must not take away the first before it is read.
+
 Messages are deleted only after the new one is in the chat. The ones marked with `waiting` stay
 till a button under them is pressed. The keyboard under the chat lives on a short message of its
 own, as Telegram clients take the keyboard away together with its message.
@@ -18,6 +21,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any, cast
 from uuid import uuid4
 
@@ -62,6 +66,11 @@ logger = logging.getLogger(__name__)
 
 # Telegram's limit for one deleteMessages.
 DELETE_MAX = 100
+# A job notes what it sent only after the old messages are deleted. Telegram is waited for no
+# longer than this, or a stop of the bot meanwhile would bring the same reminder again.
+DELETE_TIMEOUT_S = 5
+# Messages of the jobs sent within this time of each other are shown together.
+TOGETHER_S = 5 * 60
 HIDE = "hide:"
 
 
@@ -86,6 +95,8 @@ class Turn:
     request: int | None = None
     keep_request: bool = False
     pressed: int | None = None
+    # The press came to nothing: the message goes on waiting for it.
+    press_failed: bool = False
     # The pressed message has lost its buttons: nothing more can be done with it.
     used_up: bool = False
     answered: bool = False
@@ -131,6 +142,13 @@ def keep_request() -> None:
         turn.keep_request = True
 
 
+def press_failed() -> None:
+    """What was pressed for is not done and may be tried again: the message still waits."""
+    turn = _turn.get()
+    if turn is not None:
+        turn.press_failed = True
+
+
 @contextmanager
 def _quietly(what: str) -> Iterator[None]:
     try:
@@ -149,6 +167,9 @@ class CleanChat(BaseRequestMiddleware):
         # Turns that are not over: a message of another update must not take their messages away.
         self._active: set[str] = set()
         self._sweeping = asyncio.Lock()
+        # The turn shared by the messages of the jobs that come together.
+        self._jobs_turn = ""
+        self._jobs_at = float("-inf")
 
     # --- what the bot sends ---
 
@@ -181,7 +202,7 @@ class CleanChat(BaseRequestMiddleware):
                 user_id = await self._user_id()
             if user_id is None:
                 return await make_request(bot, method)
-            turn = Turn(user_id)
+            turn = Turn(user_id, id=self._together())
         assert turn is not None
         if isinstance(method.reply_markup, ReplyKeyboardMarkup):
             with _quietly("menu not sent"):
@@ -192,11 +213,20 @@ class CleanChat(BaseRequestMiddleware):
             method = method.model_copy(update={"reply_markup": _with_close(method.reply_markup)})
 
         message = await make_request(bot, method)
+        if alone:
+            self._jobs_at = monotonic()
         with _quietly("message not noted"):
             await self._note(turn, message.message_id, mark, method)
             if alone:
                 await self._sweep(turn)
         return message
+
+    def _together(self) -> str:
+        """The turn of a message sent by a job: the one of the last such message, if recent."""
+        now = monotonic()
+        if now - self._jobs_at > TOGETHER_S:
+            self._jobs_turn, self._jobs_at = uuid4().hex, now
+        return self._jobs_turn
 
     async def _note(self, turn: Turn, message_id: int, mark: Mark, method: SendMessage) -> None:
         kind = ChatMessageKind.SHOWN
@@ -272,7 +302,7 @@ class CleanChat(BaseRequestMiddleware):
         if not handled:  # what came before stays: the owner may need it to try again
             return
         with _quietly("chat not cleaned"):
-            if turn.pressed is not None:
+            if turn.pressed is not None and not turn.press_failed:
                 await self._release(turn.user_id, turn.pressed, turn)
             if turn.answered:
                 await self._sweep(turn)
@@ -306,24 +336,26 @@ class CleanChat(BaseRequestMiddleware):
         """Delete and forget the messages; the deleted ones.
 
         What a passing error kept in the chat is remembered, and tried again with the next
-        message. What Telegram refuses to delete is forgotten.
+        message. What Telegram refuses to delete is forgotten. All of it takes no longer than
+        `DELETE_TIMEOUT_S`.
         """
         deleted: set[int] = set()
         refused: set[int] = set()
         try:
-            for start in range(0, len(message_ids), DELETE_MAX):
-                chunk = message_ids[start : start + DELETE_MAX]
-                try:
-                    await self._bot.delete_messages(self._owner, chunk)
-                    deleted.update(chunk)
-                except TelegramBadRequest:
-                    for message_id in chunk:
-                        try:
-                            await self._bot.delete_message(self._owner, message_id)
-                            deleted.add(message_id)
-                        except TelegramBadRequest:
-                            refused.add(message_id)
-        except TelegramAPIError as exc:
+            async with asyncio.timeout(DELETE_TIMEOUT_S):
+                for start in range(0, len(message_ids), DELETE_MAX):
+                    chunk = message_ids[start : start + DELETE_MAX]
+                    try:
+                        await self._bot.delete_messages(self._owner, chunk)
+                        deleted.update(chunk)
+                    except TelegramBadRequest:
+                        for message_id in chunk:
+                            try:
+                                await self._bot.delete_message(self._owner, message_id)
+                                deleted.add(message_id)
+                            except TelegramBadRequest:
+                                refused.add(message_id)
+        except (TelegramAPIError, TimeoutError) as exc:
             logger.warning(
                 "messages not deleted: %s", type(exc).__name__, extra={"action": "clean_chat"}
             )
@@ -347,10 +379,14 @@ class CleanChat(BaseRequestMiddleware):
 
 
 class TurnMiddleware(BaseMiddleware):
-    """Makes a turn of every update; goes after the middlewares that find the owner."""
+    """Makes a turn of every update; goes after the middlewares that find the owner.
 
-    def __init__(self, chat: CleanChat) -> None:
+    Not of one from a group: the numbers of its messages mean others in the owner's chat.
+    """
+
+    def __init__(self, chat: CleanChat, owner_telegram_id: int) -> None:
         self._chat = chat
+        self._owner = owner_telegram_id
 
     async def __call__(
         self,
@@ -359,6 +395,9 @@ class TurnMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         assert isinstance(event, Update)
+        place = data.get("event_chat")
+        if place is not None and place.id != self._owner:
+            return await handler(event, data)
         turn = await self._chat.begin(data["user"].id, event)
         token = _turn.set(turn)
         handled = False
@@ -380,7 +419,7 @@ def install(
 ) -> None:
     chat = CleanChat(bot, session_factory, owner_telegram_id)
     bot.session.middleware(chat)
-    dispatcher.update.outer_middleware(TurnMiddleware(chat))
+    dispatcher.update.outer_middleware(TurnMiddleware(chat, owner_telegram_id))
 
     async def on_hide(callback: CallbackQuery, **data: Any) -> None:
         if await chat.hide(callback, data["user"].id):

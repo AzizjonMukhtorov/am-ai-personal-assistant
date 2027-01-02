@@ -3,13 +3,26 @@
 from collections.abc import Collection
 from datetime import datetime
 
-from sqlalchemy import ColumnElement, Text, cast, delete, literal, select, update
+from sqlalchemy import (
+    ColumnElement,
+    Text,
+    any_,
+    cast,
+    delete,
+    exists,
+    func,
+    or_,
+    select,
+    update,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ChatMessage, ChatMessageKind, Task
 from app.services.tasks.repository import OPEN_STATUSES
 
+# Followed by the IDs of the tasks: "task:5" is a reminder of one, "deadlines:5,7" of several.
 TASK_SUBJECT = "task:"
+DEADLINES_SUBJECT = "deadlines:"
 
 
 class ChatRepository:
@@ -50,14 +63,34 @@ class ChatRepository:
             ChatMessage.turn != but_turn,
         )
 
+    async def replace_subject(self, subject: str) -> None:
+        """A newer message has come instead: these go even if they came together with it.
+
+        A subject that ends with ":" stands for all that begin with it.
+        """
+        same = (
+            ChatMessage.subject.startswith(subject, autoescape=True)
+            if subject.endswith(":")
+            else ChatMessage.subject == subject
+        )
+        await self._release(ChatMessage.kind == ChatMessageKind.WAITING.value, same, turn="")
+
     async def release_closed_tasks(self) -> None:
-        """Reminders of tasks that are done or deleted wait for nothing any more."""
-        closed = select(literal(TASK_SUBJECT) + cast(Task.id, Text)).where(
+        """Reminders wait for nothing any more when all their tasks are done or deleted."""
+        ids = func.string_to_array(func.split_part(ChatMessage.subject, ":", 2), ",")
+        still_open = exists().where(
             Task.user_id == self._user_id,
-            Task.status.not_in(OPEN_STATUSES) | Task.archived_at.is_not(None),
+            Task.status.in_(OPEN_STATUSES),
+            Task.archived_at.is_(None),
+            cast(Task.id, Text) == any_(ids),
         )
         await self._release(
-            ChatMessage.kind == ChatMessageKind.WAITING.value, ChatMessage.subject.in_(closed)
+            ChatMessage.kind == ChatMessageKind.WAITING.value,
+            or_(
+                ChatMessage.subject.startswith(TASK_SUBJECT),
+                ChatMessage.subject.startswith(DEADLINES_SUBJECT),
+            ),
+            ~still_open,
         )
 
     async def of_subject(self, subject: str) -> list[ChatMessage]:
@@ -97,10 +130,10 @@ class ChatRepository:
             )
         )
 
-    async def _release(self, *conditions: ColumnElement[bool]) -> None:
+    async def _release(self, *conditions: ColumnElement[bool], **also: str) -> None:
         await self._session.execute(
             update(ChatMessage)
             .where(ChatMessage.user_id == self._user_id, *conditions)
-            .values(kind=ChatMessageKind.SHOWN.value)
+            .values(kind=ChatMessageKind.SHOWN.value, **also)
             .execution_options(synchronize_session=False)
         )

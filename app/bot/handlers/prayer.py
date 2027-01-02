@@ -23,6 +23,7 @@ from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.bot import texts
+from app.bot.clean_chat import press_failed
 from app.bot.handlers.buttons import answer_button
 from app.bot.handlers.card import redraw
 from app.bot.keyboards import (
@@ -238,6 +239,8 @@ async def _refuse(callback: CallbackQuery, exc: ServiceError) -> None:
     logger.info(
         "prayer button rejected: %s", type(exc).__name__, extra={"action": "button_rejected"}
     )
+    if not isinstance(exc, TooOldToMark | PrayersDisabled):  # these do not change by waiting
+        press_failed()
     alert = alerts.get(type(exc))
     if alert is None:
         await answer_button(callback, texts.BUTTON_FAILED)
