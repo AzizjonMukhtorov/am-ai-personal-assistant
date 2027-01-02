@@ -292,8 +292,8 @@ PK (`user_id`, `day`, `prayer`).
 | `user_id` | `bigint` NOT NULL | FK → users, `ON DELETE CASCADE` |
 | `message_id` | `bigint` NOT NULL | ID сообщения в Telegram |
 | `kind` | `text` NOT NULL | `shown` — уйдёт со следующим, `waiting` — ждёт нажатия, `menu` — держит кнопки внизу чата (CHECK `chat_messages_kind`) |
-| `turn` | `text` NOT NULL | Общий у ответов на одно сообщение |
-| `subject` | `text` NULL | О чём ждущее сообщение: `task:<id>`, `prayer:<день>:<намаз>`, `draft:<hex>`, `plan:<event_id>`, `send:<event_id>`, `question:<pending_id>`; общий у частей |
+| `turn` | `text` NOT NULL | Общий у ответов на одно сообщение и у сообщений заданий, пришедших почти одновременно |
+| `subject` | `text` NULL | О чём ждущее сообщение: `task:<id>`, `deadlines:<id>,<id>…`, `prayer:<день>:<намаз>`, `draft:<hex>`, `plan:<event_id>`, `whom:<pending_id>`, `send:<event_id>`, `question:<pending_id>`; общий у частей |
 | `sent_at` | `timestamptz` NOT NULL | Старше 48 часов Telegram не удаляет: такие `shown` просто забываются |
 
 PK (`user_id`, `message_id`).
