@@ -46,6 +46,15 @@ class DaySummary:
     paused: bool
 
     @property
+    def missed(self) -> list[str]:
+        """The prayers not marked, in their order."""
+        return [prayer for prayer, status in self.marks.items() if status is None]
+
+    def key(self, prayer: str) -> str:
+        """The name a prayer of the day goes by: Juma for the Zuhr of a Friday."""
+        return JUMA if self.juma and prayer == "zuhr" else prayer
+
+    @property
     def count(self) -> int:
         """The N of «N из 5»."""
         return self.on_time + self.qaza
@@ -142,6 +151,16 @@ async def mark_prayer(
         await uow.session.flush()
     summary = await _summary(uow, on, today)
     return MarkResult(prayer, summary.marks[prayer], changed, summary)
+
+
+async def mark_missed(uow: UnitOfWork, prayer: str, status: str, on: date) -> MarkResult:
+    """Mark a prayer that is not marked; a mark made since is left as it is."""
+    _, day, today, mark = await _checked(uow, prayer, on)
+    if mark is not None:
+        return MarkResult(
+            mark.prayer, MarkStatus(mark.status), False, await _summary(uow, day, today)
+        )
+    return await mark_prayer(uow, prayer, day, status)
 
 
 async def correct_mark(

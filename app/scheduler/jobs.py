@@ -44,6 +44,7 @@ from app.bot.clean_chat import waiting
 from app.bot.keyboards import (
     draft_keyboard,
     evening_keyboard,
+    morning_keyboard,
     prayer_reminder_keyboard,
     task_card_keyboard,
     task_list_keyboard,
@@ -84,6 +85,12 @@ from app.services.prayer.reminders import (
     hold_unmarked,
     note_prayer_message,
     take_prayer_reminder,
+)
+from app.services.prayer.totals import (
+    PrayerTotals,
+    month_totals,
+    prayers_yesterday,
+    week_totals,
 )
 from app.services.reminders.service import due_reminders, take_reminder
 from app.services.reports.service import conclusion, monthly_report, weekly_report
@@ -518,9 +525,10 @@ async def send_weekly_report(
     """
     clock = clock or SystemClock()
 
-    async def read(uow: UnitOfWork) -> tuple[WeeklyReport, datetime]:
+    async def read(uow: UnitOfWork) -> tuple[WeeklyReport, PrayerTotals | None, datetime]:
         until = planned or await _weekly_time(uow) or clock.now()
-        return await weekly_report(uow, until), clock.now() + RETRY_FOR
+        report = await weekly_report(uow, until)
+        return report, await week_totals(uow, until), clock.now() + RETRY_FOR
 
     return await _send_report(
         bot,
@@ -551,11 +559,13 @@ async def send_monthly_report(
     """
     clock = clock or SystemClock()
 
-    async def read(uow: UnitOfWork) -> tuple[MonthlyReport, datetime]:
+    async def read(uow: UnitOfWork) -> tuple[MonthlyReport, PrayerTotals | None, datetime]:
         until = planned or await _monthly_time(uow) or clock.now()
         # The month on the clock of the job: in a new time zone it may still be the last one.
         month = until.replace(tzinfo=await user_timezone(uow)) if planned else until
-        return await monthly_report(uow, month), until + MONTHLY_LATE
+        report = await monthly_report(uow, month)
+        prayers = await month_totals(uow, report.first_day, report.last_day)
+        return report, prayers, until + MONTHLY_LATE
 
     return await _send_report(
         bot,
@@ -573,8 +583,8 @@ async def _send_report[Report: PeriodReport](
     bot: Bot,
     session_factory: async_sessionmaker[AsyncSession],
     user_id: int,
-    read: Callable[[UnitOfWork], Awaitable[tuple[Report, datetime]]],
-    render: Callable[[Report, str | None], str],
+    read: Callable[[UnitOfWork], Awaitable[tuple[Report, PrayerTotals | None, datetime]]],
+    render: Callable[[Report, str | None, PrayerTotals | None], str],
     *,
     ai: AIClient | None,
     clock: Clock,
@@ -582,17 +592,19 @@ async def _send_report[Report: PeriodReport](
 ) -> bool:
     """The figures are read and the model is asked once: retries send the same text.
 
-    `read` gives the report and the moment after which it is not sent any more.
+    `read` gives the report, the prayers of its period and the moment after which it is not
+    sent any more. The prayers are only for Telegram: neither the model, whose conclusion goes
+    to Notion too, nor the page there gets them.
     """
     async with session_factory() as session:
         user = await get_user(session, user_id)
     if user is None:
         return False
     async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
-        report, give_up_at = await read(uow)
+        report, prayers, give_up_at = await read(uow)
     # No transaction is open while the model thinks.
     words = None if ai is None or report.empty else await conclusion(ai, report)
-    text = render(report, words)
+    text = render(report, words, prayers)
 
     async def send() -> None:
         # Here, so that a report that is switched off gets no page either.
@@ -672,7 +684,7 @@ async def send_morning_briefing(
     *,
     clock: Clock | None = None,
 ) -> bool:
-    """Send the plan of the day; a free day is a short message."""
+    """Send the plan of the day and the prayers of yesterday; a free day is a short message."""
     clock = clock or SystemClock()
     async with session_factory() as session:
         user = await get_user(session, user_id)
@@ -682,11 +694,12 @@ async def send_morning_briefing(
     async def send() -> None:
         async with UnitOfWork(session_factory, user_id, origin="scheduler", clock=clock) as uow:
             plan = await day_plan(uow)
+            prayers = await prayers_yesterday(uow)
             await _send_message(
                 bot,
                 user,
-                render_day_plan(plan),
-                task_list_keyboard(plan.tasks),
+                render_day_plan(plan, prayers),
+                morning_keyboard(plan.tasks, None if prayers is None else prayers.summary),
                 action="morning_briefing",
             )
             await uow.commit()

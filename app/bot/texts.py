@@ -352,6 +352,15 @@ PRAYER_OFF_OFFER = (
 BUTTON_PRAYER_DAY_READ = "Прочитал: {name}"
 BUTTON_PRAYER_DAY_UNDO = "Отменить: {name}"
 BUTTON_PRAYER_DAY_ON_TIME = "{name}: вовремя"
+# The prayers in the morning briefing and the reports (F-68).
+PRAYER_YESTERDAY = "🕌 {day} {count} из 5"
+PRAYER_YESTERDAY_DAY = "Вчера"
+PRAYER_YESTERDAY_MISSED = ", нет {names}"
+BUTTON_PRAYER_READ_IN_TIME = "Прочитал вовремя"
+BUTTON_PRAYER_MADE_UP = "Восполнил"
+# With the name when there are buttons of several prayers.
+BUTTON_PRAYER_MADE_UP_NAMED = "{name}: восполнил"
+PRAYER_TOTALS = "{count} из {total}, вовремя {on_time}, каза {qaza}"
 # The prayers by a phrase (F-67).
 PRAYER_SAID_QAZA = "{marked} (каза)"
 PRAYER_JAMAAT_SAVED = "Время джамаата сохранено."

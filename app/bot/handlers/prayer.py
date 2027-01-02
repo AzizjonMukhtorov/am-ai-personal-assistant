@@ -10,7 +10,8 @@ change the place chosen since. `nmz:tz` is likewise taken only while its zone is
 the place. A location is never logged, so of an error only its type is.
 
 The buttons of a reminder are `pray:` ones, see `on_mark_button`; the ones of `/namaz` are
-`namaz:`, see `on_day_button`.
+`namaz:`, see `on_day_button`; the ones of the morning briefing are `yday:`, see
+`on_yesterday_button`.
 """
 
 import logging
@@ -44,6 +45,7 @@ from app.bot.keyboards import (
     prayer_reminders_keyboard,
     prayers_off_keyboard,
     prayers_today_keyboard,
+    with_yesterday,
 )
 from app.bot.render import (
     render_corrections,
@@ -66,7 +68,13 @@ from app.services.errors import (
     ServiceError,
     TooOldToMark,
 )
-from app.services.prayer.marks import correct_mark, day_summary, mark_prayer, unmark_prayer
+from app.services.prayer.marks import (
+    correct_mark,
+    day_summary,
+    mark_missed,
+    mark_prayer,
+    unmark_prayer,
+)
 from app.services.prayer.places import GEO_PREFIX, PLACES
 from app.services.prayer.preferences import (
     JAMAAT_KEYS,
@@ -118,6 +126,7 @@ def create_router() -> Router:
     router.callback_query.register(on_prayer_button, F.data.startswith("nmz:"))
     router.callback_query.register(on_mark_button, F.data.startswith("pray:"))
     router.callback_query.register(on_day_button, F.data.startswith("namaz:"))
+    router.callback_query.register(on_yesterday_button, F.data.startswith("yday:"))
     return router
 
 
@@ -283,6 +292,48 @@ async def on_day_button(
         said = texts.BUTTON_PRAYER_MARKED.format(name=name, count=result.day.count)
     await answer_button(callback, said)
     await redraw(callback, prayers_today_keyboard(today), render_prayers_today(today))
+
+
+async def on_yesterday_button(
+    callback: CallbackQuery, user: User, session_factory: async_sessionmaker[AsyncSession]
+) -> None:
+    """`yday:o|q|u|s:<day>:<prayer>`: read in time, made up, take the mark back, show it.
+
+    Under a briefing, whose other buttons stay. Its day is the one it was sent about. A mark
+    made elsewhere since then is shown and not changed.
+    """
+    match (callback.data or "").split(":"):
+        case ["yday", "o" | "q" | "u" | "s" as action, text, prayer] if prayer in PRAYERS:
+            day = _day(text)
+        case _:
+            day = None
+    if day is None:
+        await answer_button(callback, texts.BUTTON_BAD_DATA)
+        return
+    try:
+        async with UnitOfWork(session_factory, user.id) as uow:
+            if action == "u":
+                summary = (await unmark_prayer(uow, prayer, day)).day
+            elif action == "s":
+                summary = await day_summary(uow, day)
+            else:
+                status = MarkStatus.ON_TIME if action == "o" else MarkStatus.QAZA
+                summary = (await mark_missed(uow, prayer, status, day)).day
+            await uow.commit()
+    except ServiceError as exc:
+        await _refuse(callback, exc)
+        return
+    if summary.marks[prayer] is None:
+        said = texts.PRAYER_UNMARKED
+    else:
+        name = texts.PRAYER_NAMES[summary.key(prayer)]
+        said = texts.BUTTON_PRAYER_MARKED.format(name=name, count=summary.count)
+        if summary.marks[prayer] == MarkStatus.QAZA:
+            said = texts.PRAYER_SAID_QAZA.format(marked=said)
+    await answer_button(callback, said)
+    message = callback.message
+    if isinstance(message, Message):
+        await redraw(callback, with_yesterday(message.reply_markup, summary))
 
 
 def _day(text: str) -> date | None:

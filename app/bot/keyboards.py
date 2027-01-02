@@ -16,6 +16,7 @@ from aiogram.types import (
 from app.bot import texts
 from app.bot.render import PRIORITY_LABELS, WEEKDAYS_SHORT, recipient_label
 from app.db.models import Category, MarkStatus, Project, TaskPriority, TaskStatus
+from app.services.prayer.marks import DaySummary
 from app.services.prayer.places import PLACES
 from app.services.prayer.preferences import JAMAAT_KEYS, PrayerView
 from app.services.prayer.today import PrayerToday
@@ -575,10 +576,57 @@ def prayer_reminder_keyboard(day: date, prayer: str) -> InlineKeyboardMarkup:
 
 def prayer_marked_keyboard(day: date, prayer: str, name: str, count: int) -> InlineKeyboardMarkup:
     """The count of the day and «Отменить» in place of «Прочитал»."""
-    of = f"{day.isoformat()}:{prayer}"
-    marked = _button(texts.BUTTON_PRAYER_MARKED.format(name=name, count=count), f"pray:s:{of}")
-    undo = _button(texts.BUTTON_UNDO, f"pray:u:{of}")
-    return InlineKeyboardMarkup(inline_keyboard=[[marked, undo]])
+    row = _count_row("pray", f"{day.isoformat()}:{prayer}", name, count)
+    return InlineKeyboardMarkup(inline_keyboard=[row])
+
+
+def _count_row(prefix: str, of: str, name: str, count: int) -> list[InlineKeyboardButton]:
+    marked = texts.BUTTON_PRAYER_MARKED.format(name=name, count=count)
+    return [_button(marked, f"{prefix}:s:{of}"), _button(texts.BUTTON_UNDO, f"{prefix}:u:{of}")]
+
+
+def morning_keyboard(
+    tasks: Sequence[TaskBrief], yesterday: DaySummary | None
+) -> InlineKeyboardMarkup | None:
+    """The tasks of the day, then the prayers of yesterday that are not marked."""
+    markup = task_list_keyboard(tasks)
+    rows = [] if markup is None else markup.inline_keyboard
+    if yesterday is not None:
+        rows = [*rows, *_yesterday_rows(yesterday, yesterday.missed)]
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def with_yesterday(
+    markup: InlineKeyboardMarkup | None, yesterday: DaySummary
+) -> InlineKeyboardMarkup | None:
+    """The keyboard of a briefing with its prayers as they are now; the other rows stay."""
+    rows: list[list[InlineKeyboardButton]] = []
+    prayers: list[str] = []
+    for row in markup.inline_keyboard if markup is not None else []:
+        prefix, _, rest = (row[0].callback_data or "").partition(":")
+        if prefix == "yday":
+            prayers.append(rest.rpartition(":")[2])
+        else:
+            rows.append(row)
+    rows += _yesterday_rows(yesterday, prayers)
+    return InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
+
+
+def _yesterday_rows(day: DaySummary, prayers: Sequence[str]) -> list[list[InlineKeyboardButton]]:
+    """A row for each of the prayers; `yday:` buttons name the day they are of."""
+    rows = []
+    for prayer in prayers:
+        name = texts.PRAYER_NAMES[day.key(prayer)]
+        of = f"{day.on.isoformat()}:{prayer}"
+        if day.marks[prayer] is not None:
+            rows.append(_count_row("yday", of, name, day.count))
+            continue
+        in_time, made_up = texts.BUTTON_PRAYER_READ_IN_TIME, texts.BUTTON_PRAYER_MADE_UP
+        if len(prayers) > 1:
+            in_time = texts.BUTTON_PRAYER_DAY_ON_TIME.format(name=name)
+            made_up = texts.BUTTON_PRAYER_MADE_UP_NAMED.format(name=name)
+        rows.append([_button(in_time, f"yday:o:{of}"), _button(made_up, f"yday:q:{of}")])
+    return rows
 
 
 def prayers_today_keyboard(today: PrayerToday) -> InlineKeyboardMarkup | None:

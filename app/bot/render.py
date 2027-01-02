@@ -15,6 +15,7 @@ from app.services.prayer.marks import JUMA, MarkResult
 from app.services.prayer.preferences import PrayerView
 from app.services.prayer.reminders import PrayerReminder
 from app.services.prayer.today import PrayerToday
+from app.services.prayer.totals import PrayersYesterday, PrayerTotals
 from app.services.prayer.wait import PrayerStart, PrayerWait
 from app.services.recurrence import WEEKDAY_CODES, parse_rule
 from app.services.results import (
@@ -174,8 +175,29 @@ def render_done_tasks(
     return "\n\n".join([*header, *lines])
 
 
-def render_day_plan(plan: DayPlan) -> str:
+def render_day_plan(plan: DayPlan, prayers: PrayersYesterday | None = None) -> str:
     """The morning briefing; the numbers run through all groups and match the buttons."""
+    text = _render_plan(plan)
+    return text if prayers is None else f"{text}\n\n{_render_prayers_yesterday(prayers)}"
+
+
+def _render_prayers_yesterday(prayers: PrayersYesterday) -> str:
+    """«Вчера 4 из 5, нет Иши»."""
+    summary = prayers.summary
+    on = summary.on
+    day = texts.PRAYER_YESTERDAY_DAY
+    if not prayers.owners_yesterday:
+        day = f"{on.day} {MONTHS[on.month - 1]}"
+    line = texts.PRAYER_YESTERDAY.format(day=day, count=summary.count)
+    names = [texts.PRAYER_NAMES_OF[summary.key(prayer)] for prayer in summary.missed]
+    if not names:
+        return line
+    *most, last = names
+    said = f"{', '.join(most)} и {last}" if most else last
+    return line + texts.PRAYER_YESTERDAY_MISSED.format(names=said)
+
+
+def _render_plan(plan: DayPlan) -> str:
     if not plan.tasks:
         return texts.MORNING_FREE
     parts = [texts.MORNING_BRIEFING]
@@ -220,26 +242,51 @@ def render_day_review(review: DayReview, *, late: bool = False) -> str:
     return "\n\n".join(parts)
 
 
-def render_weekly_report(report: WeeklyReport, conclusion: str | None = None) -> str:
+def render_weekly_report(
+    report: WeeklyReport, conclusion: str | None = None, prayers: PrayerTotals | None = None
+) -> str:
     """The figures of the week and the model's conclusion, if there is one."""
     first, last = report.first_day, report.last_day
     title = (
         f"{texts.WEEKLY_REPORT}\n{first.day} {MONTHS[first.month - 1]} — "
         f"{last.day} {MONTHS[last.month - 1]}"
     )
-    return _render_report(report, title, texts.WEEKLY_EMPTY, conclusion)
+    return _render_report(report, title, texts.WEEKLY_EMPTY, conclusion, prayers)
 
 
-def render_monthly_report(report: MonthlyReport, conclusion: str | None = None) -> str:
+def render_monthly_report(
+    report: MonthlyReport, conclusion: str | None = None, prayers: PrayerTotals | None = None
+) -> str:
     """The figures of the month and the model's conclusion, if there is one."""
     month = report.first_day
     title = f"{texts.MONTHLY_REPORT}\n{MONTH_NAMES[month.month - 1].lower()} {month.year}"
-    return _render_report(report, title, texts.MONTHLY_EMPTY, conclusion)
+    return _render_report(report, title, texts.MONTHLY_EMPTY, conclusion, prayers)
 
 
-def _render_report(report: PeriodReport, title: str, empty: str, conclusion: str | None) -> str:
+def _render_prayer_totals(prayers: PrayerTotals) -> str:
+    """«31 из 35, вовремя 28, каза 3» and the streak; of a broken one nothing is said."""
+    found = prayers.summary
+    lines = [
+        texts.PRAYER_TITLE,
+        texts.PRAYER_TOTALS.format(
+            count=found.count, total=found.total, on_time=found.on_time, qaza=found.qaza
+        ),
+    ]
+    if prayers.streak:
+        lines.append(texts.PRAYER_DAY_STREAK.format(days=days_in_words(prayers.streak)))
+    return "\n".join(lines)
+
+
+def _render_report(
+    report: PeriodReport,
+    title: str,
+    empty: str,
+    conclusion: str | None,
+    prayers: PrayerTotals | None,
+) -> str:
+    totals = [] if prayers is None else [_render_prayer_totals(prayers)]
     if report.empty:
-        return f"{title}\n{empty}"
+        return "\n\n".join([f"{title}\n{empty}", *totals])
     parts = [title, texts.REPORT_DONE.format(count=report.done)]
     for header, groups in (
         (texts.REPORT_CATEGORIES, report.by_category),
@@ -254,6 +301,7 @@ def _render_report(report: PeriodReport, title: str, empty: str, conclusion: str
             for task in report.waiting
         ]
         parts.append("\n".join([texts.REPORT_WAITING, *lines]))
+    parts += totals
     if conclusion:
         text = escape(shortened(conclusion, CONCLUSION_MAX), quote=False)
         parts.append(f"{texts.REPORT_CONCLUSION}\n{text}")
